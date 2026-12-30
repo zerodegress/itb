@@ -1,0 +1,76 @@
+{
+  "id": "06_spawn_block",
+  "name": "Spawn Block",
+  "max_turns": 3,
+  "grid_hp": 5,
+  "terrain": [
+    "......",
+    "......",
+    "......",
+    "......",
+    "......",
+    "......"
+  ],
+  "mech_a": {
+    "x": 0,
+    "y": 2
+  },
+  "mech_b": {
+    "x": 4,
+    "y": 2
+  },
+  "enemies": [
+    {
+      "id": "bug_guard",
+      "hp": 2,
+      "pos": {
+        "x": 5,
+        "y": 5
+      },
+      "intents": [
+        {
+          "order": 1,
+          "kind": "melee",
+          "damage": 1,
+          "dir": "north"
+        },
+        {
+          "order": 1,
+          "kind": "melee",
+          "damage": 1,
+          "dir": "north"
+        },
+        {
+          "order": 1,
+          "kind": "melee",
+          "damage": 1,
+          "dir": "north"
+        }
+      ]
+    }
+  ],
+  "spawn_schedule": [
+    {
+      "turn": 2,
+      "pos": {
+        "x": 2,
+        "y": 2
+      },
+      "hp": 2,
+      "move_range": 2,
+      "enemy_kind": "melee_bug",
+      "base_damage": 1
+    },
+    {
+      "turn": 3,
+      "pos": {
+        "x": 3,
+        "y": 2
+      },
+      "hp": 2,
+      "move_range": 1,
+      "enemy_kind": "spitter",
+      "base_damage": 2
+    }
+  ]
+}

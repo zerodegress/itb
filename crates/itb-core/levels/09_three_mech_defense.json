@@ -1,0 +1,272 @@
+{
+  "id": "09_three_mech_defense",
+  "name": "Three Mech Defense",
+  "max_turns": 4,
+  "grid_hp": 6,
+  "terrain": [
+    "......",
+    "......",
+    "......",
+    "......",
+    "......",
+    "......"
+  ],
+  "mechs": [
+    {
+      "id": "mech_a",
+      "kind": "mech_a",
+      "weapon": "punch",
+      "pos": {
+        "x": 5,
+        "y": 5
+      }
+    },
+    {
+      "id": "mech_b",
+      "kind": "mech_b",
+      "weapon": "cannon",
+      "pos": {
+        "x": 4,
+        "y": 5
+      }
+    },
+    {
+      "id": "mech_c",
+      "kind": "mech_c",
+      "weapon": "artillery",
+      "pos": {
+        "x": 3,
+        "y": 5
+      }
+    }
+  ],
+  "deploy_zone": [
+    {
+      "x": 2,
+      "y": 3
+    },
+    {
+      "x": 5,
+      "y": 4
+    },
+    {
+      "x": 0,
+      "y": 4
+    }
+  ],
+  "enemies": [
+    {
+      "id": "bug_fly",
+      "hp": 2,
+      "pos": {
+        "x": 0,
+        "y": 0
+      },
+      "traits": [
+        "Flying"
+      ],
+      "intents": [
+        {
+          "order": 1,
+          "kind": "melee",
+          "damage": 1,
+          "dir": "north"
+        },
+        {
+          "order": 1,
+          "kind": "melee",
+          "damage": 1,
+          "dir": "north"
+        },
+        {
+          "order": 1,
+          "kind": "melee",
+          "damage": 1,
+          "dir": "north"
+        },
+        {
+          "order": 1,
+          "kind": "melee",
+          "damage": 1,
+          "dir": "north"
+        }
+      ]
+    },
+    {
+      "id": "bug_wave",
+      "hp": 3,
+      "pos": {
+        "x": 2,
+        "y": 0
+      },
+      "intents": [
+        {
+          "order": 2,
+          "kind": "melee",
+          "damage": 1,
+          "dir": "north"
+        },
+        {
+          "order": 2,
+          "kind": "melee",
+          "damage": 1,
+          "dir": "north"
+        },
+        {
+          "order": 2,
+          "kind": "melee",
+          "damage": 1,
+          "dir": "north"
+        },
+        {
+          "order": 2,
+          "kind": "melee",
+          "damage": 1,
+          "dir": "north"
+        }
+      ]
+    },
+    {
+      "id": "bug_guard",
+      "hp": 2,
+      "pos": {
+        "x": 2,
+        "y": 2
+      },
+      "intents": [
+        {
+          "order": 3,
+          "kind": "melee",
+          "damage": 1,
+          "dir": "north"
+        },
+        {
+          "order": 3,
+          "kind": "melee",
+          "damage": 1,
+          "dir": "north"
+        },
+        {
+          "order": 3,
+          "kind": "melee",
+          "damage": 1,
+          "dir": "north"
+        },
+        {
+          "order": 3,
+          "kind": "melee",
+          "damage": 1,
+          "dir": "north"
+        }
+      ]
+    },
+    {
+      "id": "bug_bomb",
+      "hp": 2,
+      "pos": {
+        "x": 4,
+        "y": 2
+      },
+      "intents": [
+        {
+          "order": 4,
+          "kind": "melee",
+          "damage": 1,
+          "dir": "north"
+        },
+        {
+          "order": 4,
+          "kind": "melee",
+          "damage": 1,
+          "dir": "north"
+        },
+        {
+          "order": 4,
+          "kind": "melee",
+          "damage": 1,
+          "dir": "north"
+        },
+        {
+          "order": 4,
+          "kind": "melee",
+          "damage": 1,
+          "dir": "north"
+        }
+      ]
+    },
+    {
+      "id": "bug_art",
+      "hp": 3,
+      "pos": {
+        "x": 5,
+        "y": 2
+      },
+      "enemy_kind": "artillery_bug",
+      "intents": [
+        {
+          "order": 5,
+          "kind": "artillery",
+          "damage": 1,
+          "dir": "west",
+          "target": {
+            "x": 0,
+            "y": 2
+          },
+          "push": true
+        },
+        {
+          "order": 5,
+          "kind": "artillery",
+          "damage": 1,
+          "dir": "west",
+          "target": {
+            "x": 0,
+            "y": 2
+          },
+          "push": true
+        },
+        {
+          "order": 5,
+          "kind": "artillery",
+          "damage": 1,
+          "dir": "west",
+          "target": {
+            "x": 0,
+            "y": 2
+          },
+          "push": true
+        },
+        {
+          "order": 5,
+          "kind": "artillery",
+          "damage": 1,
+          "dir": "west",
+          "target": {
+            "x": 0,
+            "y": 2
+          },
+          "push": true
+        }
+      ]
+    }
+  ],
+  "hazards": [
+    {
+      "kind": "tidal_wave",
+      "turn": 1,
+      "axis": "row",
+      "index": 0
+    },
+    {
+      "kind": "airstrike",
+      "turn": 4,
+      "targets": [
+        {
+          "x": 4,
+          "y": 2
+        }
+      ],
+      "damage": 2
+    }
+  ]
+}

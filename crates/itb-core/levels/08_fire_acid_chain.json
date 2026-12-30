@@ -1,0 +1,76 @@
+{
+  "id": "08_fire_acid_chain",
+  "name": "Fire and Acid Chain",
+  "max_turns": 3,
+  "grid_hp": 5,
+  "terrain": [
+    "......",
+    "..FBM.",
+    "......",
+    "...MR.",
+    "......",
+    "......"
+  ],
+  "mechs": [
+    {
+      "id": "mech_a",
+      "pos": {
+        "x": 0,
+        "y": 0
+      },
+      "weapon": "laser"
+    },
+    {
+      "id": "mech_b",
+      "pos": {
+        "x": 5,
+        "y": 2
+      },
+      "weapon": "grapple"
+    }
+  ],
+  "enemies": [
+    {
+      "id": "bug_armor",
+      "hp": 4,
+      "pos": {
+        "x": 5,
+        "y": 0
+      },
+      "traits": [
+        "Armor"
+      ],
+      "intents": [
+        {
+          "order": 1,
+          "kind": "melee",
+          "damage": 1,
+          "dir": "north"
+        },
+        {
+          "order": 1,
+          "kind": "melee",
+          "damage": 1,
+          "dir": "north"
+        },
+        {
+          "order": 1,
+          "kind": "melee",
+          "damage": 1,
+          "dir": "north"
+        }
+      ]
+    }
+  ],
+  "tile_statuses": [
+    {
+      "pos": {
+        "x": 5,
+        "y": 1
+      },
+      "statuses": [
+        "Acid"
+      ]
+    }
+  ]
+}

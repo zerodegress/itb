@@ -1,5 +1,7 @@
 use crate::format::{format_compact_state, format_coords};
-use crate::model::{Coord, GameStatus};
+use crate::model::{
+    AttackKind, BattlePhase, Coord, Direction, GameStatus, Intent, UnitStatus, UnitTrait,
+};
 use crate::test_support::*;
 use serde_json::json;
 
@@ -227,4 +229,212 @@ fn format_compact_state_uses_effective_weapon_names_for_custom_mechs() {
     assert!(text.contains("- tank_c (Cannon, HP=3, Move=3) at (0,0) [READY]"));
     assert!(text.find("puncher").unwrap() < text.find("tank_c").unwrap());
     assert!(text.ends_with("[event_seq=5]"));
+}
+#[test]
+fn format_compact_state_renders_phase_four_lines_and_unit_suffixes() {
+    let mut bug_art = enemy(
+        "bug_art",
+        2,
+        (4, 4),
+        json!([
+            {
+                "order": 1,
+                "kind": "artillery",
+                "damage": 1,
+                "dir": "west",
+                "target": {"x": 1, "y": 0}
+            },
+            {
+                "order": 2,
+                "kind": "artillery",
+                "damage": 1,
+                "dir": "west",
+                "target": {"x": 1, "y": 0}
+            }
+        ]),
+    );
+    bug_art["enemy_kind"] = json!("artillery_bug");
+    bug_art["traits"] = json!(["Flying", "Armor"]);
+    bug_art["statuses"] = json!(["Shield", "OnFire", "Acid"]);
+    let mut level = level_value(
+        ["WBMFRC", "H.....", ".B....", "......", "......", "......"],
+        (0, 3),
+        (5, 5),
+        vec![bug_art],
+        2,
+        5,
+    );
+    level["building_hp"] = json!([{"pos": {"x": 1, "y": 0}, "hp": 2}]);
+    level["tile_statuses"] = json!([
+        {"pos": {"x": 5, "y": 3}, "statuses": ["Smoke", "Fire"]},
+        {"pos": {"x": 4, "y": 3}, "statuses": ["Acid"]},
+        {"pos": {"x": 2, "y": 2}, "statuses": ["Smoke"]}
+    ]);
+    level["spawn_schedule"] = json!([
+        {"turn": 2, "pos": {"x": 4, "y": 5}, "enemy_kind": "spitter"},
+        {"turn": 2, "pos": {"x": 0, "y": 4}}
+    ]);
+    level["hazards"] = json!([
+        {
+            "kind": "airstrike",
+            "turn": 2,
+            "targets": [{"x": 1, "y": 1}, {"x": 0, "y": 1}],
+            "damage": 2
+        },
+        {"kind": "tidal_wave", "turn": 1, "axis": "column", "index": 2},
+        {"kind": "tidal_wave", "turn": 1, "axis": "row", "index": 4},
+        {
+            "kind": "airstrike",
+            "turn": 1,
+            "targets": [{"x": 3, "y": 2}, {"x": 2, "y": 2}],
+            "lethal": true
+        }
+    ]);
+    let mut state = game_from_level(level);
+    {
+        let mech = find_unit_mut(&mut state, "mech_a");
+        mech.acted = true;
+        mech.submerged = true;
+        mech.traits.insert(UnitTrait::Flying);
+        mech.traits.insert(UnitTrait::Armor);
+        mech.statuses.insert(UnitStatus::Shield);
+        mech.statuses.insert(UnitStatus::Frozen);
+        mech.statuses.insert(UnitStatus::OnFire);
+        mech.statuses.insert(UnitStatus::Acid);
+        mech.statuses.insert(UnitStatus::Webbed);
+    }
+    find_unit_mut(&mut state, "mech_b").moved = true;
+    let expected = [
+        "[TURN 1/2 | GRID_HP: 5/5 | STATUS: PLAYING]",
+        "TERRAIN: Water=(0,0) | Mountain=(2,0) | Building=(1,0),(1,2) | Forest=(3,0) | Cracked=(4,0) | CrackedMountain=(5,0) | Chasm=(0,1)",
+        "BUILDINGS_HP: (1,0)=2",
+        "TILE STATUS: Smoke=(2,2),(5,3) | Fire=(5,3) | Acid=(4,3)",
+        "ACTIVE BURROWS: (0,4):MeleeBug, (4,5):Spitter",
+        "HAZARD PREVIEW: turn 1 TidalWave[Column 2]; turn 1 TidalWave[Row 4]; turn 1 Airstrike[(2,2), (3,2)] Dmg=1 LETHAL; turn 2 Airstrike[(0,1), (1,1)] Dmg=2",
+        "MECHS:",
+        "- mech_a (Punch, HP=3, Move=3) at (0,3) [ACTED] [SUBMERGED] [Traits: Flying,Armor] [Status: SHIELD,FROZEN,ON_FIRE,ACID,WEBBED]",
+        "- mech_b (Artillery, HP=2, Move=2) at (5,5) [MOVED]",
+        "ENEMIES (resolve in order):",
+        "1. bug_art (Artillery, HP=2, Dmg=1) at (4,4) EnemyKind=ArtilleryBug -> Intent: Artillery target (1,0) [THREAT: BUILDING!] [Traits: Flying,Armor] [Status: SHIELD,ON_FIRE,ACID]",
+        "[event_seq=12]",
+    ]
+    .join("\n");
+    assert_eq!(format_compact_state(&state, 12), expected);
+}
+
+#[test]
+fn format_compact_state_renders_deploying_phase_and_marker_priority() {
+    let mut bug = enemy(
+        "bug_1",
+        2,
+        (5, 5),
+        json!([intent(1, "melee", 1, "north")]),
+    );
+    bug["enemy_kind"] = json!("melee_bug");
+    let mut level = level_value(
+        empty_rows(),
+        (2, 4),
+        (4, 4),
+        vec![bug],
+        1,
+        5,
+    );
+    level["deploy_zone"] = json!([{"x": 0, "y": 0}, {"x": 1, "y": 0}]);
+    let mut state = game_from_level(level);
+    assert_eq!(state.phase, BattlePhase::Deploying);
+    find_unit_mut(&mut state, "mech_a").acted = true;
+    {
+        let mech = find_unit_mut(&mut state, "mech_b");
+        mech.hp = 0;
+        mech.disabled = true;
+    }
+    let expected = [
+        "[TURN 0/1 | GRID_HP: 5/5 | STATUS: PLAYING | PHASE: DEPLOYING]",
+        "TERRAIN: none",
+        "DEPLOY ZONE: (0,0), (1,0)",
+        "MECHS:",
+        "- mech_a (Punch, HP=3, Move=3) at (2,4) [DEPLOYING]",
+        "- mech_b (Artillery, HP=0/2, Move=2) at (4,4) [DISABLED]",
+        "ENEMIES (resolve in order):",
+        "0. bug_1 (Melee, HP=2, Dmg=0) at (5,5) EnemyKind=MeleeBug -> Intent: none [SAFE]",
+        "[event_seq=4]",
+    ]
+    .join("\n");
+    assert_eq!(format_compact_state(&state, 4), expected);
+
+    state.deploy_zone = Some(Vec::new());
+    let text = format_compact_state(&state, 4);
+    assert!(text.lines().any(|line| line == "DEPLOY ZONE: (none)"));
+    state.deploy_zone = Some(vec![Coord::new(0, 0), Coord::new(1, 0)]);
+    state.phase = BattlePhase::Combat;
+    let text = format_compact_state(&state, 4);
+    assert!(text.lines().all(|line| !line.starts_with("DEPLOY ZONE:")));
+    assert!(text.starts_with("[TURN 0/1 | GRID_HP: 5/5 | STATUS: PLAYING]"));
+}
+
+#[test]
+fn format_compact_state_describes_artillery_targets_and_labels() {
+    let mut state = game(
+        ["......", "......", "......", "....B.", "......", "......"],
+        (1, 1),
+        (5, 5),
+        vec![enemy(
+            "bug_art",
+            2,
+            (3, 3),
+            json!([{
+                "order": 1,
+                "kind": "artillery",
+                "damage": 1,
+                "dir": "west",
+                "target": {"x": 4, "y": 3}
+            }]),
+        )],
+    );
+    let make_intent = |target: Option<Coord>, push: bool| Intent {
+        order: 1,
+        kind: AttackKind::Artillery,
+        damage: 1,
+        dir: Direction::West,
+        target,
+        push,
+    };
+    find_unit_mut(&mut state, "bug_art").intent =
+        Some(make_intent(Some(Coord::new(4, 3)), false));
+    let text = format_compact_state(&state, 1);
+    assert!(text.contains("Intent: Artillery target (4,3) [THREAT: BUILDING!]"));
+
+    find_unit_mut(&mut state, "bug_art").intent =
+        Some(make_intent(Some(Coord::new(4, 3)), true));
+    let text = format_compact_state(&state, 1);
+    assert!(text.contains("Intent: Artillery target (4,3) (push) [THREAT: BUILDING!]"));
+
+    find_unit_mut(&mut state, "bug_art").intent =
+        Some(make_intent(Some(Coord::new(0, 0)), false));
+    let text = format_compact_state(&state, 1);
+    assert!(text.contains("Intent: Artillery target (0,0) [SAFE]"));
+
+    find_unit_mut(&mut state, "bug_art").intent =
+        Some(make_intent(Some(Coord::new(1, 1)), false));
+    let text = format_compact_state(&state, 1);
+    assert!(text.contains("Intent: Artillery target (1,1) [THREAT: MECH!]"));
+
+    {
+        let mech = find_unit_mut(&mut state, "mech_b");
+        mech.hp = 0;
+        mech.disabled = true;
+    }
+    find_unit_mut(&mut state, "bug_art").intent =
+        Some(make_intent(Some(Coord::new(5, 5)), false));
+    let text = format_compact_state(&state, 1);
+    assert!(text.contains("Intent: Artillery target (5,5) [SAFE]"));
+
+    find_unit_mut(&mut state, "bug_art").intent =
+        Some(make_intent(Some(Coord::new(3, 3)), false));
+    let text = format_compact_state(&state, 1);
+    assert!(text.contains("Intent: Artillery target (3,3) [THREAT: FRIENDLY!]"));
+
+    find_unit_mut(&mut state, "bug_art").intent = Some(make_intent(None, true));
+    let text = format_compact_state(&state, 1);
+    assert!(text.contains("Intent: Artillery (no target) [SAFE]"));
 }

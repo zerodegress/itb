@@ -1,7 +1,7 @@
 use crate::model::{Coord, CoreError, HazardEvent, Level, Terrain, UnitKind};
 use std::collections::BTreeSet;
 
-const LEVEL_SOURCES: [(&str, &str); 5] = [
+const LEVEL_SOURCES: [(&str, &str); 9] = [
     (
         "01_water_kill",
         include_str!("../levels/01_water_kill.json"),
@@ -21,6 +21,22 @@ const LEVEL_SOURCES: [(&str, &str); 5] = [
     (
         "05_chain_combo",
         include_str!("../levels/05_chain_combo.json"),
+    ),
+    (
+        "06_spawn_block",
+        include_str!("../levels/06_spawn_block.json"),
+    ),
+    (
+        "07_web_and_smoke",
+        include_str!("../levels/07_web_and_smoke.json"),
+    ),
+    (
+        "08_fire_acid_chain",
+        include_str!("../levels/08_fire_acid_chain.json"),
+    ),
+    (
+        "09_three_mech_defense",
+        include_str!("../levels/09_three_mech_defense.json"),
     ),
 ];
 
@@ -64,6 +80,10 @@ pub fn builtin_level_ids() -> &'static [&'static str] {
         "03_artillery_split",
         "04_body_block",
         "05_chain_combo",
+        "06_spawn_block",
+        "07_web_and_smoke",
+        "08_fire_acid_chain",
+        "09_three_mech_defense",
     ]
 }
 
@@ -867,10 +887,14 @@ mod tests {
                 "03_artillery_split",
                 "04_body_block",
                 "05_chain_combo",
+                "06_spawn_block",
+                "07_web_and_smoke",
+                "08_fire_acid_chain",
+                "09_three_mech_defense",
             ]
         );
         let levels = builtin_levels().expect("builtin levels load");
-        assert_eq!(levels.len(), 5);
+        assert_eq!(levels.len(), 9);
         for (level, id) in levels.iter().zip(builtin_level_ids().iter()) {
             assert_eq!(level.id.as_str(), *id);
             let single = builtin_level(id)

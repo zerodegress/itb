@@ -1,5 +1,8 @@
 use crate::engine::{trace_ray, RayHit};
-use crate::model::{AttackKind, Coord, GameState, Intent, Terrain, Unit, UnitKind, BOARD_SIZE};
+use crate::model::{
+    AttackKind, BattlePhase, Coord, GameState, HazardEvent, Intent, Terrain, TileStatus, Unit,
+    UnitKind, BOARD_SIZE,
+};
 
 pub fn format_coords(coords: &[Coord]) -> String {
     if coords.is_empty() {
@@ -35,6 +38,10 @@ fn format_terrain_line(state: &GameState) -> String {
         ("Water", Terrain::Water),
         ("Mountain", Terrain::Mountain),
         ("Building", Terrain::Building),
+        ("Forest", Terrain::Forest),
+        ("Cracked", Terrain::Cracked),
+        ("CrackedMountain", Terrain::CrackedMountain),
+        ("Chasm", Terrain::Chasm),
     ] {
         let mut coords = Vec::new();
         for x in 0..BOARD_SIZE {
@@ -58,6 +65,140 @@ fn format_terrain_line(state: &GameState) -> String {
     } else {
         format!("TERRAIN: {}", parts.join(" | "))
     }
+}
+
+fn format_buildings_hp_line(state: &GameState) -> Option<String> {
+    let mut entries = Vec::new();
+    for x in 0..BOARD_SIZE {
+        for y in 0..BOARD_SIZE {
+            let pos = Coord::new(x, y);
+            if let Some(hp) = state.building_hp.get(&pos) {
+                if *hp != 1 {
+                    entries.push(format!("{pos}={hp}"));
+                }
+            }
+        }
+    }
+    if entries.is_empty() {
+        None
+    } else {
+        Some(format!("BUILDINGS_HP: {}", entries.join(", ")))
+    }
+}
+
+fn format_tile_status_line(state: &GameState) -> Option<String> {
+    let mut parts = Vec::new();
+    for (label, status) in [
+        ("Smoke", TileStatus::Smoke),
+        ("Fire", TileStatus::Fire),
+        ("Acid", TileStatus::Acid),
+    ] {
+        let mut coords = Vec::new();
+        for x in 0..BOARD_SIZE {
+            for y in 0..BOARD_SIZE {
+                let pos = Coord::new(x, y);
+                if state
+                    .tile_statuses
+                    .get(&pos)
+                    .map(|statuses| statuses.contains(&status))
+                    .unwrap_or(false)
+                {
+                    coords.push(pos.to_string());
+                }
+            }
+        }
+        if !coords.is_empty() {
+            parts.push(format!("{label}={}", coords.join(",")));
+        }
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(format!("TILE STATUS: {}", parts.join(" | ")))
+    }
+}
+
+fn format_deploy_zone_line(state: &GameState) -> Option<String> {
+    if state.phase != BattlePhase::Deploying {
+        return None;
+    }
+    state
+        .deploy_zone
+        .as_ref()
+        .map(|zone| format!("DEPLOY ZONE: {}", format_coords(zone)))
+}
+
+fn format_active_burrows_line(state: &GameState) -> Option<String> {
+    if state.active_spawns.is_empty() {
+        return None;
+    }
+    let burrows = state
+        .active_spawns
+        .iter()
+        .map(|spawn| format!("{}:{}", spawn.pos, spawn.enemy_kind.as_str()))
+        .collect::<Vec<_>>()
+        .join(", ");
+    Some(format!("ACTIVE BURROWS: {burrows}"))
+}
+
+fn format_hazard_preview_line(state: &GameState) -> Option<String> {
+    if state.pending_hazards.is_empty() {
+        return None;
+    }
+    let mut entries = Vec::new();
+    for hazard in &state.pending_hazards {
+        match hazard {
+            HazardEvent::Airstrike {
+                turn,
+                damage,
+                lethal,
+                ..
+            } => {
+                let coords = hazard
+                    .affected_tiles()
+                    .iter()
+                    .map(|coord| coord.to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let mut entry = format!("turn {turn} Airstrike[{coords}] Dmg={damage}");
+                if *lethal {
+                    entry.push_str(" LETHAL");
+                }
+                entries.push(entry);
+            }
+            HazardEvent::TidalWave { turn, axis, index } => entries.push(format!(
+                "turn {turn} TidalWave[{} {index}]",
+                axis.as_str()
+            )),
+        }
+    }
+    Some(format!("HAZARD PREVIEW: {}", entries.join("; ")))
+}
+
+fn format_unit_suffixes(unit: &Unit, include_submerged: bool) -> String {
+    let mut suffix = String::new();
+    if include_submerged && unit.submerged {
+        suffix.push_str(" [SUBMERGED]");
+    }
+    if !unit.traits.is_empty() {
+        let traits = unit
+            .traits
+            .iter()
+            .map(|trait_kind| trait_kind.as_str())
+            .collect::<Vec<_>>()
+            .join(",");
+        suffix.push_str(&format!(" [Traits: {traits}]"));
+    }
+    if !unit.statuses.is_empty() {
+        let statuses = unit
+            .statuses
+            .iter()
+            .map(|status| status.as_str())
+            .collect::<Vec<_>>()
+            .join(",");
+        suffix.push_str(&format!(" [Status: {statuses}]"));
+    }
+    suffix
 }
 
 fn describe_intent(state: &GameState, unit: &Unit, intent: &Intent) -> (String, &'static str) {
@@ -113,7 +254,9 @@ fn describe_intent(state: &GameState, unit: &Unit, intent: &Intent) -> (String, 
             RayHit::Clear => (format!("{} (clear)", direction.as_str()), "SAFE"),
         },
         AttackKind::Artillery => {
-            let target = intent.target.unwrap_or_else(|| unit.pos.step(direction));
+            let Some(target) = intent.target else {
+                return ("Artillery (no target)".to_string(), "SAFE");
+            };
             if !target.in_bounds() {
                 return ("Artillery target (off-board)".to_string(), "SAFE");
             }
@@ -122,10 +265,12 @@ fn describe_intent(state: &GameState, unit: &Unit, intent: &Intent) -> (String, 
                 description.push_str(" (push)");
             }
             if let Some(other) = state.units.iter().find(|other| other.pos == target) {
-                let label = if other.is_mech() {
+                let label = if other.is_active_mech() {
                     "THREAT: MECH!"
-                } else {
+                } else if other.is_enemy() {
                     "THREAT: FRIENDLY!"
+                } else {
+                    "SAFE"
                 };
                 return (description, label);
             }
@@ -150,30 +295,58 @@ fn format_enemy_line(state: &GameState, unit: &Unit) -> String {
         Some(intent) => describe_intent(state, unit, intent),
         None => ("none".to_string(), "SAFE"),
     };
-    format!(
-        "{}. {} ({}, {}, Dmg={}) at {} -> Intent: {} [{}]",
+    let enemy_kind = unit
+        .enemy_kind
+        .map(|kind| format!(" EnemyKind={}", kind.as_str()))
+        .unwrap_or_default();
+    let mut line = format!(
+        "{}. {} ({}, {}, Dmg={}) at {}{} -> Intent: {} [{}]",
         order,
         unit.id,
         kind_label,
         hp_display(unit.hp, unit.max_hp),
         damage,
         unit.pos,
+        enemy_kind,
         description,
         label
-    )
+    );
+    line.push_str(&format_unit_suffixes(unit, false));
+    line
 }
 
 pub fn format_compact_state(state: &GameState, event_seq: u64) -> String {
     let mut lines: Vec<String> = Vec::new();
+    let phase_suffix = if state.phase == BattlePhase::Deploying {
+        " | PHASE: DEPLOYING"
+    } else {
+        ""
+    };
     lines.push(format!(
-        "[TURN {}/{} | GRID_HP: {}/{} | STATUS: {}]",
+        "[TURN {}/{} | GRID_HP: {}/{} | STATUS: {}{}]",
         state.turn,
         state.max_turns,
         state.grid_hp,
         state.grid_hp_max,
-        state.status.as_str()
+        state.status.as_str(),
+        phase_suffix
     ));
     lines.push(format_terrain_line(state));
+    if let Some(line) = format_buildings_hp_line(state) {
+        lines.push(line);
+    }
+    if let Some(line) = format_tile_status_line(state) {
+        lines.push(line);
+    }
+    if let Some(line) = format_deploy_zone_line(state) {
+        lines.push(line);
+    }
+    if let Some(line) = format_active_burrows_line(state) {
+        lines.push(line);
+    }
+    if let Some(line) = format_hazard_preview_line(state) {
+        lines.push(line);
+    }
     lines.push("MECHS:".to_string());
     let mut mechs: Vec<(u8, usize, &Unit)> = state
         .units
@@ -187,14 +360,18 @@ pub fn format_compact_state(state: &GameState, event_seq: u64) -> String {
         lines.push("- none".to_string());
     } else {
         for (_, _, unit) in mechs {
-            let marker = if unit.acted {
+            let marker = if unit.disabled {
+                "DISABLED"
+            } else if state.phase == BattlePhase::Deploying {
+                "DEPLOYING"
+            } else if unit.acted {
                 "ACTED"
             } else if unit.moved {
                 "MOVED"
             } else {
                 "READY"
             };
-            lines.push(format!(
+            let mut line = format!(
                 "- {} ({}, {}, Move={}) at {} [{}]",
                 unit.id,
                 unit.effective_weapon().as_str(),
@@ -202,7 +379,9 @@ pub fn format_compact_state(state: &GameState, event_seq: u64) -> String {
                 unit.move_range(),
                 unit.pos,
                 marker
-            ));
+            );
+            line.push_str(&format_unit_suffixes(unit, true));
+            lines.push(line);
         }
     }
     lines.push("ENEMIES (resolve in order):".to_string());

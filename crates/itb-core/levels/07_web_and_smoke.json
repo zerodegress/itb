@@ -1,0 +1,47 @@
+{
+  "id": "07_web_and_smoke",
+  "name": "Web and Smoke",
+  "max_turns": 3,
+  "grid_hp": 5,
+  "terrain": [
+    "......",
+    "......",
+    "......",
+    "......",
+    "......",
+    "......"
+  ],
+  "mechs": [
+    {
+      "id": "mech_a",
+      "kind": "mech_a",
+      "weapon": "smoke_pulse",
+      "pos": {
+        "x": 0,
+        "y": 0
+      }
+    },
+    {
+      "id": "mech_b",
+      "kind": "mech_b",
+      "weapon": "punch",
+      "pos": {
+        "x": 2,
+        "y": 2
+      }
+    }
+  ],
+  "enemies": [
+    {
+      "id": "bug_web",
+      "hp": 2,
+      "pos": {
+        "x": 3,
+        "y": 2
+      },
+      "enemy_kind": "webber",
+      "base_damage": 1,
+      "move_range": 0
+    }
+  ]
+}
