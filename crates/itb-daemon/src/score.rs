@@ -121,6 +121,7 @@ mod tests {
             unit_id: "mech_a".to_string(),
             move_to: Some(Coord::new(2, 1)),
             attack: Some(Coord::new(2, 2)),
+            repair: false,
         };
         let after_act = apply_act(&state, &request).expect("act succeeds").state;
         let after_end = apply_end(&after_act).expect("end succeeds").state;

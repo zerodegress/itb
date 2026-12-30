@@ -1,5 +1,6 @@
 use crate::diff::Diff;
 use itb_core::{format_compact_state, Coord, GameState, GameStatus, Side};
+use std::collections::BTreeMap;
 
 fn side_label(side: Side) -> &'static str {
     match side {
@@ -16,13 +17,21 @@ fn list_or_none(items: &[String]) -> String {
     }
 }
 
-pub fn format_action(unit_id: &str, move_to: Option<Coord>, attack: Option<Coord>) -> String {
+pub fn format_action(
+    unit_id: &str,
+    move_to: Option<Coord>,
+    attack: Option<Coord>,
+    repair: bool,
+) -> String {
     let mut parts: Vec<String> = Vec::new();
     if let Some(target) = move_to {
         parts.push(format!("move to {target}"));
     }
     if let Some(target) = attack {
         parts.push(format!("attack {target}"));
+    }
+    if repair {
+        parts.push("repair".to_string());
     }
     if parts.is_empty() {
         format!("{unit_id} (no move or attack)")
@@ -127,13 +136,14 @@ pub fn build_sim_text(
     unit_id: &str,
     move_to: Option<Coord>,
     attack: Option<Coord>,
+    repair: bool,
     diff: &Diff,
     simulated_state: &GameState,
     event_seq: u64,
 ) -> String {
     let mut text = format!(
         "SIM (not applied; real state unchanged): {}",
-        format_action(unit_id, move_to, attack)
+        format_action(unit_id, move_to, attack, repair)
     );
     text.push_str(&format!("\nTAGS: {} (predicted)", format_tags(&diff.tags)));
     push_diff_section(&mut text, diff);
@@ -146,11 +156,49 @@ pub fn build_act_text(
     unit_id: &str,
     move_to: Option<Coord>,
     attack: Option<Coord>,
+    repair: bool,
     diff: &Diff,
     state: &GameState,
     event_seq: u64,
 ) -> String {
-    let mut text = format!("ACT: {}", format_action(unit_id, move_to, attack));
+    let mut text = format!("ACT: {}", format_action(unit_id, move_to, attack, repair));
+    text.push_str(&format!("\nTAGS: {}", format_tags(&diff.tags)));
+    push_diff_section(&mut text, diff);
+    text.push('\n');
+    text.push_str(&format_compact_state(state, event_seq));
+    text
+}
+
+pub fn build_undo_text(
+    unit_id: &str,
+    diff: &Diff,
+    state: &GameState,
+    event_seq: u64,
+) -> String {
+    let mut text = format!("UNDO: {unit_id} move undone");
+    text.push_str(&format!("\nTAGS: {}", format_tags(&diff.tags)));
+    push_diff_section(&mut text, diff);
+    text.push('\n');
+    text.push_str(&format_compact_state(state, event_seq));
+    text
+}
+
+pub fn build_deploy_text(
+    placements: &BTreeMap<String, Coord>,
+    diff: &Diff,
+    state: &GameState,
+    event_seq: u64,
+) -> String {
+    let placed: Vec<String> = placements
+        .iter()
+        .map(|(unit_id, pos)| format!("{unit_id} -> {pos}"))
+        .collect();
+    let listing = if placed.is_empty() {
+        "none".to_string()
+    } else {
+        placed.join(", ")
+    };
+    let mut text = format!("DEPLOY: {listing}");
     text.push_str(&format!("\nTAGS: {}", format_tags(&diff.tags)));
     push_diff_section(&mut text, diff);
     text.push('\n');
@@ -176,7 +224,32 @@ pub fn build_end_text(
 mod tests {
     use super::*;
     use crate::diff::compute_diff;
-    use itb_core::{apply_act, apply_end, builtin_level, new_game, ActRequest};
+    use itb_core::{
+        apply_act, apply_deploy, apply_end, apply_undo_move, builtin_level, new_game, parse_level,
+        ActRequest,
+    };
+
+    const DEPLOY_LEVEL_FOR_TEXT: &str = r#"{
+      "id": "test_deploy_text",
+      "name": "Deploy Text",
+      "max_turns": 2,
+      "grid_hp": 3,
+      "terrain": ["......", "......", "......", "......", "......", "......"],
+      "mech_a": {"x": 0, "y": 5},
+      "mech_b": {"x": 1, "y": 5},
+      "enemies": [
+        {
+          "id": "bug_1",
+          "hp": 2,
+          "pos": {"x": 4, "y": 4},
+          "intents": [
+            {"order": 1, "kind": "melee", "damage": 1, "dir": "west"},
+            {"order": 1, "kind": "melee", "damage": 1, "dir": "west"}
+          ]
+        }
+      ],
+      "deploy_zone": [{"x": 1, "y": 1}, {"x": 2, "y": 1}, {"x": 3, "y": 1}]
+    }"#;
 
     fn water_kill_level() -> itb_core::Level {
         builtin_level("01_water_kill")
@@ -191,6 +264,7 @@ mod tests {
             unit_id: "mech_a".to_string(),
             move_to: Some(Coord::new(2, 1)),
             attack: Some(Coord::new(2, 2)),
+            repair: false,
         };
         let outcome = apply_act(&before, &request).expect("act succeeds");
         let tags: Vec<String> = outcome
@@ -209,6 +283,7 @@ mod tests {
             "mech_a",
             Some(Coord::new(2, 1)),
             Some(Coord::new(2, 2)),
+            false,
             &diff,
             &after,
             4,
@@ -240,5 +315,93 @@ mod tests {
         assert!(text.contains("STATUS: WIN"));
         assert!(text.ends_with("[event_seq=9]"));
         assert!(!act_diff.tags.is_empty());
+    }
+
+    #[test]
+    fn format_action_supports_repair_and_preserves_legacy_output() {
+        assert_eq!(
+            format_action("mech_a", None, None, false),
+            "mech_a (no move or attack)"
+        );
+        assert_eq!(
+            format_action("mech_a", Some(Coord::new(2, 1)), None, false),
+            "mech_a move to (2,1)"
+        );
+        assert_eq!(
+            format_action(
+                "mech_a",
+                Some(Coord::new(2, 1)),
+                Some(Coord::new(2, 2)),
+                false
+            ),
+            "mech_a move to (2,1), attack (2,2)"
+        );
+        assert_eq!(
+            format_action("mech_a", None, None, true),
+            "mech_a repair"
+        );
+        assert_eq!(
+            format_action("mech_a", Some(Coord::new(2, 1)), None, true),
+            "mech_a move to (2,1), repair"
+        );
+    }
+
+    #[test]
+    fn act_text_supports_repair_and_preserves_legacy_prefix() {
+        let (before, after, tags) = water_kill_states();
+        let diff = compute_diff(&before, &after, &tags);
+        let legacy = build_act_text(
+            "mech_a",
+            Some(Coord::new(2, 1)),
+            Some(Coord::new(2, 2)),
+            false,
+            &diff,
+            &after,
+            5,
+        );
+        assert!(legacy.starts_with("ACT: mech_a move to (2,1), attack (2,2)"));
+        assert!(legacy.contains("TAGS: WATER_KILL"));
+        assert!(legacy.ends_with("[event_seq=5]"));
+        let repair = build_act_text("mech_a", None, None, true, &diff, &after, 5);
+        assert!(repair.starts_with("ACT: mech_a repair"));
+        assert!(repair.ends_with("[event_seq=5]"));
+    }
+
+    #[test]
+    fn undo_text_is_anchored() {
+        let level = water_kill_level();
+        let before = new_game(&level).expect("state builds");
+        let request = ActRequest {
+            unit_id: "mech_a".to_string(),
+            move_to: Some(Coord::new(2, 1)),
+            attack: None,
+            repair: false,
+        };
+        let moved = apply_act(&before, &request).expect("move succeeds").state;
+        let outcome = apply_undo_move(&moved, "mech_a").expect("undo succeeds");
+        let diff = compute_diff(&moved, &outcome.state, &[]);
+        let text = build_undo_text("mech_a", &diff, &outcome.state, 6);
+        assert!(text.starts_with("UNDO: mech_a"));
+        assert!(text.contains("TAGS: none"));
+        assert!(text.contains("DISPLACEMENTS: mech_a (mech) (2,1)->(2,0)"));
+        assert!(text.ends_with("[event_seq=6]"));
+        assert!(!text.ends_with('\n'));
+    }
+
+    #[test]
+    fn deploy_text_lists_placements_and_anchor() {
+        let level = parse_level(DEPLOY_LEVEL_FOR_TEXT).expect("deploy level parses");
+        let before = new_game(&level).expect("state builds");
+        let mut placements = BTreeMap::new();
+        placements.insert("mech_a".to_string(), Coord::new(1, 1));
+        placements.insert("mech_b".to_string(), Coord::new(2, 1));
+        let outcome = apply_deploy(&before, &placements).expect("deploy succeeds");
+        let diff = compute_diff(&before, &outcome.state, &[]);
+        let text = build_deploy_text(&placements, &diff, &outcome.state, 3);
+        assert!(text.starts_with("DEPLOY: mech_a -> (1,1), mech_b -> (2,1)"));
+        assert!(text.contains("TAGS: none"));
+        assert!(text.contains("STATUS: PLAYING"));
+        assert!(text.ends_with("[event_seq=3]"));
+        assert!(!text.ends_with('\n'));
     }
 }

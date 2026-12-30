@@ -133,6 +133,7 @@ mod tests {
             unit_id: "mech_a".to_string(),
             move_to: Some(Coord::new(2, 1)),
             attack: Some(Coord::new(2, 2)),
+            repair: false,
         };
         let outcome = apply_act(&before, &request).expect("act succeeds");
         let tags = vec![Tag::WaterKill.as_str().to_string()];

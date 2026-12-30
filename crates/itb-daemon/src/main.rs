@@ -14,13 +14,13 @@ use clap::Parser;
 use diff::compute_diff;
 use events::{append_events, build_event};
 use itb_core::{
-    apply_act, apply_end, builtin_level, builtin_level_ids, format_compact_state, new_game,
-    ActRequest, Coord, GameState, GameStatus,
+    apply_act, apply_deploy, apply_end, apply_undo_move, builtin_level, builtin_level_ids,
+    format_compact_state, new_game, ActRequest, Coord, GameState, GameStatus,
 };
 use score::score_json;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -64,6 +64,8 @@ enum Endpoint {
     Sim,
     Act,
     End,
+    Undo,
+    Deploy,
 }
 
 impl Endpoint {
@@ -72,6 +74,8 @@ impl Endpoint {
             Endpoint::Sim => "sim",
             Endpoint::Act => "act",
             Endpoint::End => "end",
+            Endpoint::Undo => "undo",
+            Endpoint::Deploy => "deploy",
         }
     }
 }
@@ -90,6 +94,8 @@ struct SimBody {
     move_to: Option<Coord>,
     #[serde(default)]
     attack: Option<Coord>,
+    #[serde(default)]
+    repair: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -99,6 +105,20 @@ struct ActBody {
     move_to: Option<Coord>,
     #[serde(default)]
     attack: Option<Coord>,
+    #[serde(default)]
+    repair: bool,
+    #[serde(default)]
+    thought: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct UndoBody {
+    unit_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct DeployBody {
+    placements: BTreeMap<String, Coord>,
     #[serde(default)]
     thought: Option<String>,
 }
@@ -156,6 +176,8 @@ fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/v1/sim", post(post_sim))
         .route("/api/v1/act", post(post_act))
         .route("/api/v1/end", post(post_end))
+        .route("/api/v1/undo", post(post_undo))
+        .route("/api/v1/deploy", post(post_deploy))
         .route("/api/v1/sessions/{id}/score", get(get_score))
         .fallback(route_not_found)
         .method_not_allowed_fallback(method_not_allowed)
@@ -268,6 +290,18 @@ async fn post_act(State(state): State<Arc<AppState>>, headers: HeaderMap, body: 
 
 async fn post_end(State(state): State<Arc<AppState>>, headers: HeaderMap, body: Bytes) -> Response {
     handle_action(state, headers, body, Endpoint::End)
+}
+
+async fn post_undo(State(state): State<Arc<AppState>>, headers: HeaderMap, body: Bytes) -> Response {
+    handle_action(state, headers, body, Endpoint::Undo)
+}
+
+async fn post_deploy(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    handle_action(state, headers, body, Endpoint::Deploy)
 }
 
 async fn get_score(State(state): State<Arc<AppState>>, Path(session_id): Path<String>) -> Response {
@@ -474,6 +508,8 @@ fn handle_action(
         Endpoint::Sim => handle_sim(&mut session, body.as_ref()),
         Endpoint::Act => handle_act(&mut session, body.as_ref()),
         Endpoint::End => handle_end(&mut session, body.as_ref()),
+        Endpoint::Undo => handle_undo(&mut session, body.as_ref()),
+        Endpoint::Deploy => handle_deploy(&mut session, body.as_ref()),
     }
 }
 
@@ -682,11 +718,13 @@ fn handle_sim(session: &mut Session, body: &[u8]) -> Response {
         unit_id,
         move_to,
         attack,
+        repair,
     } = request;
     let core_request = ActRequest {
         unit_id: unit_id.clone(),
         move_to,
         attack,
+        repair,
     };
     let outcome = match apply_act(&session.state, &core_request) {
         Ok(outcome) => outcome,
@@ -708,6 +746,7 @@ fn handle_sim(session: &mut Session, body: &[u8]) -> Response {
             "unit_id": &unit_id,
             "move": move_to,
             "attack": attack,
+            "repair": repair,
             "diff": &diff,
         }),
         Vec::new(),
@@ -722,7 +761,8 @@ fn handle_sim(session: &mut Session, body: &[u8]) -> Response {
     session.event_seq = event_seq;
     session.sim_calls = session.sim_calls.saturating_add(1);
     session.sim_calls_this_turn = session.sim_calls_this_turn.saturating_add(1);
-    let text = text::build_sim_text(&unit_id, move_to, attack, &diff, &outcome.state, event_seq);
+    let text =
+        text::build_sim_text(&unit_id, move_to, attack, repair, &diff, &outcome.state, event_seq);
     json_response(
         StatusCode::OK,
         json!({
@@ -752,12 +792,14 @@ fn handle_act(session: &mut Session, body: &[u8]) -> Response {
         unit_id,
         move_to,
         attack,
+        repair,
         thought,
     } = request;
     let core_request = ActRequest {
         unit_id: unit_id.clone(),
         move_to,
         attack,
+        repair,
     };
     let outcome = match apply_act(&session.state, &core_request) {
         Ok(outcome) => outcome,
@@ -779,6 +821,7 @@ fn handle_act(session: &mut Session, body: &[u8]) -> Response {
             "unit_id": &unit_id,
             "move": move_to,
             "attack": attack,
+            "repair": repair,
             "thought": &thought,
             "new_tags": &tags,
             "diff": &diff,
@@ -795,7 +838,8 @@ fn handle_act(session: &mut Session, body: &[u8]) -> Response {
     session.event_seq = event_seq;
     session.state = outcome.state;
     session.consecutive_errors = 0;
-    let text = text::build_act_text(&unit_id, move_to, attack, &diff, &session.state, event_seq);
+    let text =
+        text::build_act_text(&unit_id, move_to, attack, repair, &diff, &session.state, event_seq);
     json_response(
         StatusCode::OK,
         json!({
@@ -863,6 +907,133 @@ fn handle_end(session: &mut Session, body: &[u8]) -> Response {
         session.sim_calls_this_turn = 0;
     }
     let text = text::build_end_text(outcome_status, &diff, &session.state, event_seq);
+    json_response(
+        StatusCode::OK,
+        json!({
+            "ok": true,
+            "event_seq": event_seq,
+            "state": &session.state,
+            "new_tags": &tags,
+            "tags": &tags,
+            "diff": &diff,
+            "text": text,
+        }),
+    )
+}
+
+fn handle_undo(session: &mut Session, body: &[u8]) -> Response {
+    let request: UndoBody = match serde_json::from_slice(body) {
+        Ok(request) => request,
+        Err(error) => {
+            return invalid_action(
+                session,
+                Endpoint::Undo,
+                &format!("invalid request body: {error}"),
+                body,
+            );
+        }
+    };
+    let UndoBody { unit_id } = request;
+    let outcome = match apply_undo_move(&session.state, &unit_id) {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            return invalid_action(session, Endpoint::Undo, &error.to_string(), body);
+        }
+    };
+    let tags: Vec<String> = outcome
+        .new_tags
+        .iter()
+        .map(|tag| tag.as_str().to_string())
+        .collect();
+    let diff = compute_diff(&session.state, &outcome.state, &tags);
+    let event_seq = session.event_seq.saturating_add(1);
+    let event = build_event(
+        event_seq,
+        "undo",
+        json!({
+            "unit_id": &unit_id,
+            "new_tags": &tags,
+            "diff": &diff,
+        }),
+        tags.clone(),
+        Some(outcome.state.clone()),
+    );
+    if let Err(error) = append_events(&session.log_path, &[event]) {
+        return internal_error(
+            &format!("failed to persist event log: {error}"),
+            session.event_seq,
+        );
+    }
+    session.event_seq = event_seq;
+    session.state = outcome.state;
+    session.consecutive_errors = 0;
+    let text = text::build_undo_text(&unit_id, &diff, &session.state, event_seq);
+    json_response(
+        StatusCode::OK,
+        json!({
+            "ok": true,
+            "event_seq": event_seq,
+            "state": &session.state,
+            "new_tags": &tags,
+            "tags": &tags,
+            "diff": &diff,
+            "text": text,
+        }),
+    )
+}
+
+fn handle_deploy(session: &mut Session, body: &[u8]) -> Response {
+    let request: DeployBody = match serde_json::from_slice(body) {
+        Ok(request) => request,
+        Err(error) => {
+            return invalid_action(
+                session,
+                Endpoint::Deploy,
+                &format!("invalid request body: {error}"),
+                body,
+            );
+        }
+    };
+    let DeployBody {
+        placements,
+        thought,
+    } = request;
+    let outcome = match apply_deploy(&session.state, &placements) {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            return invalid_action(session, Endpoint::Deploy, &error.to_string(), body);
+        }
+    };
+    let tags: Vec<String> = outcome
+        .new_tags
+        .iter()
+        .map(|tag| tag.as_str().to_string())
+        .collect();
+    let diff = compute_diff(&session.state, &outcome.state, &tags);
+    let event_seq = session.event_seq.saturating_add(1);
+    let event = build_event(
+        event_seq,
+        "deploy",
+        json!({
+            "placements": &placements,
+            "thought": &thought,
+            "new_tags": &tags,
+            "diff": &diff,
+        }),
+        tags.clone(),
+        Some(outcome.state.clone()),
+    );
+    if let Err(error) = append_events(&session.log_path, &[event]) {
+        return internal_error(
+            &format!("failed to persist event log: {error}"),
+            session.event_seq,
+        );
+    }
+    session.event_seq = event_seq;
+    session.state = outcome.state;
+    session.consecutive_errors = 0;
+    session.sim_calls_this_turn = 0;
+    let text = text::build_deploy_text(&placements, &diff, &session.state, event_seq);
     json_response(
         StatusCode::OK,
         json!({
