@@ -26,16 +26,23 @@ skills/itb-local-eval/
 ├── SKILL.md                          # Skill instructions, triggers, workflow, and troubleshooting
 ├── templates/                        # Model prompt and player assets inlined by render_replay.py
 │   ├── player_system_prompt.md       # Minimal standardized system prompt for the evaluated model (pi)
-│   ├── replay_player.html            # Self-contained player shell with placeholders
+│   ├── replay_player.html            # Self-contained 3D player shell with placeholders
 │   ├── replay_player.css             # Player styles
-│   └── replay_player.js              # Player behavior
+│   ├── replay_player.js              # Player behavior, voxel animation, and canvas recording
+│   ├── demo_replays.json             # Built-in demo payloads for all 5 levels
+│   └── vendor/three.min.js           # Offline three.js r128 runtime (MIT)
+├── assets/                           # Voxel model exports shared by the replay player
+│   ├── json/all_assets.json          # Inlined by render_replay.py
+│   ├── json/*.json                   # Per-model voxel exports
+│   ├── vox/*.vox                     # MagicaVoxel sources
+│   └── glb/*.glb                     # glTF binary exports
 ├── scripts/
 │   ├── run_eval.py                   # Host orchestrator (preflight, sessions, smolvm, L3 circuit breaker)
 │   ├── merge_replay.py               # Dual-stream log merger (engine_events.jsonl + pi_session.jsonl -> replay.jsonl)
 │   └── render_replay.py              # replay.jsonl -> self-contained HTML replay player
 └── tests/
-    ├── fixtures/01_water_kill_replay.jsonl  # Sanitized merged replay fixture
-    └── test_render_replay.py         # Payload, HTML safety, and CLI tests for the player
+    ├── fixtures/*_replay.jsonl        # Sanitized merged replay fixtures for all 5 levels
+    └── test_render_replay.py         # Payload, offline assets, HTML safety, and CLI tests for the player
 ```
 
 ## Architecture & Three-Layer Circuit Breakers
@@ -69,7 +76,8 @@ Activate this skill when the user asks to:
 - Benchmark or evaluate a local LLM `<model_name>` at `<llm_base_url>` on `itb`.
 - Run `itb-local-eval` against a local inference server (e.g., Ollama at `http://127.0.0.1:11434/v1` or llama.cpp at `http://127.0.0.1:8080/v1`).
 - Merge an `itb` session's `engine_events.jsonl` and `pi_session.jsonl` into a unified `replay.jsonl`.
-- Render a merged `replay.jsonl` as a self-contained HTML replay player for review.
+- Render a merged `replay.jsonl` as a self-contained 3D HTML replay player for review.
+- Save a replay as a 3D recording without the player UI.
 
 ---
 
@@ -195,11 +203,13 @@ mise exec -- python skills/itb-local-eval/scripts/render_replay.py \
   --print-summary
 ```
 
-- The output is one self-contained file (CSS, JS, and JSON are inlined; no network requests); open it directly in a browser.
-- Shows the final score card and timeline, the 6×6 board with terrain, units, HP bars, enemy intents, threat target highlights, Tactical Tags, turn/grid status, engine diffs (damage, deaths, pushes, threat changes), model thinking, message text, and tool calls/results.
+- The output is one self-contained file: CSS, JS, replay JSON, five built-in demo payloads, 12 voxel models, and three.js are inlined; no network requests. Open it directly in a browser.
+- Renders the 6×6 voxel board with animated movement, punches, artillery, enemy attacks, knockback, water kills, shattering units, intent danger paths, HP bars, and Tactical Tags.
+- The level selector offers the current replay plus demo replays for `01_water_kill`, `02_friendly_fire`, `03_artillery_split`, `04_body_block`, and `05_chain_combo`. The import control accepts merged `replay.jsonl`, replay JSON, or a JSON array of replay records.
+- Single-screen and four-camera views; timeline, per-frame details (engine diff, thinking, tool calls), and per-board unit roster; clickable playback controls, speed `0.5x`–`4x`, draggable orbit camera, scroll zoom, camera presets, and keyboard controls (`Space`, `Left`/`Right`, `Home`/`End`, `Q`/`E`/`R`, `Esc`).
+- The toolbar button "● 导出录像" replays the current scenario at 1x while recording only the 3D canvas; the toolbar, HUD, panels, and overlays are hidden and never captured. When playback finishes the video downloads automatically (WebM/VP9 preferred, with WebM/MP4 fallbacks).
 - When no engine snapshot exists yet, the initial board is recovered from an `itb status` tool result (standard compact text or `--json`) and shared by earlier frames; if no board source exists at all, those frames show an explicit placeholder.
 - `sim` frames leave the committed board unchanged and label the prediction; errors keep the latest committed board.
-- Controls: prev/next/restart, play/pause, speed `0.5x`–`4x`, clickable timeline, frame slider; keyboard `Left`/`Right`, `Home`/`End`, and `Space`; `#frame=N` or `?frame=N` deep links. Interactive controls are ignored while typing in inputs.
 - Uses only standard-library Python to build the payload and render the HTML. Run the tests with `mise exec -- python -m unittest discover -s skills/itb-local-eval/tests -p 'test_*.py'`.
 
 ---

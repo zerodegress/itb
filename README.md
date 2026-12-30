@@ -56,7 +56,7 @@ curl -sS "$ITB_API_URL/api/v1/sessions/$ITB_SESSION_ID/score"
 
 ## 回放播放器
 
-本地评测（`skills/itb-local-eval/SKILL.md`）会为每关自动生成 `replay.html`。已有 `replay.jsonl` 也可手动渲染为自包含 HTML，直接离线打开：
+本地评测（`skills/itb-local-eval/SKILL.md`）会为每关自动生成 `replay.html`。已有 `replay.jsonl` 也可手动渲染为离线自包含 HTML，直接打开：
 
 ```sh
 mise exec -- python skills/itb-local-eval/scripts/render_replay.py \
@@ -65,7 +65,9 @@ mise exec -- python skills/itb-local-eval/scripts/render_replay.py \
   --title "01_water_kill · local-llm"
 ```
 
-播放器逐步展示 6×6 棋盘、单位 HP、敌方意图、Tactical Tags、diff、模型思考与工具调用；支持键盘 `←`/`→`/`Home`/`End`/`Space` 和 `#frame=N` 定位。
+播放器是 3D 体素回放：把 three.js、12 组体素资产、回放数据和五个内置关卡演示都内联进单个 HTML，不请求网络。关卡下拉框包含当前回放及 `01_water_kill`、`02_friendly_fire`、`03_artillery_split`、`04_body_block`、`05_chain_combo` 的演示，也可导入 `replay.jsonl` 或回放 JSON。界面提供单屏/四视角、时间轴、本帧详情、棋盘单位名册、敌方意图与危险路径、Tactical Tags、模型思考与工具调用；可拖拽旋转、滚轮缩放镜头，并可用键盘 `Space`、`Left`/`Right`、`Home`/`End`、`Q`/`E`/`R`。
+
+工具栏的「● 导出录像」会按 1x 自动播放当前回放，只录 3D 画布（自动隐藏工具栏、HUD 与面板），完成后自动下载视频（优先 WebM/VP9）。
 
 ## CLI 参考
 
