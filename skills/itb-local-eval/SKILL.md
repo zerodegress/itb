@@ -3,9 +3,10 @@ name: itb-local-eval
 description: >-
   Evaluate a local LLM on all 5 built-in ITB tactical endgame levels by
   orchestrating the host itb-daemon, Debian-based smolvm sandboxes, the pi
-  agent harness, L3 host circuit breakers, dual-stream replay merging, and
-  structured Markdown/JSON reporting. Use when the user specifies a local LLM
-  model name and inference service URL to benchmark on itb.
+  agent harness, L3 host circuit breakers, dual-stream replay merging,
+  self-contained HTML replay rendering, and structured Markdown/JSON reporting.
+  Use when the user specifies a local LLM model name and inference service URL
+  to benchmark on itb.
 ---
 
 # `itb-local-eval` — Local Small LLM Tactical Evaluation Skill
@@ -23,11 +24,18 @@ This skill automates benchmarking locally hosted LLMs (Ollama, llama.cpp, vLLM, 
 ```text
 skills/itb-local-eval/
 ├── SKILL.md                          # Skill instructions, triggers, workflow, and troubleshooting
-├── templates/
-│   └── player_system_prompt.md       # Minimal standardized system prompt for the evaluated model (pi)
-└── scripts/
-    ├── run_eval.py                   # Host orchestrator (preflight, sessions, smolvm, L3 circuit breaker)
-    └── merge_replay.py               # Dual-stream log merger (engine_events.jsonl + pi_session.jsonl -> replay.jsonl)
+├── templates/                        # Model prompt and player assets inlined by render_replay.py
+│   ├── player_system_prompt.md       # Minimal standardized system prompt for the evaluated model (pi)
+│   ├── replay_player.html            # Self-contained player shell with placeholders
+│   ├── replay_player.css             # Player styles
+│   └── replay_player.js              # Player behavior
+├── scripts/
+│   ├── run_eval.py                   # Host orchestrator (preflight, sessions, smolvm, L3 circuit breaker)
+│   ├── merge_replay.py               # Dual-stream log merger (engine_events.jsonl + pi_session.jsonl -> replay.jsonl)
+│   └── render_replay.py              # replay.jsonl -> self-contained HTML replay player
+└── tests/
+    ├── fixtures/01_water_kill_replay.jsonl  # Sanitized merged replay fixture
+    └── test_render_replay.py         # Payload, HTML safety, and CLI tests for the player
 ```
 
 ## Architecture & Three-Layer Circuit Breakers
@@ -61,6 +69,7 @@ Activate this skill when the user asks to:
 - Benchmark or evaluate a local LLM `<model_name>` at `<llm_base_url>` on `itb`.
 - Run `itb-local-eval` against a local inference server (e.g., Ollama at `http://127.0.0.1:11434/v1` or llama.cpp at `http://127.0.0.1:8080/v1`).
 - Merge an `itb` session's `engine_events.jsonl` and `pi_session.jsonl` into a unified `replay.jsonl`.
+- Render a merged `replay.jsonl` as a self-contained HTML replay player for review.
 
 ---
 
@@ -80,10 +89,10 @@ Extract from the user's request (and ask only for missing required values):
 
 ### Step 2: Ensure Host Rust Binaries Are Built
 
-Verify that `target/release/itb` and `target/release/itb-daemon` exist; build them from the repository root if missing or outdated:
+Run host commands from the repository root with mise-managed tools (`mise install` once; `mise.toml` pins Rust `stable` and Python `3.12`). Verify that `target/release/itb` and `target/release/itb-daemon` exist; build them if missing or outdated:
 
 ```sh
-cargo build --release --workspace
+mise exec -- cargo build --release --workspace
 ```
 
 ### Step 3: Run Preflight Check & Dry-Run
@@ -91,7 +100,7 @@ cargo build --release --workspace
 Run `--check-only` to verify `smolvm`, `/dev/kvm`, Rust binaries, `player_system_prompt.md`, and local LLM reachability:
 
 ```sh
-python3 skills/itb-local-eval/scripts/run_eval.py \
+mise exec -- python skills/itb-local-eval/scripts/run_eval.py \
   --model "<MODEL_NAME>" \
   --llm-base-url "<LLM_BASE_URL>" \
   --check-only
@@ -100,7 +109,7 @@ python3 skills/itb-local-eval/scripts/run_eval.py \
 Optionally run `--dry-run` to inspect the generated `models.json`, guest loopback rewrite (`127.0.0.1` -> `host.docker.internal`), and exact `smolvm` invocation without launching a VM:
 
 ```sh
-python3 skills/itb-local-eval/scripts/run_eval.py \
+mise exec -- python skills/itb-local-eval/scripts/run_eval.py \
   --model "<MODEL_NAME>" \
   --llm-base-url "<LLM_BASE_URL>" \
   --dry-run
@@ -109,7 +118,7 @@ python3 skills/itb-local-eval/scripts/run_eval.py \
 ### Step 4: Execute the 5-Level Evaluation Suite
 
 ```sh
-python3 skills/itb-local-eval/scripts/run_eval.py \
+mise exec -- python skills/itb-local-eval/scripts/run_eval.py \
   --model "<MODEL_NAME>" \
   --llm-base-url "<LLM_BASE_URL>" \
   --seed 42
@@ -123,7 +132,7 @@ Common options:
   smolvm pack create --image node:22-bookworm-slim \
     --init "npm install -g --no-audit --no-fund @mariozechner/pi-coding-agent" \
     -o ./itb-data/debian-pi
-  python3 skills/itb-local-eval/scripts/run_eval.py \
+  mise exec -- python skills/itb-local-eval/scripts/run_eval.py \
     --model "<MODEL_NAME>" \
     --llm-base-url "<LLM_BASE_URL>" \
     --smolmachine ./itb-data/debian-pi.smolmachine \
@@ -147,18 +156,19 @@ After completion, `<output_dir>/` contains:
     ├── engine_events.jsonl        # Authoritative engine event stream from itb-daemon
     ├── pi_session.jsonl           # Model reasoning and tool-call session log from pi
     ├── replay.jsonl               # Merged dual-stream replay produced by merge_replay.py
+    ├── replay.html                # Self-contained HTML replay player generated from replay.jsonl
     ├── pi_stdout.log / pi_stderr.log
     └── level_result.json
 ```
 
-Present the key metrics table from `report.md` to the user (win rate, total/average score, per-level status, tactical tags, `sim`/`illegal` counts, and any L1/L3 circuit breaks), along with paths to `<output_dir>/report.md` and `<level_id>/replay.jsonl`.
+Present the key metrics table from `report.md` to the user (win rate, total/average score, per-level status, tactical tags, `sim`/`illegal` counts, and any L1/L3 circuit breaks), along with paths to `<output_dir>/report.md`, `<level_id>/replay.html`, and `<level_id>/replay.jsonl`.
 
 ### Standalone Dual-Stream Replay Merging
 
 To re-merge or inspect an individual session manually, run [`merge_replay.py`](./scripts/merge_replay.py):
 
 ```sh
-python3 skills/itb-local-eval/scripts/merge_replay.py \
+mise exec -- python skills/itb-local-eval/scripts/merge_replay.py \
   --engine-events <output_dir>/01_water_kill/engine_events.jsonl \
   --pi-session <output_dir>/01_water_kill/pi_session.jsonl \
   --score <output_dir>/01_water_kill/score.json \
@@ -170,6 +180,27 @@ How alignment works:
 - Uses `[event_seq=N]` anchors from `itb-daemon` responses captured inside `pi` `toolResult` blocks to insert each `engine_event` causally between its originating `toolCall` and `toolResult` (including paired `error` + `circuit_break` events emitted by a single HTTP request).
 - Estimates the median host-vs-guest clock offset (`clock_offset_ms`) across matched anchors so VM clock drift does not corrupt ordering.
 - Falls back gracefully if `pi_session.jsonl` is missing or truncated (e.g. after an L3 kill), still emitting the full authoritative engine stream and recording unmatched events in `replay_summary`.
+
+### Replay HTML Player
+
+`run_eval.py` renders `replay.html` in each level directory immediately after `replay.jsonl`. If rendering fails, evaluation continues and `level_result.json` records `replay_html_error`; the dashboard is auxiliary and never blocks scoring.
+
+To render existing replay data manually:
+
+```sh
+mise exec -- python skills/itb-local-eval/scripts/render_replay.py \
+  --replay <output_dir>/01_water_kill/replay.jsonl \
+  --output <output_dir>/01_water_kill/replay.html \
+  --title "01_water_kill · <MODEL_NAME>" \
+  --print-summary
+```
+
+- The output is one self-contained file (CSS, JS, and JSON are inlined; no network requests); open it directly in a browser.
+- Shows the final score card and timeline, the 6×6 board with terrain, units, HP bars, enemy intents, threat target highlights, Tactical Tags, turn/grid status, engine diffs (damage, deaths, pushes, threat changes), model thinking, message text, and tool calls/results.
+- When no engine snapshot exists yet, the initial board is recovered from an `itb status` tool result (standard compact text or `--json`) and shared by earlier frames; if no board source exists at all, those frames show an explicit placeholder.
+- `sim` frames leave the committed board unchanged and label the prediction; errors keep the latest committed board.
+- Controls: prev/next/restart, play/pause, speed `0.5x`–`4x`, clickable timeline, frame slider; keyboard `Left`/`Right`, `Home`/`End`, and `Space`; `#frame=N` or `?frame=N` deep links. Interactive controls are ignored while typing in inputs.
+- Uses only standard-library Python to build the payload and render the HTML. Run the tests with `mise exec -- python -m unittest discover -s skills/itb-local-eval/tests -p 'test_*.py'`.
 
 ---
 
@@ -195,9 +226,9 @@ How alignment works:
   1. Inspect required symbols: `objdump -T target/release/itb | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail` (`node:22-bookworm-slim` provides glibc 2.36; `node:22-trixie-slim` provides glibc 2.41).
   2. Switch to `--debian-image node:22-trixie-slim`, or build a static musl `itb` binary:
      ```sh
-     rustup target add x86_64-unknown-linux-musl
-     cargo build --release -p itb-cli --target x86_64-unknown-linux-musl
-     python3 skills/itb-local-eval/scripts/run_eval.py \
+     mise exec -- rustup target add x86_64-unknown-linux-musl
+     mise exec -- cargo build --release -p itb-cli --target x86_64-unknown-linux-musl
+     mise exec -- python skills/itb-local-eval/scripts/run_eval.py \
        --itb-bin target/x86_64-unknown-linux-musl/release/itb \
        --model "<MODEL_NAME>" --llm-base-url "<LLM_BASE_URL>"
      ```
@@ -217,7 +248,7 @@ How alignment works:
   3. Match `--llm-api` to the server protocol (`openai-completions` for most local servers).
 
 ### 6. Distinguishing L1 vs. L3 Circuit Breaks
-- **L1 (`score.json` has `status == "CIRCUIT_BROKEN"`)**: Inspect `engine_circuit_break` in `replay.jsonl` and check `payload.reason` (`sim_limit`, `consecutive_errors`, or `max_turns_exceeded`) to see whether the model over-simulated or repeatedly sent invalid moves.
+- **L1 (`score.json` has `status == "CIRCUIT_BROKEN"`)**: Inspect `engine_circuit_break` in `replay.jsonl` or step through `replay.html`, and check `payload.reason` (`sim_limit`, `consecutive_errors`, or `max_turns_exceeded`) to see whether the model over-simulated or repeatedly sent invalid moves.
 - **L3 (`level_result.json` has `l3_triggered == true`)**:
   - `post_terminal_hang`: The game finished (`WIN`/`LOSE`/`CIRCUIT_BROKEN`) and `score.json` is valid, but the model kept running instead of exiting `pi`.
   - `idle_timeout` / `level_timeout`: The model stalled or generated too slowly; inspect `pi_stderr.log` and server throughput, then increase `--idle-timeout` / `--level-timeout` if needed.

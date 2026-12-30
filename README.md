@@ -2,14 +2,20 @@
 
 `Into the Breach` 启发的 6x6 确定性回合制战术沙盒，用于本地 LLM 的规划评测。纯 Rust 核心 `itb-core`、宿主机 HTTP daemon `itb-daemon` 与无状态薄 CLI `itb-cli`（命令 `itb`）。
 
+## 工具链
+
+`mise.toml` 固定 Rust `stable` 与 Python `3.12`。首次使用执行 `mise install`；也可以启用 mise shell 集成后直接调用 `cargo` / `python`。
+
 ## 构建与测试
 
 ```sh
-cargo build --release --workspace
-cargo build --workspace --bins && cargo test --workspace
+mise exec -- cargo build --release --workspace
+mise exec -- cargo build --workspace --bins
+mise exec -- cargo test --workspace
+mise exec -- python -m unittest discover -s skills/itb-local-eval/tests -p 'test_*.py'
 ```
 
-E2E 测试会直接启动 `target/debug/itb-daemon` 和 `target/debug/itb`，因此测试前需先执行 `cargo build --workspace --bins`。
+E2E 测试会直接启动 `target/debug/itb-daemon` 和 `target/debug/itb`，因此测试前需先执行 `mise exec -- cargo build --workspace --bins`。
 
 ## 启动 daemon
 
@@ -47,6 +53,19 @@ curl -sS "$ITB_API_URL/api/v1/sessions/$ITB_SESSION_ID/score"
 ```
 
 `sim` 不改变真实棋局，但计入本回合 sim 次数，且评分中每次扣 2 分。预期结果：`STATUS: WIN`、Grid HP 3/3、标签 `WATER_KILL` 与 `CLEAN_HANDS`；执行过上面 1 次 `sim` 时 `total_score` 为 168（跳过 `sim` 则为 170）。
+
+## 回放播放器
+
+本地评测（`skills/itb-local-eval/SKILL.md`）会为每关自动生成 `replay.html`。已有 `replay.jsonl` 也可手动渲染为自包含 HTML，直接离线打开：
+
+```sh
+mise exec -- python skills/itb-local-eval/scripts/render_replay.py \
+  --replay <path>/replay.jsonl \
+  --output <path>/replay.html \
+  --title "01_water_kill · local-llm"
+```
+
+播放器逐步展示 6×6 棋盘、单位 HP、敌方意图、Tactical Tags、diff、模型思考与工具调用；支持键盘 `←`/`→`/`Home`/`End`/`Space` 和 `#frame=N` 定位。
 
 ## CLI 参考
 
