@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use anyhow::{anyhow, Result};
@@ -27,18 +28,27 @@ pub struct RawResponse {
     pub body: String,
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum Request {
     Status,
     Sim {
         unit_id: String,
         move_to: Option<Coord>,
         attack: Option<Coord>,
+        repair: bool,
     },
     Act {
         unit_id: String,
         move_to: Option<Coord>,
         attack: Option<Coord>,
+        thought: Option<String>,
+        repair: bool,
+    },
+    Undo {
+        unit_id: String,
+    },
+    Deploy {
+        placements: BTreeMap<String, Coord>,
         thought: Option<String>,
     },
     End {
@@ -53,6 +63,20 @@ struct ActionBody<'a> {
     move_to: Option<Coord>,
     #[serde(skip_serializing_if = "Option::is_none")]
     attack: Option<Coord>,
+    #[serde(skip_serializing_if = "is_false")]
+    repair: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    thought: Option<&'a str>,
+}
+
+#[derive(Debug, Serialize)]
+struct UndoBody<'a> {
+    unit_id: &'a str,
+}
+
+#[derive(Debug, Serialize)]
+struct DeployBody<'a> {
+    placements: &'a BTreeMap<String, Coord>,
     #[serde(skip_serializing_if = "Option::is_none")]
     thought: Option<&'a str>,
 }
@@ -61,6 +85,10 @@ struct ActionBody<'a> {
 struct EndBody<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     thought: Option<&'a str>,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 pub fn send_request(session: &Session, request: &Request) -> Result<RawResponse> {
@@ -80,11 +108,13 @@ pub fn send_request(session: &Session, request: &Request) -> Result<RawResponse>
             unit_id,
             move_to,
             attack,
+            repair,
         } => {
             let body = ActionBody {
                 unit_id,
                 move_to: *move_to,
                 attack: *attack,
+                repair: *repair,
                 thought: None,
             };
             post_json(&agent, base_url, "/api/v1/sim", session, &body)?
@@ -94,14 +124,32 @@ pub fn send_request(session: &Session, request: &Request) -> Result<RawResponse>
             move_to,
             attack,
             thought,
+            repair,
         } => {
             let body = ActionBody {
                 unit_id,
                 move_to: *move_to,
                 attack: *attack,
+                repair: *repair,
                 thought: thought.as_deref(),
             };
             post_json(&agent, base_url, "/api/v1/act", session, &body)?
+        }
+        Request::Undo { unit_id } => {
+            let body = UndoBody {
+                unit_id: unit_id.as_str(),
+            };
+            post_json(&agent, base_url, "/api/v1/undo", session, &body)?
+        }
+        Request::Deploy {
+            placements,
+            thought,
+        } => {
+            let body = DeployBody {
+                placements,
+                thought: thought.as_deref(),
+            };
+            post_json(&agent, base_url, "/api/v1/deploy", session, &body)?
         }
         Request::End { thought } => {
             let body = EndBody {
@@ -268,6 +316,7 @@ mod tests {
             move_to: Some(Coord { x: 2, y: 1 }),
             attack: Some(Coord { x: 2, y: 2 }),
             thought: Some("punch south".to_string()),
+            repair: false,
         };
         let response = send_request(&session, &request).expect("act request");
         assert_eq!(response.status, 400);
@@ -293,6 +342,7 @@ mod tests {
             unit_id: "mech_a".to_string(),
             move_to: Some(Coord { x: 1, y: 0 }),
             attack: None,
+            repair: false,
         };
         send_request(&session, &request).expect("sim request");
         let wire = handle.join().expect("server thread");
@@ -309,6 +359,143 @@ mod tests {
         assert_eq!(request_line, "POST /api/v1/end HTTP/1.1");
         assert!(headers.contains("content-type: application/json"));
         assert_eq!(body, "{}");
+    }
+
+    #[test]
+    fn action_body_without_repair_is_byte_identical_to_legacy_json() {
+        let act = ActionBody {
+            unit_id: "mech_a",
+            move_to: Some(Coord { x: 2, y: 1 }),
+            attack: Some(Coord { x: 2, y: 2 }),
+            repair: false,
+            thought: Some("punch south"),
+        };
+        assert_eq!(
+            serde_json::to_string(&act).expect("serialize act"),
+            "{\"unit_id\":\"mech_a\",\"move\":{\"x\":2,\"y\":1},\"attack\":{\"x\":2,\"y\":2},\"thought\":\"punch south\"}"
+        );
+        let sim = ActionBody {
+            unit_id: "mech_a",
+            move_to: Some(Coord { x: 1, y: 0 }),
+            attack: None,
+            repair: false,
+            thought: None,
+        };
+        assert_eq!(
+            serde_json::to_string(&sim).expect("serialize sim"),
+            "{\"unit_id\":\"mech_a\",\"move\":{\"x\":1,\"y\":0}}"
+        );
+    }
+
+    #[test]
+    fn repair_flag_is_serialized_only_when_set() {
+        let (url, handle) = spawn_server("200 OK", "{\"ok\":true,\"text\":\"act [event_seq=1]\"}");
+        let session = test_session(url);
+        let request = Request::Act {
+            unit_id: "mech_a".to_string(),
+            move_to: None,
+            attack: Some(Coord { x: 2, y: 2 }),
+            thought: Some("patch up".to_string()),
+            repair: true,
+        };
+        send_request(&session, &request).expect("repair act request");
+        let wire = handle.join().expect("server thread");
+        let (request_line, headers, body) = wire_parts(&wire);
+        assert_eq!(request_line, "POST /api/v1/act HTTP/1.1");
+        assert!(headers.contains("content-type: application/json"));
+        assert!(headers.contains("x-session-id: sess-test"));
+        assert!(headers.contains("x-session-token: token-value"));
+        assert_eq!(
+            body,
+            "{\"unit_id\":\"mech_a\",\"attack\":{\"x\":2,\"y\":2},\"repair\":true,\"thought\":\"patch up\"}"
+        );
+
+        let (url, handle) = spawn_server("200 OK", "{\"ok\":true,\"text\":\"sim [event_seq=2]\"}");
+        let session = test_session(url);
+        let request = Request::Sim {
+            unit_id: "mech_b".to_string(),
+            move_to: None,
+            attack: None,
+            repair: true,
+        };
+        send_request(&session, &request).expect("repair sim request");
+        let wire = handle.join().expect("server thread");
+        let (request_line, _headers, body) = wire_parts(&wire);
+        assert_eq!(request_line, "POST /api/v1/sim HTTP/1.1");
+        assert_eq!(body, "{\"unit_id\":\"mech_b\",\"repair\":true}");
+    }
+
+    #[test]
+    fn undo_posts_unit_id_and_keeps_response_raw() {
+        let (url, handle) = spawn_server(
+            "400 Bad Request",
+            "{\"ok\":false,\"error\":\"unit has not moved [event_seq=4]\"}",
+        );
+        let session = test_session(url);
+        let request = Request::Undo {
+            unit_id: "mech_b".to_string(),
+        };
+        let response = send_request(&session, &request).expect("undo request");
+        assert_eq!(response.status, 400);
+        assert_eq!(response.status_text, "Bad Request");
+        assert_eq!(
+            response.body,
+            "{\"ok\":false,\"error\":\"unit has not moved [event_seq=4]\"}"
+        );
+        let wire = handle.join().expect("server thread");
+        let (request_line, headers, body) = wire_parts(&wire);
+        assert_eq!(request_line, "POST /api/v1/undo HTTP/1.1");
+        assert!(headers.contains("content-type: application/json"));
+        assert!(headers.contains("x-session-id: sess-test"));
+        assert!(headers.contains("x-session-token: token-value"));
+        assert_eq!(body, "{\"unit_id\":\"mech_b\"}");
+    }
+
+    #[test]
+    fn deploy_posts_sorted_placements_and_optional_thought() {
+        let (url, handle) = spawn_server(
+            "200 OK",
+            "{\"ok\":true,\"text\":\"DEPLOY: mechs placed [event_seq=1]\"}",
+        );
+        let session = test_session(url);
+        let mut placements = BTreeMap::new();
+        placements.insert("mech_b".to_string(), Coord { x: 3, y: 2 });
+        placements.insert("mech_a".to_string(), Coord { x: 1, y: 2 });
+        let request = Request::Deploy {
+            placements: placements.clone(),
+            thought: Some("hold the line".to_string()),
+        };
+        let response = send_request(&session, &request).expect("deploy request");
+        assert_eq!(response.status, 200);
+        assert_eq!(
+            response.body,
+            "{\"ok\":true,\"text\":\"DEPLOY: mechs placed [event_seq=1]\"}"
+        );
+        let wire = handle.join().expect("server thread");
+        let (request_line, headers, body) = wire_parts(&wire);
+        assert_eq!(request_line, "POST /api/v1/deploy HTTP/1.1");
+        assert!(headers.contains("content-type: application/json"));
+        assert!(headers.contains("x-session-id: sess-test"));
+        assert!(headers.contains("x-session-token: token-value"));
+        assert_eq!(
+            body,
+            "{\"placements\":{\"mech_a\":{\"x\":1,\"y\":2},\"mech_b\":{\"x\":3,\"y\":2}},\"thought\":\"hold the line\"}"
+        );
+
+        let (url, handle) = spawn_server("200 OK", "{\"ok\":true,\"text\":\"placed [event_seq=2]\"}");
+        let session = test_session(url);
+        let request = Request::Deploy {
+            placements,
+            thought: None,
+        };
+        send_request(&session, &request).expect("deploy without thought");
+        let wire = handle.join().expect("server thread");
+        let (request_line, _headers, body) = wire_parts(&wire);
+        assert_eq!(request_line, "POST /api/v1/deploy HTTP/1.1");
+        assert_eq!(
+            body,
+            "{\"placements\":{\"mech_a\":{\"x\":1,\"y\":2},\"mech_b\":{\"x\":3,\"y\":2}}}"
+        );
     }
 
     #[test]

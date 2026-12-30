@@ -5,7 +5,7 @@ use clap::{Parser, Subcommand};
     name = "itb",
     version,
     about = "Thin stateless client for the itb-daemon tactical sandbox",
-    after_help = "Examples:\n  ITB_SESSION_ID=... ITB_TOKEN=... itb status\n  itb act mech_a --move 2,1 --attack 2,2 --thought \"punch south\"\n  itb end",
+    after_help = "Examples:\n  ITB_SESSION_ID=... ITB_TOKEN=... itb status\n  itb act mech_a --move 2,1 --attack 2,2 --thought \"punch south\"\n  itb act mech_a --repair\n  itb undo mech_a\n  itb deploy --pos mech_a=1,2 --pos mech_b=3,2\n  itb end",
     color = clap::ColorChoice::Never,
     arg_required_else_help = true
 )]
@@ -54,7 +54,7 @@ pub enum Command {
     },
     #[command(
         about = "Simulate an action without changing the real game",
-        after_help = "Examples:\n  itb sim mech_a --move 2,1\n  itb sim mech_a --attack 2,2 --json"
+        after_help = "Examples:\n  itb sim mech_a --move 2,1\n  itb sim mech_a --attack 2,2 --json\n  itb sim mech_a --repair"
     )]
     Sim {
         #[arg(value_name = "UNIT_ID", help = "Unit to act with")]
@@ -63,12 +63,14 @@ pub enum Command {
         r#move: Option<String>,
         #[arg(long = "attack", value_name = "X,Y", allow_hyphen_values = true, help = "Target tile to attack")]
         attack: Option<String>,
+        #[arg(long, help = "Repair the unit instead of attacking")]
+        repair: bool,
         #[arg(long, help = "Print the raw JSON response")]
         json: bool,
     },
     #[command(
         about = "Perform an action on the real game",
-        after_help = "Examples:\n  itb act mech_a --move 2,1 --attack 2,2 --thought \"punch south\"\n  itb act mech_a --move 0,1 --json"
+        after_help = "Examples:\n  itb act mech_a --move 2,1 --attack 2,2 --thought \"punch south\"\n  itb act mech_a --move 0,1 --json\n  itb act mech_a --repair --thought \"patch up\""
     )]
     Act {
         #[arg(value_name = "UNIT_ID", help = "Unit to act with")]
@@ -77,7 +79,37 @@ pub enum Command {
         r#move: Option<String>,
         #[arg(long = "attack", value_name = "X,Y", allow_hyphen_values = true, help = "Target tile to attack")]
         attack: Option<String>,
+        #[arg(long, help = "Repair the unit instead of attacking")]
+        repair: bool,
         #[arg(long, value_name = "TEXT", help = "Short plan or reasoning for this action")]
+        thought: Option<String>,
+        #[arg(long, help = "Print the raw JSON response")]
+        json: bool,
+    },
+    #[command(
+        about = "Undo a move-only action and return the unit to its origin",
+        after_help = "Examples:\n  itb undo mech_a\n  itb undo mech_a --json"
+    )]
+    Undo {
+        #[arg(value_name = "UNIT_ID", help = "Unit whose last move should be undone")]
+        unit_id: String,
+        #[arg(long, help = "Print the raw JSON response")]
+        json: bool,
+    },
+    #[command(
+        about = "Place mechs during the deployment phase",
+        after_help = "Examples:\n  itb deploy --pos mech_a=1,2 --pos mech_b=3,2\n  itb deploy --pos mech_a=1,2 --pos mech_b=3,2 --thought \"hold the line\" --json"
+    )]
+    Deploy {
+        #[arg(
+            long = "pos",
+            value_name = "ID=X,Y",
+            required = true,
+            action = clap::ArgAction::Append,
+            help = "Placement as UNIT_ID=X,Y (repeat once per unit)"
+        )]
+        pos: Vec<String>,
+        #[arg(long, value_name = "TEXT", help = "Short plan or reasoning for this deployment")]
         thought: Option<String>,
         #[arg(long, help = "Print the raw JSON response")]
         json: bool,
@@ -189,12 +221,14 @@ mod tests {
                 unit_id,
                 r#move,
                 attack,
+                repair,
                 thought,
                 json,
             } => {
                 assert_eq!(unit_id, "mech_a");
                 assert_eq!(r#move.as_deref(), Some("2,1"));
                 assert_eq!(attack.as_deref(), Some("2,2"));
+                assert!(!repair);
                 assert_eq!(thought.as_deref(), Some("punch south"));
                 assert!(json);
             }
@@ -228,11 +262,13 @@ mod tests {
                 unit_id,
                 r#move,
                 attack,
+                repair,
                 json,
             } => {
                 assert_eq!(unit_id, "mech_a");
                 assert_eq!(r#move.as_deref(), Some("0,1"));
                 assert_eq!(attack, None);
+                assert!(!repair);
                 assert!(!json);
             }
             other => panic!("unexpected command: {other:?}"),
@@ -272,6 +308,163 @@ mod tests {
             other => panic!("unexpected command: {other:?}"),
         }
         assert!(Cli::try_parse_from(["itb", "sim", "mech_a", "--thought", "nope"]).is_err());
+    }
+
+    #[test]
+    fn parses_repair_flag_for_act_and_sim() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let _env = EnvGuard::new();
+        let act = Cli::try_parse_from([
+            "itb", "act", "mech_a", "--repair", "--thought", "patch up",
+        ])
+        .expect("act repair args");
+        match act.command {
+            Command::Act {
+                unit_id,
+                r#move,
+                attack,
+                repair,
+                thought,
+                json,
+            } => {
+                assert_eq!(unit_id, "mech_a");
+                assert_eq!(r#move, None);
+                assert_eq!(attack, None);
+                assert!(repair);
+                assert_eq!(thought.as_deref(), Some("patch up"));
+                assert!(!json);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+        let sim = Cli::try_parse_from(["itb", "sim", "mech_b", "--repair", "--json"])
+            .expect("sim repair args");
+        match sim.command {
+            Command::Sim {
+                unit_id,
+                r#move,
+                attack,
+                repair,
+                json,
+            } => {
+                assert_eq!(unit_id, "mech_b");
+                assert_eq!(r#move, None);
+                assert_eq!(attack, None);
+                assert!(repair);
+                assert!(json);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn accepts_repair_with_attack_and_move_without_local_rejection() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let _env = EnvGuard::new();
+        let act = Cli::try_parse_from([
+            "itb", "act", "mech_a", "--move", "1,0", "--attack", "2,2", "--repair",
+        ])
+        .expect("combined repair/attack parses for daemon adjudication");
+        match act.command {
+            Command::Act {
+                r#move,
+                attack,
+                repair,
+                ..
+            } => {
+                assert_eq!(r#move.as_deref(), Some("1,0"));
+                assert_eq!(attack.as_deref(), Some("2,2"));
+                assert!(repair);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+        let sim = Cli::try_parse_from([
+            "itb", "sim", "mech_a", "--attack", "2,2", "--repair",
+        ])
+        .expect("sim repair/attack parses for daemon adjudication");
+        match sim.command {
+            Command::Sim {
+                attack, repair, ..
+            } => {
+                assert_eq!(attack.as_deref(), Some("2,2"));
+                assert!(repair);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parses_undo_and_repeated_deploy_positions() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let _env = EnvGuard::new();
+        let undo = Cli::try_parse_from(["itb", "undo", "mech_b", "--json"]).expect("undo args");
+        match undo.command {
+            Command::Undo { unit_id, json } => {
+                assert_eq!(unit_id, "mech_b");
+                assert!(json);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+        let deploy = Cli::try_parse_from([
+            "itb",
+            "deploy",
+            "--pos",
+            "mech_b=3,2",
+            "--pos",
+            "mech_a=1,2",
+            "--thought",
+            "hold the line",
+            "--json",
+        ])
+        .expect("deploy args");
+        match deploy.command {
+            Command::Deploy {
+                pos,
+                thought,
+                json,
+            } => {
+                assert_eq!(pos, vec!["mech_b=3,2".to_string(), "mech_a=1,2".to_string()]);
+                assert_eq!(thought.as_deref(), Some("hold the line"));
+                assert!(json);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+        assert!(Cli::try_parse_from(["itb", "deploy"]).is_err());
+        assert!(
+            Cli::try_parse_from(["itb", "deploy", "--pos", "mech_a=1,2", "--pos"]).is_err(),
+            "a dangling --pos without value must be rejected"
+        );
+        assert!(
+            Cli::try_parse_from(["itb", "deploy", "--pos", "mech_a=1,2"]).is_ok(),
+            "a single --pos is accepted"
+        );
+    }
+
+    #[test]
+    fn help_lists_new_commands_and_flags() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let _env = EnvGuard::new();
+        let top = Cli::try_parse_from(["itb", "--help"]).expect_err("top help");
+        let top_help = top.to_string();
+        for needle in ["undo", "deploy", "--repair", "--pos"] {
+            assert!(top_help.contains(needle), "top help must mention {needle}: {top_help}");
+        }
+        let act_help = Cli::try_parse_from(["itb", "act", "--help"])
+            .expect_err("act help")
+            .to_string();
+        assert!(act_help.contains("--repair"), "act help: {act_help}");
+        let sim_help = Cli::try_parse_from(["itb", "sim", "--help"])
+            .expect_err("sim help")
+            .to_string();
+        assert!(sim_help.contains("--repair"), "sim help: {sim_help}");
+        let undo_help = Cli::try_parse_from(["itb", "undo", "--help"])
+            .expect_err("undo help")
+            .to_string();
+        assert!(undo_help.contains("UNIT_ID"), "undo help: {undo_help}");
+        let deploy_help = Cli::try_parse_from(["itb", "deploy", "--help"])
+            .expect_err("deploy help")
+            .to_string();
+        assert!(deploy_help.contains("--pos"), "deploy help: {deploy_help}");
+        assert!(deploy_help.contains("ID=X,Y"), "deploy help: {deploy_help}");
     }
 
     #[test]

@@ -26,16 +26,25 @@ struct Daemon {
 
 impl Daemon {
     fn start() -> Self {
+        Self::start_with_levels(None)
+    }
+
+    fn start_with_levels(levels_dir: Option<&Path>) -> Self {
         let tempdir = tempfile::tempdir().expect("create temp dir for daemon");
         let data_dir = tempdir.path().to_path_buf();
         let stderr_path = data_dir.join("daemon.stderr.log");
         let binary = daemon_binary();
         let stderr_file = std::fs::File::create(&stderr_path).expect("create daemon stderr file");
-        let mut child = Command::new(&binary)
+        let mut command = Command::new(&binary);
+        command
             .arg("--bind")
             .arg("127.0.0.1:0")
             .arg("--data-dir")
-            .arg(&data_dir)
+            .arg(&data_dir);
+        if let Some(levels_dir) = levels_dir {
+            command.arg("--levels-dir").arg(levels_dir);
+        }
+        let mut child = command
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::from(stderr_file))
@@ -1495,5 +1504,434 @@ fn log_integrity_anchors_and_score() {
             "illegal_penalty": 0,
         }),
         "score breakdown: {score}"
+    );
+}
+
+#[test]
+fn undo_after_move_only_restores_origin_and_allows_win() {
+    let daemon = Daemon::start();
+    let creds = create_session(daemon.base_url(), LEVEL_ID, MODEL_NAME, 13);
+
+    let initial = status_json(&daemon, &creds);
+    assert_eq!(initial["event_seq"], json!(0));
+    let initial_unit = find_unit(&initial["state"], "mech_a");
+    assert_eq!(initial_unit["pos"], json!({"x": 2, "y": 0}));
+    assert_eq!(initial_unit["moved"], json!(false));
+
+    let act = itb(&daemon, &creds, &["act", "mech_a", "--move", "2,1", "--json"]);
+    assert_cli_ok(&act, "move-only act");
+    let acted = parse_json(&act.stdout);
+    assert_eq!(acted["ok"], json!(true));
+    assert_eq!(acted["event_seq"], json!(1));
+    assert_eq!(acted["text"].as_str().map(|text| text.contains("ACT:")), Some(true));
+    let moved_unit = find_unit(&acted["state"], "mech_a");
+    assert_eq!(moved_unit["pos"], json!({"x": 2, "y": 1}));
+    assert_eq!(moved_unit["moved"], json!(true));
+    assert_eq!(moved_unit["acted"], json!(false));
+    assert_eq!(moved_unit["move_origin"], json!({"x": 2, "y": 0}));
+
+    let undo = itb(&daemon, &creds, &["undo", "mech_a"]);
+    assert_cli_ok(&undo, "undo");
+    assert_no_ansi(&undo, "undo");
+    assert!(
+        undo.stdout.contains("UNDO"),
+        "undo stdout must announce UNDO: {}",
+        undo.describe()
+    );
+    assert!(
+        undo.stdout.contains("mech_a"),
+        "undo stdout must name the moved unit: {}",
+        undo.describe()
+    );
+    assert_eq!(last_anchor(&undo.stdout, "undo stdout"), 2);
+
+    let after_undo = status_json(&daemon, &creds);
+    assert_eq!(after_undo["event_seq"], json!(2));
+    assert_eq!(after_undo["state"]["status"], json!("PLAYING"));
+    assert_eq!(after_undo["state"]["illegal_commands"], json!(0));
+    let restored = find_unit(&after_undo["state"], "mech_a");
+    assert_eq!(restored["pos"], json!({"x": 2, "y": 0}));
+    assert_eq!(restored["moved"], json!(false));
+    assert_eq!(restored["acted"], json!(false));
+    assert!(restored["move_origin"].is_null());
+    assert_eq!(restored["hp"], json!(3));
+
+    let events = event_lines(&daemon, &creds.session_id);
+    assert_eq!(events.len(), 2, "expected act and undo events: {events:?}");
+    assert_eq!(events[0]["event_type"], json!("act"));
+    assert_event_has_required_fields(&events[1]);
+    assert_eq!(events[1]["event_type"], json!("undo"));
+    assert_eq!(events[1]["event_seq"], json!(2));
+    assert_eq!(events[1]["tags"], json!([]));
+    assert_eq!(events[1]["payload"]["unit_id"], json!("mech_a"));
+    assert_eq!(events[1]["payload"]["new_tags"], json!([]));
+    assert_eq!(events[1]["board_snapshot"], after_undo["state"]);
+
+    let json_undo = itb(&daemon, &creds, &["undo", "mech_a", "--json"]);
+    assert_cli_failed(&json_undo, "undo without a move");
+    assert!(
+        json_undo.stderr.contains("has not moved"),
+        "undo failure must explain the missing move: {}",
+        json_undo.describe()
+    );
+    assert!(
+        json_undo.stderr.contains("[event_seq=3]"),
+        "undo failure must carry the anchor: {}",
+        json_undo.describe()
+    );
+
+    let act = itb(
+        &daemon,
+        &creds,
+        &["act", "mech_a", "--move", "2,1", "--attack", "2,2"],
+    );
+    assert_cli_ok(&act, "winning act");
+    assert_eq!(last_anchor(&act.stdout, "winning act stdout"), 4);
+    let end = itb(&daemon, &creds, &["end"]);
+    assert_cli_ok(&end, "end after undo");
+    assert!(
+        end.stdout.contains("WIN"),
+        "end after undo must report WIN: {}",
+        end.describe()
+    );
+    assert_eq!(last_anchor(&end.stdout, "end stdout"), 5);
+    let finished = status_json(&daemon, &creds);
+    assert_eq!(finished["state"]["status"], json!("WIN"));
+    assert_eq!(finished["event_seq"], json!(5));
+    let score = fetch_score(daemon.base_url(), &creds.session_id);
+    assert_eq!(score["win"], json!(true));
+    assert_eq!(score["illegal_calls"], json!(1), "undo without move is illegal: {score}");
+}
+
+#[test]
+fn repair_flag_reaches_daemon_and_combined_attack_is_adjudicated_there() {
+    let daemon = Daemon::start();
+    let creds = create_session(daemon.base_url(), LEVEL_ID, MODEL_NAME, 17);
+
+    let combined = itb(
+        &daemon,
+        &creds,
+        &["sim", "mech_a", "--attack", "2,2", "--repair", "--json"],
+    );
+    assert_cli_failed(&combined, "sim repair with attack");
+    assert_no_ansi(&combined, "sim repair with attack");
+    let combined_body = parse_json(&combined.stderr);
+    assert_eq!(combined_body["ok"], json!(false));
+    let combined_error = combined_body["error"]
+        .as_str()
+        .unwrap_or_else(|| panic!("missing error text: {}", combined.describe()));
+    assert!(
+        combined_error.contains("cannot combine repair and attack"),
+        "daemon, not clap, must reject the combination: {}",
+        combined.describe()
+    );
+    assert!(combined_error.ends_with("[event_seq=1]"), "anchor: {combined_error}");
+    let after_error = status_json(&daemon, &creds);
+    assert_eq!(after_error["event_seq"], json!(1));
+    assert_eq!(after_error["state"]["illegal_commands"], json!(1));
+
+    let sim = itb(&daemon, &creds, &["sim", "mech_a", "--repair", "--json"]);
+    assert_cli_ok(&sim, "sim repair");
+    let sim_body = parse_json(&sim.stdout);
+    assert_eq!(sim_body["ok"], json!(true));
+    assert_eq!(sim_body["event_seq"], json!(2));
+    assert_eq!(
+        find_unit(&sim_body["state"], "mech_a")["acted"],
+        json!(true),
+        "simulated repair marks the mech acted: {}",
+        sim.describe()
+    );
+    let after_sim = status_json(&daemon, &creds);
+    assert_eq!(after_sim["event_seq"], json!(2));
+    assert_eq!(after_sim["state"]["illegal_commands"], json!(1));
+    assert_eq!(after_sim["state"]["units"][0]["pos"], json!({"x": 2, "y": 0}));
+    assert_eq!(
+        find_unit(&after_sim["state"], "mech_a")["acted"],
+        json!(false),
+        "sim repair must not mark the real mech acted"
+    );
+
+    let act = itb(&daemon, &creds, &["act", "mech_a", "--repair"]);
+    assert_cli_ok(&act, "act repair");
+    assert!(
+        act.stdout.contains("ACT:") && act.stdout.contains("repair"),
+        "act repair stdout must announce the repair: {}",
+        act.describe()
+    );
+    assert_eq!(last_anchor(&act.stdout, "act repair stdout"), 3);
+    let after_act = status_json(&daemon, &creds);
+    assert_eq!(after_act["event_seq"], json!(3));
+    let repaired = find_unit(&after_act["state"], "mech_a");
+    assert_eq!(repaired["acted"], json!(true));
+    assert_eq!(repaired["hp"], json!(3));
+    assert_eq!(repaired["pos"], json!({"x": 2, "y": 0}));
+
+    let events = event_lines(&daemon, &creds.session_id);
+    assert_eq!(events.len(), 3, "error, sim and act events: {events:?}");
+    assert_eq!(events[0]["event_type"], json!("error"));
+    assert_eq!(events[0]["payload"]["endpoint"], json!("sim"));
+    assert_eq!(events[1]["event_type"], json!("sim"));
+    assert_eq!(events[1]["payload"]["repair"], json!(true));
+    assert_eq!(events[1]["tags"], json!([]));
+    assert_eq!(events[2]["event_type"], json!("act"));
+    assert_eq!(events[2]["payload"]["repair"], json!(true));
+    assert_eq!(events[2]["payload"]["move"], Value::Null);
+    assert_eq!(events[2]["payload"]["attack"], Value::Null);
+    assert_event_has_required_fields(&events[2]);
+}
+
+const DEPLOY_LEVEL_ID: &str = "e2e_deploy";
+
+fn write_deploy_level(dir: &Path) {
+    let level = json!({
+        "id": DEPLOY_LEVEL_ID,
+        "name": "E2E Deploy",
+        "max_turns": 2,
+        "grid_hp": 3,
+        "terrain": ["......", "......", "......", "......", "......", "......"],
+        "mech_a": {"x": 4, "y": 4},
+        "mech_b": {"x": 5, "y": 5},
+        "deploy_zone": [{"x": 0, "y": 0}, {"x": 1, "y": 0}, {"x": 2, "y": 0}],
+        "enemies": [{
+            "id": "bug_ai",
+            "hp": 2,
+            "pos": {"x": 3, "y": 3},
+            "enemy_kind": "melee_bug",
+            "base_damage": 1,
+            "move_range": 0
+        }]
+    });
+    let path = dir.join("e2e_deploy.json");
+    std::fs::write(&path, level.to_string()).expect("write deploy level");
+}
+
+fn find_unit<'a>(state: &'a Value, unit_id: &str) -> &'a Value {
+    state["units"]
+        .as_array()
+        .unwrap_or_else(|| panic!("state units missing: {state}"))
+        .iter()
+        .find(|unit| unit["id"] == json!(unit_id))
+        .unwrap_or_else(|| panic!("unit {unit_id} missing: {state}"))
+}
+
+#[test]
+fn deploy_local_errors_stay_local_and_non_deploy_phase_is_rejected_by_daemon() {
+    let daemon = Daemon::start();
+    let creds = create_session(daemon.base_url(), LEVEL_ID, MODEL_NAME, 29);
+
+    let initial = status_json(&daemon, &creds);
+    assert_eq!(initial["event_seq"], json!(0));
+    assert_eq!(initial["state"]["phase"], json!("COMBAT"));
+
+    for (args, expected) in [
+        (
+            vec!["deploy", "--pos", "mech_a=0,0", "--pos", "mech_a=1,0"],
+            "duplicate --pos for unit id \"mech_a\"",
+        ),
+        (
+            vec!["deploy", "--pos", "mech_a=0,0", "--pos", "mech_b=1,0", "--pos", "bad"],
+            "expected \"UNIT_ID=X,Y\"",
+        ),
+        (
+            vec!["deploy", "--pos", "mech_a=0,0", "--pos", "mech_b=nope"],
+            "invalid coordinate",
+        ),
+    ] {
+        let output = itb(&daemon, &creds, &args);
+        assert_cli_failed(&output, "malformed deploy placement");
+        assert!(
+            output.stderr.contains("Error: invalid --pos")
+                || output.stderr.contains("Error: duplicate --pos"),
+            "deploy placement errors must be CLI errors: {}",
+            output.describe()
+        );
+        assert!(
+            output.stderr.contains(expected),
+            "deploy placement error must explain {expected:?}: {}",
+            output.describe()
+        );
+    }
+    let untouched = status_json(&daemon, &creds);
+    assert_eq!(
+        untouched["event_seq"],
+        json!(0),
+        "local errors must not call the daemon"
+    );
+    assert_eq!(untouched["state"]["illegal_commands"], json!(0));
+    assert!(
+        event_lines(&daemon, &creds.session_id).is_empty(),
+        "local placement errors must not write daemon events"
+    );
+    assert_eq!(
+        read_log_text(&daemon, &creds.session_id),
+        "",
+        "event log must stay empty after local placement errors"
+    );
+
+    let deploy = itb(
+        &daemon,
+        &creds,
+        &["deploy", "--pos", "mech_a=0,0", "--pos", "mech_b=1,0"],
+    );
+    assert_cli_failed(&deploy, "deploy on a combat level");
+    assert_no_ansi(&deploy, "deploy on a combat level");
+    assert!(
+        deploy.stderr.starts_with("Error: "),
+        "daemon deployment error must be rendered with the Error prefix: {}",
+        deploy.describe()
+    );
+    assert!(
+        deploy.stderr.contains("not in the deploying phase"),
+        "daemon must adjudicate deploy outside the deploying phase: {}",
+        deploy.describe()
+    );
+    assert!(
+        deploy.stderr.contains("[event_seq=1]"),
+        "daemon deployment error must carry an anchor: {}",
+        deploy.describe()
+    );
+    let after = status_json(&daemon, &creds);
+    assert_eq!(after["event_seq"], json!(1));
+    assert_eq!(after["state"]["illegal_commands"], json!(1));
+    let events = event_lines(&daemon, &creds.session_id);
+    assert_eq!(events.len(), 1, "expected one error event: {events:?}");
+    assert_event_has_required_fields(&events[0]);
+    assert_eq!(events[0]["event_type"], json!("error"));
+    assert_eq!(events[0]["payload"]["endpoint"], json!("deploy"));
+}
+
+#[test]
+#[ignore = "Phase 4: requires daemon --levels-dir and a deploy-zone level"]
+fn deploy_places_mechs_and_local_placement_errors_never_reach_daemon() {
+    let levels_dir = tempfile::tempdir().expect("create levels temp dir");
+    write_deploy_level(levels_dir.path());
+    let daemon = Daemon::start_with_levels(Some(levels_dir.path()));
+    let creds = create_session(daemon.base_url(), DEPLOY_LEVEL_ID, MODEL_NAME, 23);
+
+    let initial = status_json(&daemon, &creds);
+    assert_eq!(initial["event_seq"], json!(0));
+    assert_eq!(initial["state"]["phase"], json!("DEPLOYING"));
+    assert_eq!(initial["state"]["turn"], json!(0));
+    assert_eq!(
+        find_unit(&initial["state"], "mech_a")["pos"],
+        json!({"x": 4, "y": 4})
+    );
+
+    for (args, expected) in [
+        (
+            vec!["deploy", "--pos", "mech_a=0,0", "--pos", "mech_a=1,0"],
+            "duplicate --pos for unit id \"mech_a\"",
+        ),
+        (
+            vec!["deploy", "--pos", "mech_a=0,0", "--pos", "mech_b=1,0", "--pos", "bad"],
+            "expected \"UNIT_ID=X,Y\"",
+        ),
+        (
+            vec!["deploy", "--pos", "mech_a=0,0", "--pos", "mech_b=nope"],
+            "invalid coordinate",
+        ),
+    ] {
+        let output = itb(&daemon, &creds, &args);
+        assert_cli_failed(&output, "malformed deploy placement");
+        assert!(
+            output.stderr.contains("Error: invalid --pos") || output.stderr.contains("Error: duplicate --pos"),
+            "deploy placement errors must be CLI errors: {}",
+            output.describe()
+        );
+        assert!(
+            output.stderr.contains(expected),
+            "deploy placement error must explain {expected:?}: {}",
+            output.describe()
+        );
+    }
+    let untouched = status_json(&daemon, &creds);
+    assert_eq!(untouched["event_seq"], json!(0), "local errors must not call the daemon");
+    assert_eq!(untouched["state"]["phase"], json!("DEPLOYING"));
+    assert_eq!(untouched["state"]["illegal_commands"], json!(0));
+    assert!(
+        event_lines(&daemon, &creds.session_id).is_empty(),
+        "local placement errors must not write daemon events"
+    );
+    assert_eq!(
+        read_log_text(&daemon, &creds.session_id),
+        "",
+        "event log must stay empty after local placement errors"
+    );
+
+    let deploy = itb(
+        &daemon,
+        &creds,
+        &[
+            "deploy",
+            "--pos",
+            "mech_b=1,0",
+            "--pos",
+            "mech_a=0,0",
+            "--thought",
+            "form up",
+            "--json",
+        ],
+    );
+    assert_cli_ok(&deploy, "deploy");
+    assert_no_ansi(&deploy, "deploy");
+    let deployed = parse_json(&deploy.stdout);
+    assert_eq!(deployed["ok"], json!(true));
+    assert_eq!(deployed["event_seq"], json!(1));
+    assert_eq!(deployed["state"]["phase"], json!("COMBAT"));
+    assert_eq!(deployed["state"]["turn"], json!(1));
+    assert_eq!(
+        find_unit(&deployed["state"], "mech_a")["pos"],
+        json!({"x": 0, "y": 0})
+    );
+    assert_eq!(
+        find_unit(&deployed["state"], "mech_b")["pos"],
+        json!({"x": 1, "y": 0})
+    );
+    let deploy_text = deployed["text"]
+        .as_str()
+        .unwrap_or_else(|| panic!("deploy response missing text: {deployed}"));
+    assert!(deploy_text.contains("DEPLOY"), "deploy text: {deploy_text}");
+    assert!(deploy_text.contains("[event_seq=1]"), "deploy text anchor: {deploy_text}");
+
+    let events = event_lines(&daemon, &creds.session_id);
+    assert_eq!(events.len(), 1, "expected one deploy event: {events:?}");
+    assert_event_has_required_fields(&events[0]);
+    assert_eq!(events[0]["event_type"], json!("deploy"));
+    assert_eq!(events[0]["event_seq"], json!(1));
+    assert_eq!(events[0]["tags"], json!([]));
+    assert_eq!(
+        events[0]["payload"]["placements"],
+        json!({"mech_a": {"x": 0, "y": 0}, "mech_b": {"x": 1, "y": 0}})
+    );
+    assert_eq!(events[0]["payload"]["thought"], json!("form up"));
+    assert_eq!(events[0]["payload"]["new_tags"], json!([]));
+    assert_eq!(events[0]["board_snapshot"], deployed["state"]);
+    let log_text = read_log_text(&daemon, &creds.session_id);
+    let placements_start = log_text
+        .find("\"placements\":{")
+        .unwrap_or_else(|| panic!("placements missing from event log: {log_text}"));
+    let placements_wire = &log_text[placements_start..];
+    assert!(
+        placements_wire.contains(
+            "\"placements\":{\"mech_a\":{\"x\":0,\"y\":0},\"mech_b\":{\"x\":1,\"y\":0}}"
+        ),
+        "deploy placements must be serialized in sorted id order: {log_text}"
+    );
+
+    let after = status_json(&daemon, &creds);
+    assert_eq!(after["event_seq"], json!(1));
+    assert_eq!(after["state"]["phase"], json!("COMBAT"));
+    assert_eq!(after["state"]["turn"], json!(1));
+
+    let repeat = itb(
+        &daemon,
+        &creds,
+        &["deploy", "--pos", "mech_a=0,0", "--pos", "mech_b=1,0"],
+    );
+    assert_cli_failed(&repeat, "deploy after deployment phase");
+    assert!(
+        repeat.stderr.starts_with("Error: ") && repeat.stderr.contains("[event_seq="),
+        "daemon deployment error must be rendered with prefix and anchor: {}",
+        repeat.describe()
     );
 }
