@@ -1,3 +1,6 @@
 /target/
 .scratch/
 /itb-data/
+__pycache__/
+*.pyc
+
