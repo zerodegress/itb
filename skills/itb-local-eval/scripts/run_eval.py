@@ -6,7 +6,7 @@ Coordinates:
   2. Host itb-daemon lifecycle and per-level session creation
   3. Isolated Debian-based smolvm sandboxes running the `pi` harness
   4. L3 host-side circuit breakers (wall-clock, idle stall, post-terminal hang, output cap)
-  5. Dual-stream replay merging (`merge_replay.py`) and JSON/Markdown report generation
+  5. Dual-stream replay merging (`merge_replay.py`), HTML replay rendering (`render_replay.py`), and JSON/Markdown report generation
 """
 
 from __future__ import annotations
@@ -65,6 +65,7 @@ DEFAULT_USER_PROMPT = (
 # Import sibling merge_replay module directly for in-process merging.
 sys.path.insert(0, str(SCRIPT_DIR))
 import merge_replay  # noqa: E402
+import render_replay  # noqa: E402
 
 
 def utc_now_iso() -> str:
@@ -841,7 +842,7 @@ def render_markdown_report(summary: dict[str, Any]) -> str:
     for item in summary["levels"]:
         sc = item.get("score") or {}
         status = sc.get("status")
-        if status != "WIN" or item.get("l3_triggered") or item.get("error"):
+        if status != "WIN" or item.get("l3_triggered") or item.get("error") or item.get("replay_html_error"):
             detail_parts = []
             if status and status != "WIN":
                 detail_parts.append(f"engine status=`{status}`")
@@ -851,6 +852,8 @@ def render_markdown_report(summary: dict[str, Any]) -> str:
                 )
             if item.get("error"):
                 detail_parts.append(f"error=`{item['error']}`")
+            if item.get("replay_html_error"):
+                detail_parts.append(f"replay_html_error=`{item['replay_html_error']}`")
             detail_parts.append(f"replay=`{item.get('replay_path', '-')}`")
             notes.append(f"- **`{item['level_id']}`**: " + "; ".join(detail_parts))
 
@@ -1343,6 +1346,25 @@ def main(argv: list[str] | None = None) -> int:
             )
             merge_replay.write_jsonl(replay_path, merged_records)
 
+            replay_html_path = level_dir / "replay.html"
+            replay_html_error: str | None = None
+            try:
+                render_replay.write_player_html(
+                    replay_html_path,
+                    merged_records,
+                    title=f"{level_id} · {score.get('model_name') or args.model}",
+                )
+            except Exception as exc:
+                replay_html_error = f"{type(exc).__name__}: {exc}"
+                print(
+                    f"    -> replay HTML rendering failed: {replay_html_error}",
+                    file=sys.stderr,
+                )
+                try:
+                    replay_html_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
             result_entry: dict[str, Any] = {
                 "level_id": level_id,
                 "session_id": session_id,
@@ -1351,6 +1373,8 @@ def main(argv: list[str] | None = None) -> int:
                 "engine_events_path": str(dst_engine_log),
                 "pi_session_path": str(dst_pi_log) if pi_log_for_merge else None,
                 "replay_path": str(replay_path),
+                "replay_html_path": str(replay_html_path) if replay_html_error is None else None,
+                "replay_html_error": replay_html_error,
                 "replay_summary": replay_summary,
                 **run_info,
             }

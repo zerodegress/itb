@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>__ITB_REPLAY_TITLE__</title>
+  <style>
+__ITB_REPLAY_CSS__
+  </style>
+</head>
+<body>
+  <div class="ambient" aria-hidden="true"></div>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.6 20 7.4v9.2L12 21.4 4 16.6V7.4L12 2.6Z"/><path d="M8.4 14.4 12 8.6l3.6 5.8"/><circle cx="12" cy="14.8" r="1.3" fill="currentColor" stroke="none"/></svg>
+        </div>
+        <div class="brand-copy">
+          <div class="eyebrow">Into the Breach · Local Eval</div>
+          <h1 id="replay-title">Replay</h1>
+          <p id="replay-subtitle" class="subtitle">Tactical replay</p>
+        </div>
+      </div>
+      <div id="header-chips" class="header-chips"></div>
+      <div class="header-result">
+        <span class="label">FINAL</span>
+        <span id="header-status" class="status-pill status-neutral">UNKNOWN</span>
+      </div>
+    </header>
+    <main class="layout">
+      <aside class="left-col">
+        <section class="panel score-panel" aria-labelledby="score-heading">
+          <div class="panel-kicker">Final Result</div>
+          <div class="score-head">
+            <div>
+              <h2 id="score-heading">Score</h2>
+              <span id="score-status" class="status-pill status-neutral">UNKNOWN</span>
+            </div>
+            <div class="score-value"><span id="score-total">—</span><span class="score-unit">points</span></div>
+          </div>
+          <div class="metric-grid">
+            <div class="metric"><span>Grid HP</span><strong id="metric-grid">—</strong></div>
+            <div class="metric"><span>Mechs</span><strong id="metric-mechs">—</strong></div>
+            <div class="metric"><span>Enemies</span><strong id="metric-enemies">—</strong></div>
+            <div class="metric"><span>Turns</span><strong id="metric-turns">—</strong></div>
+            <div class="metric"><span>Sim calls</span><strong id="metric-sim">—</strong></div>
+            <div class="metric"><span>Illegal calls</span><strong id="metric-illegal">—</strong></div>
+          </div>
+          <div class="tag-block"><div class="mini-label">Tactical Tags</div><div id="final-tags" class="tag-row"></div></div>
+        </section>
+        <section class="panel timeline-panel" aria-labelledby="timeline-heading">
+          <div class="panel-head">
+            <div><div class="panel-kicker">Playback</div><h2 id="timeline-heading">Timeline</h2></div>
+            <span id="timeline-count" class="count-pill">0</span>
+          </div>
+          <div id="timeline" class="timeline" aria-label="Replay frames"></div>
+        </section>
+      </aside>
+      <section class="center-col">
+        <div class="panel transport" role="group" aria-label="Playback controls">
+          <div class="transport-buttons">
+            <button id="btn-restart" class="icon-btn" type="button" aria-label="Restart from first frame" title="Restart (Home)"></button>
+            <button id="btn-prev" class="icon-btn" type="button" aria-label="Previous frame" title="Previous frame (Left)"></button>
+            <button id="btn-play" class="icon-btn primary" type="button" aria-label="Play replay" title="Play / pause (Space)"></button>
+            <button id="btn-next" class="icon-btn" type="button" aria-label="Next frame" title="Next frame (Right)"></button>
+          </div>
+          <div class="transport-track">
+            <input id="frame-slider" type="range" min="1" max="1" value="1" step="1" aria-label="Replay frame">
+            <div class="transport-meta"><span id="frame-counter">Frame 1 / 1</span><span class="transport-hint">← → step · Space play · Home / End</span></div>
+          </div>
+          <div class="transport-options"><label for="speed-select">Speed</label><select id="speed-select" aria-label="Playback speed"><option value="0.5">0.5x</option><option value="1" selected>1x</option><option value="2">2x</option><option value="4">4x</option></select></div>
+        </div>
+        <section class="panel board-panel" aria-labelledby="board-heading">
+          <div class="board-head">
+            <div><div class="panel-kicker">Tactical Board</div><h2 id="board-heading">Board State</h2></div>
+            <div id="board-badges" class="board-badges"></div>
+          </div>
+          <div class="board-status-row">
+            <span class="board-stat"><strong id="turn-chip">TURN —</strong></span>
+            <span class="board-stat grid-stat"><strong id="grid-value">GRID —</strong><span id="grid-meter" class="meter" aria-hidden="true"></span></span>
+            <span id="board-status" class="status-pill status-neutral">—</span>
+            <span id="board-change" class="change-pill hidden"></span>
+          </div>
+          <div class="board-tags-row"><span class="mini-label">Tags</span><div id="board-tags" class="tag-row"></div></div>
+          <div class="board-stage">
+            <div id="board-empty" class="board-empty hidden">
+              <div class="board-empty-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><rect x="3.5" y="3.5" width="17" height="17" rx="3"/><path d="M3.5 9h17M3.5 15h17M9 3.5v17M15 3.5v17" opacity="0.55"/></svg></div>
+              <strong>No board state at this frame</strong>
+              <p>Advance to an engine event or the initial status result to see the board.</p>
+            </div>
+            <div id="board-shell" class="board-shell">
+              <div class="coord-corner" aria-hidden="true"></div>
+              <div id="coord-row" class="coord-row" aria-hidden="true"></div>
+              <div id="coord-col" class="coord-col" aria-hidden="true"></div>
+              <div id="board-grid" class="board-grid" role="grid" aria-label="6 by 6 tactical board"></div>
+            </div>
+          </div>
+          <div id="board-origin" class="board-origin"></div>
+          <div id="board-notes" class="board-notes">
+            <div class="notes-head"><span class="mini-label">Enemy intents</span><span id="intent-count" class="count-pill">0</span></div>
+            <div id="intent-list" class="intent-list"></div>
+          </div>
+        </section>
+      </section>
+      <aside class="right-col">
+        <section class="panel step-panel" aria-label="Current frame details">
+          <div class="step-head">
+            <div id="step-badges" class="step-badges"></div>
+            <h2 id="step-label" class="step-label">—</h2>
+            <p id="step-subtitle" class="step-subtitle"></p>
+            <div id="step-meta" class="step-meta"></div>
+          </div>
+          <div id="step-content" class="step-content"></div>
+        </section>
+      </aside>
+    </main>
+    <footer class="footer">
+      <span id="footer-stats">—</span>
+      <span>Replay player</span>
+    </footer>
+  </div>
+  <noscript><div class="noscript">This replay player needs JavaScript enabled to render the board and timeline.</div></noscript>
+  <script id="replay-data" type="application/json">__ITB_REPLAY_DATA__</script>
+  <script>
+__ITB_REPLAY_JS__
+  </script>
+</body>
+</html>
