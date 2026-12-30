@@ -1,0 +1,881 @@
+mod diff;
+mod events;
+mod score;
+mod text;
+
+use anyhow::{Context, Result};
+use axum::body::Bytes;
+use axum::extract::{DefaultBodyLimit, Path, State};
+use axum::http::{header, HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::Router;
+use clap::Parser;
+use diff::compute_diff;
+use events::{append_events, build_event};
+use itb_core::{
+    apply_act, apply_end, builtin_level, builtin_level_ids, format_compact_state, new_game,
+    ActRequest, Coord, GameState, GameStatus,
+};
+use score::score_json;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use uuid::Uuid;
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "itb-daemon",
+    version,
+    about = "Local HTTP daemon for the itb tactical sandbox"
+)]
+struct Cli {
+    #[arg(long, default_value = "127.0.0.1:8765")]
+    bind: String,
+    #[arg(long, default_value = "./itb-data")]
+    data_dir: PathBuf,
+}
+
+struct AppState {
+    data_dir: PathBuf,
+    sessions: Mutex<HashMap<String, Arc<Mutex<Session>>>>,
+}
+
+struct Session {
+    session_id: String,
+    token: String,
+    level_id: String,
+    model_name: String,
+    seed: i64,
+    state: GameState,
+    event_seq: u64,
+    consecutive_errors: u32,
+    illegal_calls: u32,
+    sim_calls: u32,
+    sim_calls_this_turn: u32,
+    log_path: PathBuf,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Endpoint {
+    Sim,
+    Act,
+    End,
+}
+
+impl Endpoint {
+    fn as_str(self) -> &'static str {
+        match self {
+            Endpoint::Sim => "sim",
+            Endpoint::Act => "act",
+            Endpoint::End => "end",
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct CreateBody {
+    level_id: String,
+    model_name: String,
+    seed: i64,
+}
+
+#[derive(Debug, Deserialize)]
+struct SimBody {
+    unit_id: String,
+    #[serde(rename = "move", default)]
+    move_to: Option<Coord>,
+    #[serde(default)]
+    attack: Option<Coord>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ActBody {
+    unit_id: String,
+    #[serde(rename = "move", default)]
+    move_to: Option<Coord>,
+    #[serde(default)]
+    attack: Option<Coord>,
+    #[serde(default)]
+    thought: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct EndBody {
+    #[serde(default)]
+    thought: Option<String>,
+}
+
+#[tokio::main]
+async fn main() -> std::process::ExitCode {
+    let cli = Cli::parse();
+    match run(cli).await {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("itb-daemon: {error:#}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+async fn run(cli: Cli) -> Result<()> {
+    std::fs::create_dir_all(&cli.data_dir)
+        .with_context(|| format!("failed to create data directory {}", cli.data_dir.display()))?;
+    let listener = tokio::net::TcpListener::bind(&cli.bind)
+        .await
+        .with_context(|| format!("failed to bind address {}", cli.bind))?;
+    let local_addr = listener
+        .local_addr()
+        .context("failed to read listening address")?;
+    let state = Arc::new(AppState {
+        data_dir: cli.data_dir.clone(),
+        sessions: Mutex::new(HashMap::new()),
+    });
+    let app = build_router(state);
+    {
+        let mut stdout = std::io::stdout().lock();
+        writeln!(
+            stdout,
+            "itb-daemon listening on http://{local_addr} (data dir: {})",
+            cli.data_dir.display()
+        )
+        .context("failed to write startup line")?;
+        stdout.flush().context("failed to flush startup line")?;
+    }
+    axum::serve(listener, app).await.context("server error")?;
+    Ok(())
+}
+
+fn build_router(state: Arc<AppState>) -> Router {
+    Router::new()
+        .route("/api/v1/sessions", post(create_session))
+        .route("/api/v1/status", get(get_status))
+        .route("/api/v1/sim", post(post_sim))
+        .route("/api/v1/act", post(post_act))
+        .route("/api/v1/end", post(post_end))
+        .route("/api/v1/sessions/{id}/score", get(get_score))
+        .fallback(route_not_found)
+        .method_not_allowed_fallback(method_not_allowed)
+        .layer(DefaultBodyLimit::disable())
+        .with_state(state)
+}
+
+fn json_response(status: StatusCode, value: Value) -> Response {
+    match serde_json::to_vec(&value) {
+        Ok(bytes) => (status, [(header::CONTENT_TYPE, "application/json")], bytes).into_response(),
+        Err(_) => {
+            let fallback = br#"{"ok":false,"error":"failed to serialize response [event_seq=0]"}"#;
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                [(header::CONTENT_TYPE, "application/json")],
+                fallback.to_vec(),
+            )
+                .into_response()
+        }
+    }
+}
+
+fn bad_request(message: &str, event_seq: u64) -> Response {
+    json_response(
+        StatusCode::BAD_REQUEST,
+        json!({
+            "ok": false,
+            "event_seq": event_seq,
+            "error": format!("{message} [event_seq={event_seq}]"),
+        }),
+    )
+}
+
+fn unauthorized(event_seq: u64) -> Response {
+    json_response(
+        StatusCode::UNAUTHORIZED,
+        json!({
+            "ok": false,
+            "event_seq": event_seq,
+            "error": format!("invalid or missing session credentials [event_seq={event_seq}]"),
+        }),
+    )
+}
+
+fn internal_error(message: &str, event_seq: u64) -> Response {
+    json_response(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        json!({
+            "ok": false,
+            "event_seq": event_seq,
+            "error": format!("{message} [event_seq={event_seq}]"),
+        }),
+    )
+}
+
+fn read_credentials(headers: &HeaderMap) -> Option<(String, String)> {
+    let session_id = headers
+        .get("x-session-id")?
+        .to_str()
+        .ok()?
+        .trim()
+        .to_string();
+    let token = headers
+        .get("x-session-token")?
+        .to_str()
+        .ok()?
+        .trim()
+        .to_string();
+    if session_id.is_empty() || token.is_empty() {
+        return None;
+    }
+    Some((session_id, token))
+}
+
+fn lookup_session(
+    state: &AppState,
+    session_id: &str,
+) -> Result<Option<Arc<Mutex<Session>>>, String> {
+    let sessions = state
+        .sessions
+        .lock()
+        .map_err(|_| "session map lock poisoned".to_string())?;
+    Ok(sessions.get(session_id).cloned())
+}
+
+fn raw_body_preview(body: &[u8]) -> String {
+    let text = String::from_utf8_lossy(body);
+    let mut preview: String = text.chars().take(2048).collect();
+    if text.chars().count() > 2048 {
+        preview.push_str("...");
+    }
+    preview
+}
+
+async fn create_session(State(state): State<Arc<AppState>>, body: Bytes) -> Response {
+    handle_create_session(&state, &body)
+}
+
+async fn get_status(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    handle_status(&state, &headers)
+}
+
+async fn post_sim(State(state): State<Arc<AppState>>, headers: HeaderMap, body: Bytes) -> Response {
+    handle_action(state, headers, body, Endpoint::Sim)
+}
+
+async fn post_act(State(state): State<Arc<AppState>>, headers: HeaderMap, body: Bytes) -> Response {
+    handle_action(state, headers, body, Endpoint::Act)
+}
+
+async fn post_end(State(state): State<Arc<AppState>>, headers: HeaderMap, body: Bytes) -> Response {
+    handle_action(state, headers, body, Endpoint::End)
+}
+
+async fn get_score(State(state): State<Arc<AppState>>, Path(session_id): Path<String>) -> Response {
+    handle_score(&state, &session_id)
+}
+
+async fn route_not_found() -> Response {
+    json_response(
+        StatusCode::NOT_FOUND,
+        json!({"ok": false, "event_seq": 0, "error": "not found [event_seq=0]"} ),
+    )
+}
+
+async fn method_not_allowed() -> Response {
+    json_response(
+        StatusCode::METHOD_NOT_ALLOWED,
+        json!({"ok": false, "event_seq": 0, "error": "method not allowed [event_seq=0]"} ),
+    )
+}
+
+fn handle_create_session(state: &AppState, body: &[u8]) -> Response {
+    let request: CreateBody = match serde_json::from_slice(body) {
+        Ok(request) => request,
+        Err(error) => {
+            return bad_request(&format!("invalid request body: {error}"), 0);
+        }
+    };
+    if request.model_name.trim().is_empty() {
+        return bad_request("model_name must not be empty", 0);
+    }
+    let level = match builtin_level(&request.level_id) {
+        Ok(Some(level)) => level,
+        Ok(None) => {
+            return bad_request(
+                &format!(
+                    "unknown level: {} (available: {})",
+                    request.level_id,
+                    builtin_level_ids().join(", ")
+                ),
+                0,
+            );
+        }
+        Err(error) => {
+            return internal_error(&format!("failed to load builtin level: {error}"), 0);
+        }
+    };
+    let game_state = match new_game(&level) {
+        Ok(game_state) => game_state,
+        Err(error) => {
+            return internal_error(&format!("failed to start level: {error}"), 0);
+        }
+    };
+    let session_id = format!("sess_{}", Uuid::new_v4().simple());
+    let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+    let session_dir = state.data_dir.join(&session_id);
+    let log_path = session_dir.join("engine_events.jsonl");
+    if let Err(error) = std::fs::create_dir_all(&session_dir) {
+        return internal_error(&format!("failed to create session directory: {error}"), 0);
+    }
+    if let Err(error) = std::fs::File::create(&log_path) {
+        return internal_error(&format!("failed to create event log: {error}"), 0);
+    }
+    let session = Session {
+        session_id: session_id.clone(),
+        token: token.clone(),
+        level_id: request.level_id.clone(),
+        model_name: request.model_name.clone(),
+        seed: request.seed,
+        state: game_state,
+        event_seq: 0,
+        consecutive_errors: 0,
+        illegal_calls: 0,
+        sim_calls: 0,
+        sim_calls_this_turn: 0,
+        log_path,
+    };
+    let text = format!(
+        "Session created for level {}. Send X-Session-Id and X-Session-Token. [event_seq=0]",
+        session.level_id
+    );
+    let response = json!({
+        "ok": true,
+        "session_id": &session.session_id,
+        "token": &session.token,
+        "level_id": &session.level_id,
+        "model_name": &session.model_name,
+        "seed": session.seed,
+        "event_seq": 0,
+        "state": &session.state,
+        "text": text,
+    });
+    {
+        let mut sessions = match state.sessions.lock() {
+            Ok(sessions) => sessions,
+            Err(_) => return internal_error("session map lock poisoned", 0),
+        };
+        sessions.insert(session_id, Arc::new(Mutex::new(session)));
+    }
+    json_response(StatusCode::OK, response)
+}
+
+fn handle_status(state: &AppState, headers: &HeaderMap) -> Response {
+    let Some((session_id, token)) = read_credentials(headers) else {
+        return unauthorized(0);
+    };
+    let session_arc = match lookup_session(state, &session_id) {
+        Ok(Some(session_arc)) => session_arc,
+        Ok(None) => return unauthorized(0),
+        Err(message) => return internal_error(&message, 0),
+    };
+    let session = match session_arc.lock() {
+        Ok(session) => session,
+        Err(_) => return internal_error("session lock poisoned", 0),
+    };
+    if session.token != token {
+        return unauthorized(session.event_seq);
+    }
+    let event_seq = session.event_seq;
+    let text = format_compact_state(&session.state, event_seq);
+    json_response(
+        StatusCode::OK,
+        json!({
+            "ok": true,
+            "event_seq": event_seq,
+            "state": &session.state,
+            "text": text,
+        }),
+    )
+}
+
+fn handle_score(state: &AppState, session_id: &str) -> Response {
+    let session_arc = match lookup_session(state, session_id) {
+        Ok(Some(session_arc)) => session_arc,
+        Ok(None) => {
+            return json_response(
+                StatusCode::NOT_FOUND,
+                json!({
+                    "ok": false,
+                    "event_seq": 0,
+                    "error": format!("unknown session: {session_id} [event_seq=0]"),
+                }),
+            );
+        }
+        Err(message) => return internal_error(&message, 0),
+    };
+    let session = match session_arc.lock() {
+        Ok(session) => session,
+        Err(_) => return internal_error("session lock poisoned", 0),
+    };
+    let score = score_json(
+        &session.session_id,
+        &session.level_id,
+        &session.model_name,
+        session.seed,
+        &session.state,
+        session.event_seq,
+        session.sim_calls,
+        session.illegal_calls,
+    );
+    json_response(StatusCode::OK, score)
+}
+
+fn handle_action(
+    state: Arc<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+    endpoint: Endpoint,
+) -> Response {
+    let Some((session_id, token)) = read_credentials(&headers) else {
+        return unauthorized(0);
+    };
+    let session_arc = match lookup_session(&state, &session_id) {
+        Ok(Some(session_arc)) => session_arc,
+        Ok(None) => return unauthorized(0),
+        Err(message) => return internal_error(&message, 0),
+    };
+    let mut session = match session_arc.lock() {
+        Ok(session) => session,
+        Err(_) => return internal_error("session lock poisoned", 0),
+    };
+    if session.token != token {
+        return unauthorized(session.event_seq);
+    }
+    let event_seq = session.event_seq;
+    let status = session.state.status;
+    if status.is_terminal() {
+        return json_response(
+            StatusCode::CONFLICT,
+            json!({
+                "ok": false,
+                "event_seq": event_seq,
+                "error": format!("session is {} and cannot accept further actions [event_seq={event_seq}]", status.as_str()),
+                "status": status.as_str(),
+            }),
+        );
+    }
+    if session.state.turn > session.state.max_turns {
+        return max_turns_circuit_break(&mut session);
+    }
+    if endpoint == Endpoint::Sim && session.sim_calls_this_turn >= 5 {
+        return sim_limit_circuit_break(&mut session, body.as_ref());
+    }
+    match endpoint {
+        Endpoint::Sim => handle_sim(&mut session, body.as_ref()),
+        Endpoint::Act => handle_act(&mut session, body.as_ref()),
+        Endpoint::End => handle_end(&mut session, body.as_ref()),
+    }
+}
+
+fn max_turns_circuit_break(session: &mut Session) -> Response {
+    let event_seq = session.event_seq.saturating_add(1);
+    let turn = session.state.turn;
+    let max_turns = session.state.max_turns;
+    let message =
+        format!("turn {turn} exceeds max_turns {max_turns}; session is now CIRCUIT_BROKEN");
+    let mut final_state = session.state.clone();
+    final_state.status = GameStatus::CircuitBroken;
+    let event = build_event(
+        event_seq,
+        "circuit_break",
+        json!({
+            "reason": "max_turns_exceeded",
+            "message": &message,
+            "turn": turn,
+            "max_turns": max_turns,
+        }),
+        Vec::new(),
+        Some(final_state.clone()),
+    );
+    if let Err(error) = append_events(&session.log_path, &[event]) {
+        return internal_error(
+            &format!("failed to persist event log: {error}"),
+            session.event_seq,
+        );
+    }
+    session.event_seq = event_seq;
+    session.state = final_state;
+    json_response(
+        StatusCode::BAD_REQUEST,
+        json!({
+            "ok": false,
+            "event_seq": event_seq,
+            "error": format!("{message} [event_seq={event_seq}]"),
+            "status": GameStatus::CircuitBroken.as_str(),
+            "circuit_broken": true,
+            "state": &session.state,
+        }),
+    )
+}
+
+fn sim_limit_circuit_break(session: &mut Session, body: &[u8]) -> Response {
+    let next_seq = session.event_seq.saturating_add(1);
+    let final_seq = next_seq.saturating_add(1);
+    let turn = session.state.turn;
+    let message = format!(
+        "sim limit reached for turn {turn}: at most 5 sim calls per turn; use act or end to advance"
+    );
+    let consecutive_errors = session.consecutive_errors.saturating_add(1);
+    let illegal_calls = session.illegal_calls.saturating_add(1);
+    let mut final_state = session.state.clone();
+    final_state.record_illegal();
+    final_state.status = GameStatus::CircuitBroken;
+    let error_event = build_event(
+        next_seq,
+        "error",
+        json!({
+            "endpoint": Endpoint::Sim.as_str(),
+            "message": &message,
+            "raw_body": raw_body_preview(body),
+        }),
+        Vec::new(),
+        None,
+    );
+    let break_event = build_event(
+        final_seq,
+        "circuit_break",
+        json!({
+            "reason": "sim_limit",
+            "message": &message,
+            "turn": turn,
+            "limit": 5,
+            "sim_calls_this_turn": session.sim_calls_this_turn,
+            "consecutive_errors": consecutive_errors,
+            "illegal_calls": illegal_calls,
+        }),
+        Vec::new(),
+        Some(final_state.clone()),
+    );
+    if let Err(error) = append_events(&session.log_path, &[error_event, break_event]) {
+        return internal_error(
+            &format!("failed to persist event log: {error}"),
+            session.event_seq,
+        );
+    }
+    session.event_seq = final_seq;
+    session.state = final_state;
+    session.consecutive_errors = consecutive_errors;
+    session.illegal_calls = illegal_calls;
+    json_response(
+        StatusCode::BAD_REQUEST,
+        json!({
+            "ok": false,
+            "event_seq": final_seq,
+            "error": format!("{message}; session is now CIRCUIT_BROKEN [event_seq={final_seq}]"),
+            "status": GameStatus::CircuitBroken.as_str(),
+            "circuit_broken": true,
+            "state": &session.state,
+        }),
+    )
+}
+
+fn invalid_action(
+    session: &mut Session,
+    endpoint: Endpoint,
+    message: &str,
+    body: &[u8],
+) -> Response {
+    let next_seq = session.event_seq.saturating_add(1);
+    let consecutive_errors = session.consecutive_errors.saturating_add(1);
+    let illegal_calls = session.illegal_calls.saturating_add(1);
+    let mut next_state = session.state.clone();
+    next_state.record_illegal();
+    let error_event = build_event(
+        next_seq,
+        "error",
+        json!({
+            "endpoint": endpoint.as_str(),
+            "message": message,
+            "raw_body": raw_body_preview(body),
+        }),
+        Vec::new(),
+        None,
+    );
+    if consecutive_errors >= 5 {
+        let final_seq = next_seq.saturating_add(1);
+        next_state.status = GameStatus::CircuitBroken;
+        let break_message = format!(
+            "{consecutive_errors} consecutive errors reached; session is now CIRCUIT_BROKEN"
+        );
+        let break_event = build_event(
+            final_seq,
+            "circuit_break",
+            json!({
+                "reason": "consecutive_errors",
+                "message": &break_message,
+                "count": consecutive_errors,
+                "consecutive_errors": consecutive_errors,
+                "illegal_calls": illegal_calls,
+            }),
+            Vec::new(),
+            Some(next_state.clone()),
+        );
+        if let Err(error) = append_events(&session.log_path, &[error_event, break_event]) {
+            return internal_error(
+                &format!("failed to persist event log: {error}"),
+                session.event_seq,
+            );
+        }
+        session.event_seq = final_seq;
+        session.state = next_state;
+        session.consecutive_errors = consecutive_errors;
+        session.illegal_calls = illegal_calls;
+        let status = session.state.status;
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            json!({
+                "ok": false,
+                "event_seq": final_seq,
+                "error": format!("{message}; session is now {} [event_seq={final_seq}]", status.as_str()),
+                "status": status.as_str(),
+                "circuit_broken": true,
+                "state": &session.state,
+            }),
+        );
+    }
+    if let Err(error) = append_events(&session.log_path, &[error_event]) {
+        return internal_error(
+            &format!("failed to persist event log: {error}"),
+            session.event_seq,
+        );
+    }
+    session.event_seq = next_seq;
+    session.state = next_state;
+    session.consecutive_errors = consecutive_errors;
+    session.illegal_calls = illegal_calls;
+    let status = session.state.status;
+    json_response(
+        StatusCode::BAD_REQUEST,
+        json!({
+            "ok": false,
+            "event_seq": next_seq,
+            "error": format!("{message} [event_seq={next_seq}]"),
+            "status": status.as_str(),
+            "state": &session.state,
+        }),
+    )
+}
+
+fn handle_sim(session: &mut Session, body: &[u8]) -> Response {
+    let request: SimBody = match serde_json::from_slice(body) {
+        Ok(request) => request,
+        Err(error) => {
+            return invalid_action(
+                session,
+                Endpoint::Sim,
+                &format!("invalid request body: {error}"),
+                body,
+            );
+        }
+    };
+    let SimBody {
+        unit_id,
+        move_to,
+        attack,
+    } = request;
+    let core_request = ActRequest {
+        unit_id: unit_id.clone(),
+        move_to,
+        attack,
+    };
+    let outcome = match apply_act(&session.state, &core_request) {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            return invalid_action(session, Endpoint::Sim, &error.to_string(), body);
+        }
+    };
+    let tags: Vec<String> = outcome
+        .new_tags
+        .iter()
+        .map(|tag| tag.as_str().to_string())
+        .collect();
+    let diff = compute_diff(&session.state, &outcome.state, &tags);
+    let event_seq = session.event_seq.saturating_add(1);
+    let event = build_event(
+        event_seq,
+        "sim",
+        json!({
+            "unit_id": &unit_id,
+            "move": move_to,
+            "attack": attack,
+            "diff": &diff,
+        }),
+        Vec::new(),
+        None,
+    );
+    if let Err(error) = append_events(&session.log_path, &[event]) {
+        return internal_error(
+            &format!("failed to persist event log: {error}"),
+            session.event_seq,
+        );
+    }
+    session.event_seq = event_seq;
+    session.sim_calls = session.sim_calls.saturating_add(1);
+    session.sim_calls_this_turn = session.sim_calls_this_turn.saturating_add(1);
+    let text = text::build_sim_text(&unit_id, move_to, attack, &diff, &outcome.state, event_seq);
+    json_response(
+        StatusCode::OK,
+        json!({
+            "ok": true,
+            "event_seq": event_seq,
+            "state": &outcome.state,
+            "diff": &diff,
+            "tags": [],
+            "text": text,
+        }),
+    )
+}
+
+fn handle_act(session: &mut Session, body: &[u8]) -> Response {
+    let request: ActBody = match serde_json::from_slice(body) {
+        Ok(request) => request,
+        Err(error) => {
+            return invalid_action(
+                session,
+                Endpoint::Act,
+                &format!("invalid request body: {error}"),
+                body,
+            );
+        }
+    };
+    let ActBody {
+        unit_id,
+        move_to,
+        attack,
+        thought,
+    } = request;
+    let core_request = ActRequest {
+        unit_id: unit_id.clone(),
+        move_to,
+        attack,
+    };
+    let outcome = match apply_act(&session.state, &core_request) {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            return invalid_action(session, Endpoint::Act, &error.to_string(), body);
+        }
+    };
+    let tags: Vec<String> = outcome
+        .new_tags
+        .iter()
+        .map(|tag| tag.as_str().to_string())
+        .collect();
+    let diff = compute_diff(&session.state, &outcome.state, &tags);
+    let event_seq = session.event_seq.saturating_add(1);
+    let event = build_event(
+        event_seq,
+        "act",
+        json!({
+            "unit_id": &unit_id,
+            "move": move_to,
+            "attack": attack,
+            "thought": &thought,
+            "new_tags": &tags,
+            "diff": &diff,
+        }),
+        tags.clone(),
+        Some(outcome.state.clone()),
+    );
+    if let Err(error) = append_events(&session.log_path, &[event]) {
+        return internal_error(
+            &format!("failed to persist event log: {error}"),
+            session.event_seq,
+        );
+    }
+    session.event_seq = event_seq;
+    session.state = outcome.state;
+    session.consecutive_errors = 0;
+    let text = text::build_act_text(&unit_id, move_to, attack, &diff, &session.state, event_seq);
+    json_response(
+        StatusCode::OK,
+        json!({
+            "ok": true,
+            "event_seq": event_seq,
+            "state": &session.state,
+            "new_tags": &tags,
+            "tags": &tags,
+            "diff": &diff,
+            "text": text,
+        }),
+    )
+}
+
+fn parse_end_body(body: &[u8]) -> Result<Option<String>, String> {
+    if body.iter().all(|byte| byte.is_ascii_whitespace()) {
+        return Ok(None);
+    }
+    let parsed: EndBody =
+        serde_json::from_slice(body).map_err(|error| format!("invalid request body: {error}"))?;
+    Ok(parsed.thought)
+}
+
+fn handle_end(session: &mut Session, body: &[u8]) -> Response {
+    let thought = match parse_end_body(body) {
+        Ok(thought) => thought,
+        Err(message) => return invalid_action(session, Endpoint::End, &message, body),
+    };
+    let outcome = match apply_end(&session.state) {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            return invalid_action(session, Endpoint::End, &error.to_string(), body);
+        }
+    };
+    let tags: Vec<String> = outcome
+        .new_tags
+        .iter()
+        .map(|tag| tag.as_str().to_string())
+        .collect();
+    let diff = compute_diff(&session.state, &outcome.state, &tags);
+    let outcome_status = outcome.state.status;
+    let event_seq = session.event_seq.saturating_add(1);
+    let event = build_event(
+        event_seq,
+        "end",
+        json!({
+            "thought": &thought,
+            "new_tags": &tags,
+            "diff": &diff,
+            "outcome": outcome_status.as_str(),
+        }),
+        tags.clone(),
+        Some(outcome.state.clone()),
+    );
+    if let Err(error) = append_events(&session.log_path, &[event]) {
+        return internal_error(
+            &format!("failed to persist event log: {error}"),
+            session.event_seq,
+        );
+    }
+    session.event_seq = event_seq;
+    session.state = outcome.state;
+    session.consecutive_errors = 0;
+    if outcome_status == GameStatus::Playing {
+        session.sim_calls_this_turn = 0;
+    }
+    let text = text::build_end_text(outcome_status, &diff, &session.state, event_seq);
+    json_response(
+        StatusCode::OK,
+        json!({
+            "ok": true,
+            "event_seq": event_seq,
+            "state": &session.state,
+            "new_tags": &tags,
+            "tags": &tags,
+            "diff": &diff,
+            "text": text,
+        }),
+    )
+}
+
+#[cfg(test)]
+mod tests;
