@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use itb_core::{
     apply_act, apply_deploy, apply_end, apply_undo_move, attackable_tiles, builtin_level,
     builtin_levels, new_game, parse_level, ActRequest, AttackKind, BattlePhase, Coord, CoreError,
-    Direction, GameState, GameStatus, Tag, WeaponKind,
+    Direction, GameState, GameStatus, HazardEvent, Tag, Terrain, TideAxis, TileStatus, WeaponKind,
 };
 
 fn act(unit_id: &str, move_to: Option<Coord>, attack: Option<Coord>) -> ActRequest {
@@ -382,4 +382,64 @@ fn test_phase_two_public_api_custom_mech_and_cannon() {
         .expect("bug_1 survives");
     assert_eq!((bug.hp, bug.pos), (2, Coord::new(4, 0)));
     assert!(acted.state.displaced_by["bug_1"].contains("gunner"));
+}
+
+#[test]
+fn test_phase_three_public_api_building_hp_hazards_and_terrain() {
+    let level = parse_level(
+        r#"{
+        "id": "phase_three_test",
+        "name": "Phase Three Test",
+        "max_turns": 1,
+        "grid_hp": 5,
+        "terrain": ["..B...", "..F...", "......", "......", "......", "......"],
+        "mech_a": {"x": 0, "y": 0},
+        "mech_b": {"x": 5, "y": 5},
+        "enemies": [{
+            "id": "bug_water",
+            "hp": 2,
+            "pos": {"x": 2, "y": 2},
+            "intents": [{"order": 1, "kind": "melee", "damage": 1, "dir": "north"}]
+        }],
+        "building_hp": [{"pos": {"x": 2, "y": 0}, "hp": 2}],
+        "hazards": [
+            {"kind": "airstrike", "turn": 1, "targets": [{"x": 2, "y": 1}], "damage": 1},
+            {"kind": "tidal_wave", "turn": 1, "axis": "row", "index": 2}
+        ]
+    }"#,
+    )
+    .expect("phase three level parses");
+    let state = new_game(&level).expect("new game succeeds");
+    assert_eq!(state.building_hp.get(&Coord::new(2, 0)), Some(&2));
+    assert_eq!(state.hazards.len(), 2);
+    assert!(matches!(
+        &state.hazards[0],
+        HazardEvent::Airstrike { targets, .. } if targets == &vec![Coord::new(2, 1)]
+    ));
+    assert!(matches!(
+        &state.hazards[1],
+        HazardEvent::TidalWave { axis: TideAxis::Row, index: 2, .. }
+    ));
+    assert_eq!(state.pending_hazards.len(), 2);
+
+    let outcome = apply_end(&state).expect("end resolves hazards");
+    assert_eq!(outcome.state.status, GameStatus::Win);
+    assert_eq!(outcome.state.grid_hp, 5);
+    assert_eq!(outcome.state.building_hp.get(&Coord::new(2, 0)), Some(&2));
+    assert_eq!(outcome.state.terrain[2][0], Terrain::Building);
+    assert_eq!(outcome.state.terrain[2][1], Terrain::Plain);
+    assert_eq!(outcome.state.terrain[2][2], Terrain::Water);
+    assert!(outcome
+        .state
+        .tile_statuses
+        .get(&Coord::new(2, 1))
+        .map(|statuses| statuses.contains(&TileStatus::Fire))
+        .unwrap_or(false));
+    assert!(outcome
+        .state
+        .units
+        .iter()
+        .all(|unit| unit.id != "bug_water"));
+    assert!(outcome.state.tags.contains(&Tag::WaterKill));
+    assert!(outcome.new_tags.contains(&Tag::WaterKill));
 }

@@ -13,8 +13,8 @@ pub use engine::{
 pub use format::{format_compact_state, format_coords};
 pub use levels::{builtin_level, builtin_level_ids, builtin_levels, parse_level};
 pub use model::{
-    ActRequest, AttackKind, BattlePhase, Coord, CoreError, Direction, EnemyConfig, EnemyKind,
-    GameState, GameStatus, Intent, Level, MechConfig, PendingSpawn, Side, SpawnConfig, StepOutcome,
-    Tag, Terrain, TileStatus, TileStatusConfig, Unit, UnitKind, UnitStatus, UnitTrait, WeaponKind,
-    BOARD_SIZE,
+    ActRequest, AttackKind, BattlePhase, BuildingHpConfig, Coord, CoreError, Direction, EnemyConfig,
+    EnemyKind, GameState, GameStatus, HazardEvent, Intent, Level, MechConfig, PendingSpawn, Side,
+    SpawnConfig, StepOutcome, Tag, Terrain, TideAxis, TileStatus, TileStatusConfig, Unit, UnitKind,
+    UnitStatus, UnitTrait, WeaponKind, BOARD_SIZE,
 };

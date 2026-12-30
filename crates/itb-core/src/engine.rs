@@ -1,8 +1,8 @@
 use crate::format::format_coords;
 use crate::model::{
     ActRequest, AttackKind, BattlePhase, Coord, CoreError, Direction, EnemyKind, GameState,
-    GameStatus, Intent, Level, PendingSpawn, Side, SpawnConfig, StepOutcome, Tag, Terrain,
-    TileStatus, Unit, UnitKind, UnitStatus, UnitTrait, WeaponKind, BOARD_SIZE,
+    GameStatus, HazardEvent, Intent, Level, PendingSpawn, Side, SpawnConfig, StepOutcome, Tag,
+    Terrain, TileStatus, Unit, UnitKind, UnitStatus, UnitTrait, WeaponKind, BOARD_SIZE,
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -12,6 +12,7 @@ enum DamageSource {
     Collision,
     Fire,
     SpawnBlock,
+    Hazard,
 }
 
 fn build_terrain(level: &Level) -> Result<[[Terrain; 6]; 6], CoreError> {
@@ -59,12 +60,31 @@ fn spawns_for_turn(schedule: &[SpawnConfig], turn: u32) -> Vec<PendingSpawn> {
     spawns
 }
 
+fn pending_hazards_for(hazards: &[HazardEvent], turn: u32) -> Vec<HazardEvent> {
+    let next_turn = turn.saturating_add(1);
+    hazards
+        .iter()
+        .filter(|hazard| {
+            let hazard_turn = hazard.turn();
+            hazard_turn == turn || hazard_turn == next_turn
+        })
+        .cloned()
+        .collect()
+}
+
 pub fn new_game(level: &Level) -> Result<GameState, CoreError> {
     level.validate()?;
     let terrain = build_terrain(level)?;
-    let mut tile_statuses = BTreeMap::new();
-    for config in &level.tile_statuses {
-        tile_statuses.insert(config.pos, config.statuses.clone());
+    let mut building_hp = BTreeMap::new();
+    for x in 0..BOARD_SIZE {
+        for y in 0..BOARD_SIZE {
+            if terrain[x as usize][y as usize] == Terrain::Building {
+                building_hp.insert(Coord::new(x, y), 1);
+            }
+        }
+    }
+    for config in &level.building_hp {
+        building_hp.insert(config.pos, config.hp);
     }
     let mut units = Vec::new();
     for mech in level.effective_mechs() {
@@ -135,6 +155,9 @@ pub fn new_game(level: &Level) -> Result<GameState, CoreError> {
             .then(left.effective_id().cmp(&right.effective_id()))
     });
     let active_spawns = spawns_for_turn(&spawn_schedule, 2);
+    let mut hazards = level.hazards.clone();
+    hazards.sort_by(|left, right| left.turn().cmp(&right.turn()));
+    let pending_hazards = pending_hazards_for(&hazards, 1);
     let deploying = level.deploy_zone.is_some();
     let phase = if deploying {
         BattlePhase::Deploying
@@ -157,14 +180,22 @@ pub fn new_game(level: &Level) -> Result<GameState, CoreError> {
         displaced_by: BTreeMap::new(),
         intent_schedule,
         phase,
-        tile_statuses,
+        tile_statuses: BTreeMap::new(),
         active_spawns,
         spawn_schedule,
+        building_hp,
+        hazards,
+        pending_hazards,
         webbed_by: BTreeMap::new(),
         deploy_zone: level.deploy_zone.clone(),
         submerged_mechs: level.submerged_mechs,
         disabled_mechs: level.disabled_mechs,
     };
+    for config in &level.tile_statuses {
+        for status in &config.statuses {
+            add_tile_status(&mut state, config.pos, *status);
+        }
+    }
     if deploying {
         for unit in state.units.iter_mut().filter(|unit| unit.is_enemy()) {
             unit.intent = None;
@@ -580,15 +611,20 @@ fn apply_damage(
     false
 }
 
-fn damage_grid(state: &mut GameState) {
-    state.grid_hp = state.grid_hp.saturating_sub(1).max(0);
-}
-
 fn hit_building(state: &mut GameState, pos: Coord, hits: i32) {
     if terrain_at(state, pos) != Some(Terrain::Building) {
         return;
     }
-    state.grid_hp = state.grid_hp.saturating_sub(hits.max(0)).max(0);
+    let hits = hits.max(0);
+    state.grid_hp = state.grid_hp.saturating_sub(hits).max(0);
+    let remaining = {
+        let hp = state.building_hp.entry(pos).or_insert(1);
+        *hp = hp.saturating_sub(hits);
+        *hp
+    };
+    if remaining <= 0 {
+        set_terrain(state, pos, Terrain::Plain);
+    }
 }
 
 fn damage_mountain(state: &mut GameState, pos: Coord, hits: i32) {
@@ -609,8 +645,13 @@ fn add_tile_status(state: &mut GameState, pos: Coord, status: TileStatus) {
     if !pos.in_bounds() {
         return;
     }
-    if status == TileStatus::Fire && terrain_at(state, pos) == Some(Terrain::Water) {
-        return;
+    if status == TileStatus::Fire {
+        if terrain_at(state, pos) == Some(Terrain::Water) {
+            return;
+        }
+        if terrain_at(state, pos) == Some(Terrain::Forest) {
+            set_terrain(state, pos, Terrain::Plain);
+        }
     }
     state
         .tile_statuses
@@ -641,6 +682,9 @@ fn set_terrain(state: &mut GameState, pos: Coord, terrain: Terrain) {
         if remove_entry {
             state.tile_statuses.remove(&pos);
         }
+    }
+    if terrain != Terrain::Building {
+        state.building_hp.remove(&pos);
     }
 }
 
@@ -688,6 +732,105 @@ fn hit_terrain_from_weapon(state: &mut GameState, pos: Coord, attacker_id: Optio
         Some(Terrain::Forest) => ignite_forest(state, pos),
         Some(Terrain::Cracked) => collapse_cracked(state, pos, attacker_id),
         _ => {}
+    }
+}
+
+fn resolve_airstrike(state: &mut GameState, tiles: &[Coord], damage: i32, lethal: bool) {
+    for &pos in tiles {
+        let victim_ids: Vec<String> = state
+            .units
+            .iter()
+            .filter(|unit| unit.pos == pos && !unit.disabled && unit.hp > 0)
+            .map(|unit| unit.id.clone())
+            .collect();
+        for victim_id in victim_ids {
+            let Some(index) = unit_index(state, &victim_id) else {
+                continue;
+            };
+            if state.units[index].disabled || state.units[index].hp <= 0 {
+                continue;
+            }
+            if lethal {
+                kill_and_remove(state, &victim_id, None, DamageSource::Hazard);
+            } else if damage > 0 {
+                apply_damage(
+                    state,
+                    &victim_id,
+                    damage,
+                    DamageSource::Hazard,
+                    None,
+                );
+            }
+        }
+        let hits = damage.max(1);
+        match terrain_at(state, pos) {
+            Some(Terrain::Building) => {
+                if lethal {
+                    let remaining = state.building_hp.get(&pos).copied().unwrap_or(1).max(1);
+                    hit_building(state, pos, remaining);
+                } else {
+                    hit_building(state, pos, hits);
+                }
+            }
+            Some(Terrain::Mountain | Terrain::CrackedMountain) => {
+                damage_mountain(state, pos, hits);
+            }
+            Some(Terrain::Forest) => {
+                if lethal || damage > 0 {
+                    ignite_forest(state, pos);
+                }
+            }
+            Some(Terrain::Cracked) => collapse_cracked(state, pos, None),
+            _ => {}
+        }
+    }
+}
+
+fn resolve_tidal_wave(state: &mut GameState, tiles: &[Coord]) {
+    for &pos in tiles {
+        set_terrain(state, pos, Terrain::Water);
+        let occupant_ids: Vec<String> = state
+            .units
+            .iter()
+            .filter(|unit| unit.pos == pos)
+            .map(|unit| unit.id.clone())
+            .collect();
+        for unit_id in occupant_ids {
+            let Some(index) = unit_index(state, &unit_id) else {
+                continue;
+            };
+            if state.units[index].disabled || state.units[index].hp <= 0 {
+                remove_unit(state, &unit_id);
+                continue;
+            }
+            let flying = state.units[index].traits.contains(&UnitTrait::Flying);
+            if flying {
+                state.units[index].submerged = false;
+                state.units[index].statuses.remove(&UnitStatus::OnFire);
+            } else if state.units[index].is_enemy() {
+                state.tags.insert(Tag::WaterKill);
+                kill_and_remove(state, &unit_id, None, DamageSource::Hazard);
+            } else {
+                let is_mech = state.units[index].is_mech();
+                let active = state.units[index].hp > 0 && !state.units[index].disabled;
+                if is_mech && state.submerged_mechs && active {
+                    state.units[index].submerged = true;
+                    state.units[index].statuses.remove(&UnitStatus::OnFire);
+                } else {
+                    remove_unit(state, &unit_id);
+                }
+            }
+        }
+    }
+}
+
+fn resolve_hazard(state: &mut GameState, hazard: &HazardEvent) {
+    let tiles = hazard.affected_tiles();
+    match hazard {
+        HazardEvent::Airstrike {
+            damage, lethal, ..
+        } => resolve_airstrike(state, &tiles, *damage, *lethal),
+        HazardEvent::TidalWave { .. } => resolve_tidal_wave(state, &tiles),
     }
 }
 
@@ -1293,6 +1436,8 @@ pub fn apply_deploy(
     }
     refresh_intents_for_turn(&mut next, 1);
     next.active_spawns = spawns_for_turn(&next.spawn_schedule, 2);
+    let pending = pending_hazards_for(&next.hazards, 1);
+    next.pending_hazards = pending;
     let new_tags = next.tags.difference(&state.tags).cloned().collect();
     Ok(StepOutcome {
         state: next,
@@ -1966,7 +2111,7 @@ fn resolve_enemy_melee(state: &mut GameState, origin: Coord, intent: &Intent) {
         return;
     }
     if terrain_at(state, target) == Some(Terrain::Building) {
-        damage_grid(state);
+        hit_building(state, target, 1);
     }
 }
 
@@ -1988,7 +2133,7 @@ fn resolve_enemy_projectile(state: &mut GameState, origin: Coord, intent: &Inten
             }
             apply_damage(state, &id, intent.damage, DamageSource::Weapon, None);
         }
-        RayHit::Building(_) => damage_grid(state),
+        RayHit::Building(pos) => hit_building(state, pos, 1),
         RayHit::Mountain(_) | RayHit::Clear => {}
     }
 }
@@ -2048,6 +2193,16 @@ pub fn apply_end(state: &GameState) -> Result<StepOutcome, CoreError> {
         return Err(CoreError::DeploymentRequired);
     }
     let mut next = state.clone();
+    let current_turn = next.turn;
+    let current_hazards: Vec<HazardEvent> = next
+        .hazards
+        .iter()
+        .filter(|hazard| hazard.turn() == current_turn)
+        .cloned()
+        .collect();
+    for hazard in &current_hazards {
+        resolve_hazard(&mut next, hazard);
+    }
     let mut order: Vec<(u32, usize, String)> = next
         .units
         .iter()
@@ -2203,6 +2358,8 @@ pub fn apply_end(state: &GameState) -> Result<StepOutcome, CoreError> {
         refresh_intents_for_turn(&mut next, new_turn);
         let preview = spawns_for_turn(&next.spawn_schedule, new_turn.saturating_add(1));
         next.active_spawns = preview;
+        let pending = pending_hazards_for(&next.hazards, new_turn);
+        next.pending_hazards = pending;
         for unit in next.units.iter_mut().filter(|unit| unit.is_mech()) {
             unit.moved = false;
             unit.acted = false;

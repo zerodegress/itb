@@ -1,7 +1,7 @@
 use crate::engine::{attackable_tiles, building_threat_count, building_threat_ids, reachable_tiles};
 use crate::model::{
-    AttackKind, BattlePhase, Coord, CoreError, Direction, GameState, GameStatus, Intent, Tag,
-    Terrain, TileStatus, UnitStatus, UnitTrait, WeaponKind,
+    AttackKind, BattlePhase, Coord, CoreError, Direction, GameState, GameStatus, HazardEvent,
+    Intent, Tag, Terrain, TideAxis, TileStatus, UnitStatus, UnitTrait, WeaponKind,
 };
 use crate::test_support::*;
 use serde_json::json;
@@ -2787,4 +2787,260 @@ fn pushing_webber_away_immediately_clears_webbed_status_and_map() {
     assert_eq!(ally.pos, Coord::new(3, 2));
     assert!(!ally.statuses.contains(&UnitStatus::Webbed));
     assert!(outcome.state.webbed_by.is_empty());
+}
+
+#[test]
+fn buildings_initialize_default_and_configured_building_hp() {
+    let mut level = level_value(
+        ["......", ".BB...", "......", "......", "......", "......"],
+        (0, 5),
+        (5, 5),
+        vec![enemy(
+            "bug_1",
+            2,
+            (4, 4),
+            json!([intent(1, "melee", 1, "north")]),
+        )],
+        1,
+        5,
+    );
+    level["building_hp"] = json!([{"pos": {"x": 1, "y": 1}, "hp": 3}]);
+    let state = game_from_level(level);
+    assert_eq!(state.building_hp.len(), 2);
+    assert_eq!(state.building_hp.get(&Coord::new(1, 1)), Some(&3));
+    assert_eq!(state.building_hp.get(&Coord::new(2, 1)), Some(&1));
+    assert_eq!(state.grid_hp, 5);
+    let serialized = serde_json::to_value(&state).unwrap();
+    assert_eq!(serialized["building_hp"], json!({"1,1": 3, "2,1": 1}));
+    let round_tripped: GameState =
+        serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
+    assert_eq!(round_tripped, state);
+}
+
+#[test]
+fn building_durability_takes_two_hits_and_destruction_frees_movement_and_ray() {
+    let mut level = level_value(
+        ["..B...", "......", "......", "......", "......", "......"],
+        (0, 0),
+        (5, 0),
+        vec![enemy(
+            "bug_1",
+            2,
+            (0, 5),
+            json!([intent(1, "melee", 1, "north")]),
+        )],
+        1,
+        5,
+    );
+    level["mechs"] = json!([
+        {"id": "mech_a", "pos": {"x": 0, "y": 0}, "weapon": "cannon"},
+        {"id": "mech_b", "pos": {"x": 5, "y": 0}, "weapon": "cannon"}
+    ]);
+    level["building_hp"] = json!([{"pos": {"x": 2, "y": 0}, "hp": 2}]);
+    let state = game_from_level(level);
+    assert_eq!(state.building_hp.get(&Coord::new(2, 0)), Some(&2));
+
+    let first = act_ok(&state, "mech_a", None, Some(Coord::new(2, 0)));
+    assert_eq!(first.state.grid_hp, 4);
+    assert_eq!(first.state.terrain[2][0], Terrain::Building);
+    assert_eq!(first.state.building_hp.get(&Coord::new(2, 0)), Some(&1));
+    assert!(!reachable_tiles(&first.state, "mech_a")
+        .unwrap()
+        .contains(&Coord::new(2, 0)));
+    assert!(matches!(
+        super::trace_ray(&first.state, Coord::new(0, 0), Direction::East, false),
+        super::RayHit::Building(pos) if pos == Coord::new(2, 0)
+    ));
+
+    let second = act_ok(&first.state, "mech_b", None, Some(Coord::new(2, 0)));
+    assert_eq!(second.state.grid_hp, 3);
+    assert_eq!(second.state.terrain[2][0], Terrain::Plain);
+    assert!(!second.state.building_hp.contains_key(&Coord::new(2, 0)));
+    assert!(reachable_tiles(&second.state, "mech_a")
+        .unwrap()
+        .contains(&Coord::new(2, 0)));
+    assert!(!matches!(
+        super::trace_ray(&second.state, Coord::new(0, 0), Direction::East, false),
+        super::RayHit::Building(_)
+    ));
+}
+
+#[test]
+fn initial_fire_tile_status_converts_forest_to_plain_with_fire() {
+    let mut level = level_value(
+        ["......", "..F...", "......", "......", "......", "......"],
+        (0, 0),
+        (5, 0),
+        vec![enemy(
+            "bug_1",
+            2,
+            (0, 5),
+            json!([intent(1, "melee", 1, "north")]),
+        )],
+        1,
+        5,
+    );
+    level["tile_statuses"] = json!([{"pos": {"x": 2, "y": 1}, "statuses": ["Fire"]}]);
+    let state = game_from_level(level);
+    assert_eq!(state.terrain[2][1], Terrain::Plain);
+    assert!(super::tile_has_status(
+        &state,
+        Coord::new(2, 1),
+        TileStatus::Fire
+    ));
+    let serialized = serde_json::to_value(&state).unwrap();
+    assert_eq!(serialized["tile_statuses"]["2,1"], json!(["FIRE"]));
+    let round_tripped: GameState =
+        serde_json::from_value(serialized).expect("tile statuses round-trip");
+    assert_eq!(round_tripped, state);
+}
+
+#[test]
+fn shield_and_frozen_negate_every_damage_source_once() {
+    let sources = [
+        super::DamageSource::Weapon,
+        super::DamageSource::Collision,
+        super::DamageSource::Fire,
+        super::DamageSource::SpawnBlock,
+        super::DamageSource::Hazard,
+    ];
+    for source in sources {
+        for status in [UnitStatus::Shield, UnitStatus::Frozen] {
+            let mut state = game(
+                empty_rows(),
+                (0, 0),
+                (5, 5),
+                vec![enemy(
+                    "bug_1",
+                    2,
+                    (4, 4),
+                    json!([intent(1, "melee", 1, "north")]),
+                )],
+            );
+            {
+                let mech = find_unit_mut(&mut state, "mech_a");
+                mech.statuses.insert(status);
+            }
+            assert!(super::apply_damage(
+                &mut state,
+                "mech_a",
+                2,
+                source,
+                Some("mech_b")
+            ));
+            let mech = find_unit(&state, "mech_a");
+            assert_eq!(mech.hp, 3);
+            assert!(!mech.statuses.contains(&status));
+            assert!(super::apply_damage(
+                &mut state,
+                "mech_a",
+                2,
+                source,
+                Some("mech_b")
+            ));
+            assert_eq!(find_unit(&state, "mech_a").hp, 1);
+        }
+        let mut state = game(
+            empty_rows(),
+            (0, 0),
+            (5, 5),
+            vec![enemy(
+                "bug_1",
+                2,
+                (4, 4),
+                json!([intent(1, "melee", 1, "north")]),
+            )],
+        );
+        {
+            let mech = find_unit_mut(&mut state, "mech_a");
+            mech.statuses.insert(UnitStatus::Shield);
+            mech.statuses.insert(UnitStatus::Frozen);
+        }
+        assert!(super::apply_damage(
+            &mut state,
+            "mech_a",
+            2,
+            source,
+            Some("mech_b")
+        ));
+        let mech = find_unit(&state, "mech_a");
+        assert_eq!(mech.hp, 3);
+        assert!(!mech.statuses.contains(&UnitStatus::Shield));
+        assert!(mech.statuses.contains(&UnitStatus::Frozen));
+    }
+}
+
+#[test]
+fn hazards_sort_stably_preview_and_deploy_refreshes_pending_hazards() {
+    let intents = json!([
+        intent(1, "melee", 1, "north"),
+        intent(2, "melee", 1, "north"),
+        intent(3, "melee", 1, "north")
+    ]);
+    let hazards = json!([
+        {"kind": "airstrike", "turn": 3, "targets": [{"x": 3, "y": 3}]},
+        {"kind": "tidal_wave", "turn": 1, "axis": "row", "index": 1},
+        {"kind": "airstrike", "turn": 1, "targets": [{"x": 2, "y": 3}]},
+        {"kind": "tidal_wave", "turn": 2, "axis": "column", "index": 3}
+    ]);
+    let mut level = level_value(
+        empty_rows(),
+        (4, 4),
+        (5, 4),
+        vec![enemy("bug_1", 2, (2, 2), intents)],
+        3,
+        5,
+    );
+    level["hazards"] = hazards.clone();
+    level["deploy_zone"] = json!([{"x": 0, "y": 0}, {"x": 1, "y": 0}]);
+    let state = game_from_level(level.clone());
+    assert_eq!(state.phase, BattlePhase::Deploying);
+    assert_eq!(state.turn, 0);
+    assert_eq!(
+        state.hazards.iter().map(HazardEvent::turn).collect::<Vec<_>>(),
+        vec![1, 1, 2, 3]
+    );
+    assert!(matches!(
+        &state.hazards[0],
+        HazardEvent::TidalWave { axis: TideAxis::Row, index: 1, .. }
+    ));
+    assert!(matches!(
+        &state.hazards[1],
+        HazardEvent::Airstrike { targets, .. } if targets == &vec![Coord::new(2, 3)]
+    ));
+    assert!(matches!(
+        &state.hazards[2],
+        HazardEvent::TidalWave { axis: TideAxis::Column, index: 3, .. }
+    ));
+    assert_eq!(
+        state.pending_hazards.iter().map(HazardEvent::turn).collect::<Vec<_>>(),
+        vec![1, 1, 2]
+    );
+    let deployed = deploy_ok(&state, &[("mech_a", (0, 0)), ("mech_b", (1, 0))]);
+    assert_eq!(deployed.state.turn, 1);
+    assert_eq!(
+        deployed
+            .state
+            .pending_hazards
+            .iter()
+            .map(HazardEvent::turn)
+            .collect::<Vec<_>>(),
+        vec![1, 1, 2]
+    );
+    assert!(matches!(
+        &deployed.state.pending_hazards[0],
+        HazardEvent::TidalWave { axis: TideAxis::Row, index: 1, .. }
+    ));
+
+    level.as_object_mut().unwrap().remove("deploy_zone");
+    let combat = game_from_level(level);
+    assert_eq!(combat.turn, 1);
+    assert_eq!(
+        combat.hazards.iter().map(HazardEvent::turn).collect::<Vec<_>>(),
+        vec![1, 1, 2, 3]
+    );
+    assert_eq!(
+        combat.pending_hazards.iter().map(HazardEvent::turn).collect::<Vec<_>>(),
+        vec![1, 1, 2]
+    );
 }

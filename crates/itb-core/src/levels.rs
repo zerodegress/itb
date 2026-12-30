@@ -1,4 +1,4 @@
-use crate::model::{Coord, CoreError, Level, Terrain, UnitKind};
+use crate::model::{Coord, CoreError, HazardEvent, Level, Terrain, UnitKind};
 use std::collections::BTreeSet;
 
 const LEVEL_SOURCES: [(&str, &str); 5] = [
@@ -410,6 +410,75 @@ impl Level {
                     "tile statuses at {} cannot contain Fire on Water",
                     config.pos
                 )));
+            }
+        }
+        let mut building_hp_positions: BTreeSet<Coord> = BTreeSet::new();
+        for config in &self.building_hp {
+            if !config.pos.in_bounds() {
+                return Err(invalid(format!(
+                    "building_hp position {} is out of bounds",
+                    config.pos
+                )));
+            }
+            if terrain_at(config.pos) != Some(Terrain::Building) {
+                return Err(invalid(format!(
+                    "building_hp position {} must be on Building terrain",
+                    config.pos
+                )));
+            }
+            if config.hp < 1 {
+                return Err(invalid(format!(
+                    "building_hp at {} hp must be at least 1, found {}",
+                    config.pos, config.hp
+                )));
+            }
+            if !building_hp_positions.insert(config.pos) {
+                return Err(invalid(format!(
+                    "duplicate building_hp position {}",
+                    config.pos
+                )));
+            }
+        }
+        for hazard in &self.hazards {
+            let turn = hazard.turn();
+            if turn < 1 || turn > self.max_turns {
+                return Err(invalid(format!(
+                    "hazard turn {turn} must be between 1 and {}",
+                    self.max_turns
+                )));
+            }
+            match hazard {
+                HazardEvent::Airstrike {
+                    targets,
+                    damage,
+                    lethal,
+                    ..
+                } => {
+                    if targets.is_empty() {
+                        return Err(invalid(
+                            "Airstrike targets must not be empty".to_string()
+                        ));
+                    }
+                    for target in targets {
+                        if !target.in_bounds() {
+                            return Err(invalid(format!(
+                                "Airstrike target {target} is out of bounds"
+                            )));
+                        }
+                    }
+                    if *damage < 1 && !*lethal {
+                        return Err(invalid(format!(
+                            "Airstrike damage must be at least 1 or lethal must be true, found {damage}"
+                        )));
+                    }
+                }
+                HazardEvent::TidalWave { index, .. } => {
+                    if *index >= 6 {
+                        return Err(invalid(format!(
+                            "TidalWave index {index} must be less than 6"
+                        )));
+                    }
+                }
             }
         }
         Ok(())
@@ -952,5 +1021,95 @@ mod tests {
             "id": "puncher"
         }]);
         expect_invalid(&level, "conflicts with an existing unit");
+    }
+
+    #[test]
+    fn validate_building_hp_rules() {
+        let mut level = base_level();
+        level["terrain"][1] = json!(".B....");
+        level["building_hp"] = json!([{"pos": {"x": 1, "y": 1}, "hp": 3}]);
+        let parsed = parse_level(&level.to_string()).expect("building hp config valid");
+        assert_eq!(parsed.building_hp.len(), 1);
+        assert_eq!(parsed.building_hp[0].hp, 3);
+
+        let mut level = base_level();
+        level["terrain"][1] = json!(".B....");
+        level["building_hp"] = json!([{"pos": {"x": 6, "y": 1}, "hp": 1}]);
+        expect_invalid(&level, "building_hp position (6,1) is out of bounds");
+        let mut level = base_level();
+        level["building_hp"] = json!([{"pos": {"x": 1, "y": 1}, "hp": 1}]);
+        expect_invalid(&level, "must be on Building terrain");
+        let mut level = base_level();
+        level["terrain"][1] = json!(".B....");
+        level["building_hp"] = json!([{"pos": {"x": 1, "y": 1}, "hp": 0}]);
+        expect_invalid(&level, "hp must be at least 1");
+        let mut level = base_level();
+        level["terrain"][1] = json!(".B....");
+        level["building_hp"] = json!([
+            {"pos": {"x": 1, "y": 1}, "hp": 1},
+            {"pos": {"x": 1, "y": 1}, "hp": 2}
+        ]);
+        expect_invalid(&level, "duplicate building_hp position (1,1)");
+    }
+
+    #[test]
+    fn validate_hazards_rules() {
+        let mut level = base_level();
+        level["hazards"] = json!([
+            {"kind": "airstrike", "turn": 1, "targets": [{"x": 1, "y": 1}]}
+        ]);
+        let parsed = parse_level(&level.to_string()).expect("airstrike valid");
+        assert_eq!(parsed.hazards.len(), 1);
+        match &parsed.hazards[0] {
+            crate::model::HazardEvent::Airstrike {
+                turn,
+                targets,
+                damage,
+                lethal,
+            } => {
+                assert_eq!(*turn, 1);
+                assert_eq!(targets.len(), 1);
+                assert_eq!(*damage, 1);
+                assert!(!*lethal);
+            }
+            other => panic!("unexpected hazard {other:?}"),
+        }
+        for hazard in [
+            json!({"kind": "airstrike", "turn": 1, "targets": [{"x": 0, "y": 0}], "lethal": true}),
+            json!({"kind": "tidal_wave", "turn": 1, "axis": "row", "index": 0}),
+            json!({"kind": "tidal_wave", "turn": 1, "axis": "Column", "index": 5}),
+        ] {
+            let mut level = base_level();
+            level["hazards"] = json!([hazard]);
+            parse_level(&level.to_string()).expect("hazard variant valid");
+        }
+
+        for turn in [0, 2] {
+            let mut level = base_level();
+            level["hazards"] = json!([
+                {"kind": "airstrike", "turn": turn, "targets": [{"x": 1, "y": 1}]}
+            ]);
+            expect_invalid(&level, "must be between 1 and 1");
+        }
+        let mut level = base_level();
+        level["hazards"] = json!([
+            {"kind": "airstrike", "turn": 1, "targets": []}
+        ]);
+        expect_invalid(&level, "targets must not be empty");
+        let mut level = base_level();
+        level["hazards"] = json!([
+            {"kind": "airstrike", "turn": 1, "targets": [{"x": 6, "y": 1}]}
+        ]);
+        expect_invalid(&level, "is out of bounds");
+        let mut level = base_level();
+        level["hazards"] = json!([
+            {"kind": "airstrike", "turn": 1, "targets": [{"x": 1, "y": 1}], "damage": 0}
+        ]);
+        expect_invalid(&level, "damage must be at least 1 or lethal must be true");
+        let mut level = base_level();
+        level["hazards"] = json!([
+            {"kind": "tidal_wave", "turn": 1, "axis": "row", "index": 6}
+        ]);
+        expect_invalid(&level, "TidalWave index 6 must be less than 6");
     }
 }

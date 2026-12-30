@@ -1,6 +1,9 @@
 use serde::{Deserialize, Serialize};
+use serde::de::{MapAccess, Visitor};
+use serde::ser::SerializeMap;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::marker::PhantomData;
 
 pub const BOARD_SIZE: i32 = 6;
 
@@ -404,6 +407,98 @@ impl fmt::Display for WeaponKind {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TideAxis {
+    #[serde(alias = "Row")]
+    Row,
+    #[serde(alias = "Column")]
+    Column,
+}
+
+impl TideAxis {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TideAxis::Row => "Row",
+            TideAxis::Column => "Column",
+        }
+    }
+}
+
+fn default_airstrike_damage() -> i32 {
+    1
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum HazardEvent {
+    Airstrike {
+        turn: u32,
+        targets: Vec<Coord>,
+        #[serde(default = "default_airstrike_damage")]
+        damage: i32,
+        #[serde(default)]
+        lethal: bool,
+    },
+    TidalWave {
+        turn: u32,
+        axis: TideAxis,
+        index: u32,
+    },
+}
+
+impl HazardEvent {
+    pub fn turn(&self) -> u32 {
+        match self {
+            HazardEvent::Airstrike { turn, .. } | HazardEvent::TidalWave { turn, .. } => *turn,
+        }
+    }
+
+    pub fn kind_label(&self) -> &'static str {
+        match self {
+            HazardEvent::Airstrike { .. } => "Airstrike",
+            HazardEvent::TidalWave { .. } => "TidalWave",
+        }
+    }
+
+    pub fn affected_tiles(&self) -> Vec<Coord> {
+        match self {
+            HazardEvent::Airstrike { targets, .. } => {
+                let mut tiles: Vec<Coord> = targets
+                    .iter()
+                    .copied()
+                    .filter(|pos| pos.in_bounds())
+                    .collect();
+                tiles.sort_by(|left, right| {
+                    left.y.cmp(&right.y).then(left.x.cmp(&right.x))
+                });
+                tiles.dedup();
+                tiles
+            }
+            HazardEvent::TidalWave { axis, index, .. } => {
+                if *index >= BOARD_SIZE as u32 {
+                    return Vec::new();
+                }
+                let index = *index as i32;
+                let mut tiles = Vec::new();
+                match axis {
+                    TideAxis::Row => {
+                        for x in 0..BOARD_SIZE {
+                            tiles.push(Coord::new(x, index));
+                        }
+                    }
+                    TideAxis::Column => {
+                        for y in 0..BOARD_SIZE {
+                            tiles.push(Coord::new(index, y));
+                        }
+                    }
+                }
+                tiles
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EnemyKind {
@@ -431,6 +526,58 @@ impl EnemyKind {
 
 fn is_false(value: &bool) -> bool {
     !*value
+}
+
+fn serialize_coord_map<T, S>(
+    map: &BTreeMap<Coord, T>,
+    serializer: S,
+) -> Result<S::Ok, S::Error>
+where
+    T: Serialize,
+    S: serde::Serializer,
+{
+    let mut output = serializer.serialize_map(Some(map.len()))?;
+    for (pos, value) in map {
+        output.serialize_entry(&format!("{},{}", pos.x, pos.y), value)?;
+    }
+    output.end()
+}
+
+fn deserialize_coord_map<'de, T, D>(
+    deserializer: D,
+) -> Result<BTreeMap<Coord, T>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    struct CoordMapVisitor<T>(PhantomData<T>);
+
+    impl<'de, T> Visitor<'de> for CoordMapVisitor<T>
+    where
+        T: Deserialize<'de>,
+    {
+        type Value = BTreeMap<Coord, T>;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("a map keyed by x,y coordinates")
+        }
+
+        fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+        where
+            A: MapAccess<'de>,
+        {
+            let mut output = BTreeMap::new();
+            while let Some((key, value)) = map.next_entry::<String, T>()? {
+                let pos = Coord::parse(&key).ok_or_else(|| {
+                    serde::de::Error::custom(format!("invalid coordinate key: {key}"))
+                })?;
+                output.insert(pos, value);
+            }
+            Ok(output)
+        }
+    }
+
+    deserializer.deserialize_map(CoordMapVisitor(PhantomData))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -530,12 +677,26 @@ pub struct GameState {
     pub intent_schedule: BTreeMap<String, Vec<Intent>>,
     #[serde(default)]
     pub phase: BattlePhase,
-    #[serde(default)]
+    #[serde(
+        default,
+        serialize_with = "serialize_coord_map",
+        deserialize_with = "deserialize_coord_map"
+    )]
     pub tile_statuses: BTreeMap<Coord, BTreeSet<TileStatus>>,
     #[serde(default)]
     pub active_spawns: Vec<PendingSpawn>,
     #[serde(default)]
     pub spawn_schedule: Vec<SpawnConfig>,
+    #[serde(
+        default,
+        serialize_with = "serialize_coord_map",
+        deserialize_with = "deserialize_coord_map"
+    )]
+    pub building_hp: BTreeMap<Coord, i32>,
+    #[serde(default)]
+    pub hazards: Vec<HazardEvent>,
+    #[serde(default)]
+    pub pending_hazards: Vec<HazardEvent>,
     #[serde(default)]
     pub webbed_by: BTreeMap<String, BTreeSet<String>>,
     #[serde(default)]
@@ -643,6 +804,12 @@ pub struct TileStatusConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BuildingHpConfig {
+    pub pos: Coord,
+    pub hp: i32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Level {
     pub id: String,
     pub name: String,
@@ -661,7 +828,11 @@ pub struct Level {
     #[serde(default)]
     pub spawn_schedule: Vec<SpawnConfig>,
     #[serde(default)]
+    pub hazards: Vec<HazardEvent>,
+    #[serde(default)]
     pub tile_statuses: Vec<TileStatusConfig>,
+    #[serde(default)]
+    pub building_hp: Vec<BuildingHpConfig>,
     #[serde(default)]
     pub submerged_mechs: bool,
     #[serde(default)]
@@ -1354,6 +1525,9 @@ mod tests {
             tile_statuses: BTreeMap::new(),
             active_spawns: Vec::new(),
             spawn_schedule: Vec::new(),
+            building_hp: BTreeMap::new(),
+            hazards: Vec::new(),
+            pending_hazards: Vec::new(),
             webbed_by: BTreeMap::new(),
             deploy_zone: None,
             submerged_mechs: false,
@@ -1363,5 +1537,93 @@ mod tests {
         state.record_illegal();
         assert_eq!(state.illegal_commands, 2);
         assert!(state.tags.is_empty());
+    }
+
+    #[test]
+    fn hazard_event_serde_defaults_aliases_and_affected_tiles() {
+        let airstrike: HazardEvent = serde_json::from_value(json!({
+            "kind": "airstrike",
+            "turn": 2,
+            "targets": [
+                {"x": 1, "y": 1},
+                {"x": 0, "y": 1},
+                {"x": 1, "y": 1},
+                {"x": 1, "y": 2},
+                {"x": 0, "y": 5}
+            ]
+        }))
+        .unwrap();
+        assert_eq!(airstrike.kind_label(), "Airstrike");
+        assert_eq!(airstrike.turn(), 2);
+        match &airstrike {
+            HazardEvent::Airstrike { damage, lethal, .. } => {
+                assert_eq!(*damage, 1);
+                assert!(!*lethal);
+            }
+            other => panic!("unexpected hazard {other:?}"),
+        }
+        assert_eq!(
+            airstrike.affected_tiles(),
+            vec![
+                Coord::new(0, 1),
+                Coord::new(1, 1),
+                Coord::new(1, 2),
+                Coord::new(0, 5)
+            ]
+        );
+        let serialized = serde_json::to_value(&airstrike).unwrap();
+        assert_eq!(serialized["kind"], json!("airstrike"));
+        assert_eq!(serialized["damage"], json!(1));
+        assert_eq!(serialized["lethal"], json!(false));
+
+        let row: HazardEvent = serde_json::from_value(json!({
+            "kind": "tidal_wave",
+            "turn": 1,
+            "axis": "Row",
+            "index": 2
+        }))
+        .unwrap();
+        assert_eq!(row.kind_label(), "TidalWave");
+        assert_eq!(row.turn(), 1);
+        assert_eq!(
+            row.affected_tiles(),
+            (0..6).map(|x| Coord::new(x, 2)).collect::<Vec<_>>()
+        );
+        let column: HazardEvent = serde_json::from_value(json!({
+            "kind": "tidal_wave",
+            "turn": 1,
+            "axis": "Column",
+            "index": 3
+        }))
+        .unwrap();
+        assert_eq!(
+            column.affected_tiles(),
+            (0..6).map(|y| Coord::new(3, y)).collect::<Vec<_>>()
+        );
+        assert_eq!(serde_json::to_value(&column).unwrap()["axis"], json!("column"));
+        let out_of_range: HazardEvent = serde_json::from_value(json!({
+            "kind": "tidal_wave",
+            "turn": 1,
+            "axis": "row",
+            "index": 6
+        }))
+        .unwrap();
+        assert!(out_of_range.affected_tiles().is_empty());
+
+        let config: BuildingHpConfig =
+            serde_json::from_value(json!({"pos": {"x": 2, "y": 3}, "hp": 4})).unwrap();
+        assert_eq!(config.pos, Coord::new(2, 3));
+        assert_eq!(config.hp, 4);
+        let level: Level = serde_json::from_value(json!({
+            "id": "l",
+            "name": "L",
+            "max_turns": 2,
+            "grid_hp": 3,
+            "terrain": ["......", "......", "......", "......", "......", "......"],
+            "enemies": []
+        }))
+        .unwrap();
+        assert!(level.building_hp.is_empty());
+        assert!(level.hazards.is_empty());
     }
 }
