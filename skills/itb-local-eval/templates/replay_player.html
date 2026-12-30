@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="zh-CN">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -10,119 +10,173 @@ __ITB_REPLAY_CSS__
   </style>
 </head>
 <body>
-  <div class="ambient" aria-hidden="true"></div>
   <div class="app">
-    <header class="topbar">
+    <header class="topbar" id="topbar">
       <div class="brand">
         <div class="brand-mark" aria-hidden="true">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.6 20 7.4v9.2L12 21.4 4 16.6V7.4L12 2.6Z"/><path d="M8.4 14.4 12 8.6l3.6 5.8"/><circle cx="12" cy="14.8" r="1.3" fill="currentColor" stroke="none"/></svg>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M12 2.4 20.5 7v10L12 21.6 3.5 17V7L12 2.4Z"/><path d="M12 7.2 16.6 9.8v5.4L12 17.8l-4.6-2.6V9.8L12 7.2Z"/><path d="M12 2.4v4.8M20.5 7l-3.9 2.8M3.5 7l3.9 2.8M12 17.8v3.8"/></svg>
         </div>
         <div class="brand-copy">
-          <div class="eyebrow">Into the Breach · Local Eval</div>
-          <h1 id="replay-title">Replay</h1>
-          <p id="replay-subtitle" class="subtitle">Tactical replay</p>
+          <div class="eyebrow">Into the Breach · Voxel Replay</div>
+          <h1 id="replay-title">ITB 3D Replay</h1>
         </div>
+        <span class="brand-badge">3D VOXEL · OFFLINE</span>
       </div>
-      <div id="header-chips" class="header-chips"></div>
-      <div class="header-result">
-        <span class="label">FINAL</span>
-        <span id="header-status" class="status-pill status-neutral">UNKNOWN</span>
+      <div class="toolbar" role="group" aria-label="播放器工具栏">
+        <label class="select-wrap" for="scenario-select">
+          <span>关卡</span>
+          <select id="scenario-select" aria-label="选择回放或演示关卡">
+            <option value="current">当前回放</option>
+          </select>
+        </label>
+        <div class="segmented" role="group" aria-label="视图模式">
+          <button id="btn-mode-single" class="seg-btn is-active" type="button" aria-pressed="true">单屏聚焦</button>
+          <button id="btn-mode-quad" class="seg-btn" type="button" aria-pressed="false">四视角</button>
+        </div>
+        <button id="btn-timeline" class="tool-btn" type="button" aria-expanded="false" aria-controls="detail-drawer">时间轴 &amp; 详情</button>
+        <label class="tool-btn file-btn" for="jsonl-input">导入 JSONL
+          <input id="jsonl-input" type="file" accept=".jsonl,.json,.txt" />
+        </label>
+        <button id="btn-record" class="tool-btn record-btn" type="button" title="导出不含 UI 的纯 3D 画布录像">● 导出录像</button>
+        <button id="btn-sound" class="tool-btn is-on" type="button" aria-pressed="true">音效: 开</button>
       </div>
     </header>
-    <main class="layout">
-      <aside class="left-col">
-        <section class="panel score-panel" aria-labelledby="score-heading">
-          <div class="panel-kicker">Final Result</div>
-          <div class="score-head">
-            <div>
-              <h2 id="score-heading">Score</h2>
-              <span id="score-status" class="status-pill status-neutral">UNKNOWN</span>
+
+    <main id="stage-wrap" class="stage-wrap">
+      <canvas id="three-canvas" aria-label="3D 战术棋盘"></canvas>
+      <div id="stage-empty" class="stage-empty hidden">
+        <strong>没有可显示的棋盘状态</strong>
+        <p>当前回放帧尚未包含棋盘快照。继续播放到引擎事件，或导入包含棋盘快照的 replay.jsonl。</p>
+      </div>
+
+      <div id="single-hud" class="hud-layer">
+        <section class="hud-card hud-left" aria-label="回放状态">
+          <div class="hud-title-row">
+            <span id="hud-level">ITB Replay</span>
+            <span id="hud-status" class="status-pill status-neutral">UNKNOWN</span>
+          </div>
+          <div class="hud-metrics">
+            <div class="metric"><span>电网 HP</span><strong id="hud-grid-hp">—</strong></div>
+            <div class="metric"><span>Sim 次数</span><strong id="hud-sims">—</strong></div>
+            <div class="metric"><span>总分</span><strong id="hud-score">—</strong></div>
+          </div>
+          <div id="hud-tags" class="tag-row"></div>
+          <div class="hud-model"><span id="hud-model">—</span><span id="hud-step-count">0 / 0</span></div>
+        </section>
+
+        <section class="hud-card hud-right" aria-label="当前帧信息">
+          <div class="hud-title-row">
+            <span class="hud-kicker">当前事件</span>
+            <span id="hud-seq" class="mono muted">[event_seq=—]</span>
+          </div>
+          <div id="hud-step" class="hud-step">STEP 1 / 1</div>
+          <div id="hud-cmd" class="cmd-box">加载中…</div>
+          <div id="hud-desc" class="hud-desc">正在初始化 3D 回放场景。</div>
+          <div class="hud-actions">
+            <button id="btn-replay-step" type="button" title="重播当前帧的 3D 动画">↻ 重播本步动画</button>
+            <div class="cam-actions">
+              <button id="btn-cam-left" type="button" title="向左旋转视角 (Q)">↺ 旋转 Q</button>
+              <button id="btn-cam-right" type="button" title="向右旋转视角 (E)">↻ 旋转 E</button>
+              <button id="btn-cam-reset" type="button" title="重置镜头视角 (R)">重置</button>
             </div>
-            <div class="score-value"><span id="score-total">—</span><span class="score-unit">points</span></div>
           </div>
-          <div class="metric-grid">
-            <div class="metric"><span>Grid HP</span><strong id="metric-grid">—</strong></div>
-            <div class="metric"><span>Mechs</span><strong id="metric-mechs">—</strong></div>
-            <div class="metric"><span>Enemies</span><strong id="metric-enemies">—</strong></div>
-            <div class="metric"><span>Turns</span><strong id="metric-turns">—</strong></div>
-            <div class="metric"><span>Sim calls</span><strong id="metric-sim">—</strong></div>
-            <div class="metric"><span>Illegal calls</span><strong id="metric-illegal">—</strong></div>
-          </div>
-          <div class="tag-block"><div class="mini-label">Tactical Tags</div><div id="final-tags" class="tag-row"></div></div>
         </section>
-        <section class="panel timeline-panel" aria-labelledby="timeline-heading">
-          <div class="panel-head">
-            <div><div class="panel-kicker">Playback</div><h2 id="timeline-heading">Timeline</h2></div>
-            <span id="timeline-count" class="count-pill">0</span>
-          </div>
-          <div id="timeline" class="timeline" aria-label="Replay frames"></div>
-        </section>
-      </aside>
-      <section class="center-col">
-        <div class="panel transport" role="group" aria-label="Playback controls">
-          <div class="transport-buttons">
-            <button id="btn-restart" class="icon-btn" type="button" aria-label="Restart from first frame" title="Restart (Home)"></button>
-            <button id="btn-prev" class="icon-btn" type="button" aria-label="Previous frame" title="Previous frame (Left)"></button>
-            <button id="btn-play" class="icon-btn primary" type="button" aria-label="Play replay" title="Play / pause (Space)"></button>
-            <button id="btn-next" class="icon-btn" type="button" aria-label="Next frame" title="Next frame (Right)"></button>
-          </div>
-          <div class="transport-track">
-            <input id="frame-slider" type="range" min="1" max="1" value="1" step="1" aria-label="Replay frame">
-            <div class="transport-meta"><span id="frame-counter">Frame 1 / 1</span><span class="transport-hint">← → step · Space play · Home / End</span></div>
-          </div>
-          <div class="transport-options"><label for="speed-select">Speed</label><select id="speed-select" aria-label="Playback speed"><option value="0.5">0.5x</option><option value="1" selected>1x</option><option value="2">2x</option><option value="4">4x</option></select></div>
+
+        <div id="thought-bubble" class="thought-bubble" aria-live="polite">
+          <div id="thought-actor" class="thought-actor">mech_a</div>
+          <div id="thought-text"></div>
         </div>
-        <section class="panel board-panel" aria-labelledby="board-heading">
-          <div class="board-head">
-            <div><div class="panel-kicker">Tactical Board</div><h2 id="board-heading">Board State</h2></div>
-            <div id="board-badges" class="board-badges"></div>
+        <div id="badge-toast-host" class="badge-toast-host"></div>
+      </div>
+
+      <div id="quad-overlay" class="quad-overlay hidden" aria-label="四视角同步回放">
+        <div class="quad-cell" data-pane="0">
+          <div class="quad-top">
+            <span class="quad-name" id="q-name-0">等距视角</span>
+            <span class="quad-status" id="q-status-0">STEP 0/0</span>
           </div>
-          <div class="board-status-row">
-            <span class="board-stat"><strong id="turn-chip">TURN —</strong></span>
-            <span class="board-stat grid-stat"><strong id="grid-value">GRID —</strong><span id="grid-meter" class="meter" aria-hidden="true"></span></span>
-            <span id="board-status" class="status-pill status-neutral">—</span>
-            <span id="board-change" class="change-pill hidden"></span>
+          <div class="quad-meta"><span class="quad-thought" id="q-thought-0">—</span><span class="quad-metrics" id="q-metrics-0">—</span></div>
+        </div>
+        <div class="quad-cell" data-pane="1">
+          <div class="quad-top">
+            <span class="quad-name" id="q-name-1">俯视视角</span>
+            <span class="quad-status" id="q-status-1">STEP 0/0</span>
           </div>
-          <div class="board-tags-row"><span class="mini-label">Tags</span><div id="board-tags" class="tag-row"></div></div>
-          <div class="board-stage">
-            <div id="board-empty" class="board-empty hidden">
-              <div class="board-empty-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><rect x="3.5" y="3.5" width="17" height="17" rx="3"/><path d="M3.5 9h17M3.5 15h17M9 3.5v17M15 3.5v17" opacity="0.55"/></svg></div>
-              <strong>No board state at this frame</strong>
-              <p>Advance to an engine event or the initial status result to see the board.</p>
-            </div>
-            <div id="board-shell" class="board-shell">
-              <div class="coord-corner" aria-hidden="true"></div>
-              <div id="coord-row" class="coord-row" aria-hidden="true"></div>
-              <div id="coord-col" class="coord-col" aria-hidden="true"></div>
-              <div id="board-grid" class="board-grid" role="grid" aria-label="6 by 6 tactical board"></div>
-            </div>
+          <div class="quad-meta"><span class="quad-thought" id="q-thought-1">—</span><span class="quad-metrics" id="q-metrics-1">—</span></div>
+        </div>
+        <div class="quad-cell" data-pane="2">
+          <div class="quad-top">
+            <span class="quad-name" id="q-name-2">正面视角</span>
+            <span class="quad-status" id="q-status-2">STEP 0/0</span>
           </div>
-          <div id="board-origin" class="board-origin"></div>
-          <div id="board-notes" class="board-notes">
-            <div class="notes-head"><span class="mini-label">Enemy intents</span><span id="intent-count" class="count-pill">0</span></div>
-            <div id="intent-list" class="intent-list"></div>
+          <div class="quad-meta"><span class="quad-thought" id="q-thought-2">—</span><span class="quad-metrics" id="q-metrics-2">—</span></div>
+        </div>
+        <div class="quad-cell" data-pane="3">
+          <div class="quad-top">
+            <span class="quad-name" id="q-name-3">侧面视角</span>
+            <span class="quad-status" id="q-status-3">STEP 0/0</span>
           </div>
-        </section>
-      </section>
-      <aside class="right-col">
-        <section class="panel step-panel" aria-label="Current frame details">
-          <div class="step-head">
-            <div id="step-badges" class="step-badges"></div>
-            <h2 id="step-label" class="step-label">—</h2>
-            <p id="step-subtitle" class="step-subtitle"></p>
-            <div id="step-meta" class="step-meta"></div>
+          <div class="quad-meta"><span class="quad-thought" id="q-thought-3">—</span><span class="quad-metrics" id="q-metrics-3">—</span></div>
+        </div>
+      </div>
+
+      <div id="notify-banner" class="notify-banner hidden" role="status" aria-live="polite"></div>
+      <div id="recording-badge" class="recording-badge">正在录制纯 3D 画布视频 · 自动隐藏 UI</div>
+
+      <aside id="detail-drawer" class="detail-drawer" aria-label="时间轴与帧详情">
+        <div class="drawer-head">
+          <div>
+            <div class="eyebrow">Replay Inspector</div>
+            <h2>时间轴 &amp; 详情</h2>
           </div>
-          <div id="step-content" class="step-content"></div>
-        </section>
+          <button id="btn-drawer-close" class="icon-btn" type="button" aria-label="关闭时间轴与详情">×</button>
+        </div>
+        <div class="drawer-tabs" role="tablist" aria-label="详情面板切换">
+          <button id="tab-timeline" class="tab is-active" type="button" role="tab" aria-selected="true" aria-controls="panel-timeline">时间轴 <span id="timeline-count" class="count-pill">0</span></button>
+          <button id="tab-details" class="tab" type="button" role="tab" aria-selected="false" aria-controls="panel-details">本帧详情</button>
+          <button id="tab-board" class="tab" type="button" role="tab" aria-selected="false" aria-controls="panel-board">棋盘单位</button>
+        </div>
+        <div id="panel-timeline" class="drawer-panel" role="tabpanel" aria-labelledby="tab-timeline">
+          <div id="timeline-list" class="timeline-list"></div>
+        </div>
+        <div id="panel-details" class="drawer-panel hidden" role="tabpanel" aria-labelledby="tab-details">
+          <div id="frame-details" class="frame-details"></div>
+        </div>
+        <div id="panel-board" class="drawer-panel hidden" role="tabpanel" aria-labelledby="tab-board">
+          <div id="board-roster" class="board-roster"></div>
+        </div>
       </aside>
     </main>
-    <footer class="footer">
-      <span id="footer-stats">—</span>
-      <span>Replay player</span>
+
+    <footer class="playbar" id="playbar" role="group" aria-label="播放控制">
+      <div class="transport-buttons">
+        <button id="btn-reset" class="icon-btn" type="button" title="回到开头 (Home)" aria-label="回到开头">⏮</button>
+        <button id="btn-prev" class="icon-btn" type="button" title="上一步 (←)" aria-label="上一步">◀</button>
+        <button id="btn-play" class="play-btn" type="button" title="播放 / 暂停 (Space)">▶ 播放</button>
+        <button id="btn-next" class="icon-btn" type="button" title="下一步 (→)" aria-label="下一步">▶</button>
+      </div>
+      <div class="transport-track">
+        <input id="timeline-slider" type="range" min="0" max="0" value="0" step="1" aria-label="回放进度">
+        <span id="frame-label" class="mono">0 / 0</span>
+      </div>
+      <div class="transport-options">
+        <label for="speed-select">倍速
+          <select id="speed-select" aria-label="播放倍速">
+            <option value="0.5">0.5x</option>
+            <option value="1" selected>1.0x</option>
+            <option value="2">2.0x</option>
+            <option value="4">4.0x</option>
+          </select>
+        </label>
+      </div>
     </footer>
   </div>
-  <noscript><div class="noscript">This replay player needs JavaScript enabled to render the board and timeline.</div></noscript>
+
+  <noscript><div class="noscript">此回放播放器需要启用 JavaScript 才能渲染 3D 棋盘与时间轴。</div></noscript>
   <script id="replay-data" type="application/json">__ITB_REPLAY_DATA__</script>
+  <script id="demo-data" type="application/json">__ITB_REPLAY_DEMOS__</script>
+  <script id="voxel-assets" type="application/json">__ITB_REPLAY_ASSETS__</script>
+  <script>__ITB_REPLAY_THREE__</script>
   <script>
 __ITB_REPLAY_JS__
   </script>

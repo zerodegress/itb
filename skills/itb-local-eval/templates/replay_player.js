@@ -1,867 +1,2999 @@
 (function () {
   'use strict';
-  const payload = JSON.parse(document.getElementById('replay-data').textContent);
-  const frames = Array.isArray(payload.frames) ? payload.frames.filter(isObj) : [];
-  const boards = Array.isArray(payload.boards) ? payload.boards : [];
-  const contexts = Array.isArray(payload.contexts) ? payload.contexts : [];
-  const overview = isObj(payload.overview) ? payload.overview : {};
-  const ICONS = {
-    play: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5l11 7-11 7z" fill="currentColor"/></svg>',
-    pause: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6.5" y="5" width="4" height="14" rx="1" fill="currentColor"/><rect x="13.5" y="5" width="4" height="14" rx="1" fill="currentColor"/></svg>',
-    prev: '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 6 8.5 12l6 6"/><path d="M18.5 6v12"/></svg>',
-    next: '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 6l6 6-6 6"/><path d="M5.5 6v12"/></svg>',
-    restart: '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 12a7.5 7.5 0 1 0 2.2-5.3"/><path d="M4.5 4.5v4.8h4.8"/></svg>',
-    mech_a: '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.4l2.4 6.2L20.6 11l-6.2 2.4L12 19.6l-2.4-6.2L3.4 11l6.2-2.4L12 2.4z"/><circle cx="12" cy="11" r="1.5" fill="currentColor" stroke="none"/></svg>',
-    mech_b: '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="7.2"/><circle cx="12" cy="12" r="2.8"/><path d="M12 1.8v3.2M12 19v3.2M1.8 12H5M19 12h3.2"/></svg>',
-    enemy: '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.4l8 4.7v9.8l-8 4.7-8-4.7V7.1z"/><circle cx="9" cy="11" r="1.4" fill="currentColor" stroke="none"/><circle cx="15" cy="11" r="1.4" fill="currentColor" stroke="none"/><path d="M8.4 15.1c1 1.2 2.2 1.8 3.6 1.8s2.6-.6 3.6-1.8"/></svg>',
-    water: '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M2 9c2.2-2 4.3-2 6.5 0s4.3 2 6.5 0 4.3-2 6.5 0"/><path d="M2 15c2.2-2 4.3-2 6.5 0s4.3 2 6.5 0 4.3-2 6.5 0"/></svg>',
-    building: '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20V9h6v11M10 20V4h7v16M17 20V12h3v8"/><path d="M6.5 12h1M6.5 15h1M13 7h1M13 10.5h1M13 14h1"/></svg>',
-    mountain: '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 20 9 6l4.5 8L16 10l6 10z"/><path d="m6.7 11.5 2.3-2.6 2.3 2.6"/></svg>',
-    terminal: '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M7.5 9.5 10 12l-2.5 2.5M13 14.5h3.5"/></svg>',
-    think: '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18h6M9.8 21h4.4M8 14.2a5.7 5.7 0 1 1 8 0c-.9.7-1.4 1.7-1.4 2.8h-5.2c0-1.1-.5-2.1-1.4-2.8z"/></svg>',
-    user: '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="3.6"/><path d="M4.5 20c.8-3.6 3.8-5.6 7.5-5.6s6.7 2 7.5 5.6"/></svg>',
-    session: '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6.5h16v11H4z"/><path d="M8 10h8M8 13.5h5"/></svg>'
-  };
-  const DIRS = {
-    north: { dx: 0, dy: -1, label: 'North', arrow: '↑' },
-    east: { dx: 1, dy: 0, label: 'East', arrow: '→' },
-    south: { dx: 0, dy: 1, label: 'South', arrow: '↓' },
-    west: { dx: -1, dy: 0, label: 'West', arrow: '←' }
-  };
-  const BADGE_TONES = { engine: 'engine', model: 'model', warn: 'warn', good: 'good', bad: 'bad' };
-  const TAG_CLASSES = { WATER_KILL: 'tag-water', FRIENDLY_FIRE: 'tag-fire', MULTI_SAVE: 'tag-save', BODY_BLOCK: 'tag-body', CHAIN_COMBO: 'tag-combo', CLEAN_HANDS: 'tag-clean' };
-  const KIND_LABELS = { engine_sim: 'SIM', engine_act: 'ACT', engine_end: 'END', engine_error: 'ERROR', engine_circuit_break: 'CIRCUIT BREAK', engine_event: 'EVENT', assistant: 'ASSISTANT', tool_result: 'TOOL RESULT', user: 'USER', session_header: 'SESSION' };
-  const THREAT_PRIORITY = { safe: 0, building: 1, friendly: 2, mech: 3 };
-  const BASE_DELAY_MS = 900;
-  let index = 0;
-  let timer = null;
-  let playing = false;
-  function isObj(value) { return value !== null && typeof value === 'object' && !Array.isArray(value); }
-  function hasValue(value) { return value !== null && value !== undefined && value !== ''; }
-  function txt(value) { return typeof value === 'string' ? value : ''; }
-  function lookup(map, key) { return Object.prototype.hasOwnProperty.call(map, key) ? map[key] : undefined; }
+
   function byId(id) { return document.getElementById(id); }
+  function isObj(value) { return value !== null && typeof value === 'object' && !Array.isArray(value); }
+  function asList(value) { return Array.isArray(value) ? value : []; }
+  function txt(value) { return typeof value === 'string' ? value : ''; }
+  function hasValue(value) { return value !== null && value !== undefined && value !== ''; }
+  function num(value) { return typeof value === 'number' && isFinite(value) ? value : null; }
+  function isInt(value) { return typeof value === 'number' && isFinite(value) && Math.floor(value) === value; }
+  function lookup(map, key) { return Object.prototype.hasOwnProperty.call(map, key) ? map[key] : undefined; }
   function clear(node) { while (node && node.firstChild) node.removeChild(node.firstChild); }
   function el(tag, className, text) {
-    const node = document.createElement(tag);
+    var node = document.createElement(tag);
     if (className) node.className = className;
     if (text !== undefined && text !== null) node.textContent = String(text);
     return node;
   }
-  function iconSpan(key, className) {
-    const span = el('span', className || '');
-    span.innerHTML = ICONS[key] || '';
-    return span;
+  function preview(value, limit) {
+    var text = txt(value).replace(/\s+/g, ' ').trim();
+    if (limit === undefined) limit = 96;
+    if (text.length <= limit) return text;
+    return text.slice(0, Math.max(1, limit - 1)).replace(/\s+$/, '') + '…';
   }
-  function appendBadge(container, text, tone) {
-    const toneClass = BADGE_TONES[tone];
-    container.append(el('span', 'badge' + (toneClass ? ' ' + toneClass : ''), text));
+  function cullHiddenVoxels(assets) {
+    Object.keys(assets).forEach(function (key) {
+      var data = assets[key];
+      if (!isObj(data) || !Array.isArray(data.voxels)) return;
+      var index = {};
+      data.voxels.forEach(function (v) { if (Array.isArray(v) && v.length >= 3) index[v[0] + ',' + v[1] + ',' + v[2]] = true; });
+      data.voxels = data.voxels.filter(function (v) {
+        if (!Array.isArray(v) || v.length < 3) return false;
+        var x = v[0], y = v[1], z = v[2];
+        return !(index[(x + 1) + ',' + y + ',' + z] && index[(x - 1) + ',' + y + ',' + z] && index[x + ',' + (y + 1) + ',' + z] && index[x + ',' + (y - 1) + ',' + z] && index[x + ',' + y + ',' + (z + 1)] && index[x + ',' + y + ',' + (z - 1)]);
+      });
+    });
   }
-  function numText(value) { return typeof value === 'number' && isFinite(value) ? String(value) : '—'; }
-  function metricPair(a, b) { return hasValue(a) || hasValue(b) ? numText(a) + '/' + numText(b) : '—'; }
-  function formatTime(ms) {
-    if (typeof ms !== 'number' || !isFinite(ms)) return '';
-    try {
-      const date = new Date(ms);
-      if (isNaN(date.getTime())) return '';
-      return date.toISOString().replace('T', ' ').replace('Z', ' UTC');
-    } catch (error) {
-      return '';
-    }
+  function parseJsonScript(id) {
+    var node = byId(id);
+    if (!node) return null;
+    try { return JSON.parse(node.textContent); } catch (error) { return null; }
+  }
+  function coord(value) {
+    if (!isObj(value)) return null;
+    var x = value.x, y = value.y;
+    if (isInt(x) && isInt(y)) return { x: x, y: y };
+    return null;
+  }
+  function coordEq(a, b) { return !!a && !!b && a.x === b.x && a.y === b.y; }
+  function coordText(value) {
+    var c = coord(value);
+    return c ? '(' + c.x + ',' + c.y + ')' : '—';
   }
   function prettyJson(value) {
     try { return JSON.stringify(value, null, 2); } catch (error) { return String(value); }
   }
-  function coordText(coord) {
-    if (isObj(coord) && hasValue(coord.x) && hasValue(coord.y)) return '(' + numText(coord.x) + ',' + numText(coord.y) + ')';
-    if (Array.isArray(coord) && coord.length >= 2) return '(' + numText(coord[0]) + ',' + numText(coord[1]) + ')';
-    return '—';
+  function formatTime(ms) {
+    if (typeof ms !== 'number' || !isFinite(ms)) return '';
+    try {
+      var date = new Date(ms);
+      if (isNaN(date.getTime())) return '';
+      return date.toISOString().replace('T', ' ').replace('Z', ' UTC');
+    } catch (error) { return ''; }
   }
-  function listText(items) {
-    if (!Array.isArray(items) || !items.length) return '—';
-    return items.map(function (item) { return String(item); }).join(', ');
-  }
-  function sideDot(side) {
-    const cls = side === 'mech' ? 'mech' : side === 'enemy' ? 'enemy' : '';
-    return el('span', 'side-dot' + (cls ? ' ' + cls : ''));
-  }
-  function streamClass(stream) { return stream === 'engine' ? 'engine' : stream === 'pi' ? 'model' : 'other'; }
-  function streamLabel(stream) { return stream === 'engine' ? 'ENGINE' : stream === 'pi' ? 'MODEL' : stream === 'meta' ? 'META' : stream === 'summary' ? 'SUMMARY' : 'REPLAY'; }
-  function kindLabel(kind) {
-    return lookup(KIND_LABELS, kind) || (kind ? kind.replace(/_/g, ' ').toUpperCase() : 'EVENT');
-  }
-  function kindTone(kind) {
-    if (kind === 'engine_error' || kind === 'engine_circuit_break') return 'bad';
-    if (kind === 'engine_sim') return 'warn';
-    if (kind === 'engine_end') return 'good';
-    return '';
-  }
-  function statusLabel(status) {
-    const key = typeof status === 'string' ? status.toUpperCase() : '';
-    return key || 'UNKNOWN';
-  }
-  function statusTone(status) {
-    const key = typeof status === 'string' ? status.toUpperCase() : '';
-    if (key === 'WIN') return 'good';
-    if (key === 'LOSE' || key === 'CIRCUIT_BROKEN') return 'bad';
-    if (key === 'PLAYING') return 'warn';
-    return 'neutral';
+  function clamp(value, low, high) { return Math.max(low, Math.min(high, value)); }
+  function wait(ms) { return new Promise(function (resolve) { setTimeout(resolve, ms); }); }
+  function nextFrames(count) {
+    return new Promise(function (resolve) {
+      var left = Math.max(1, count || 1);
+      function step() { left -= 1; if (left <= 0) resolve(); else requestAnimationFrame(step); }
+      requestAnimationFrame(step);
+    });
   }
   function setStatusPill(node, status) {
-    node.className = 'status-pill status-' + statusTone(status);
-    node.textContent = statusLabel(status);
+    if (!node) return;
+    var key = txt(status).toUpperCase() || 'UNKNOWN';
+    var tone = key === 'WIN' ? 'win' : (key === 'LOSE' || key === 'CIRCUIT_BROKEN') ? 'bad' : key === 'PLAYING' ? 'playing' : 'neutral';
+    node.className = 'status-pill status-' + tone;
+    node.textContent = key;
   }
-  function statusPill(status) {
-    return el('span', 'status-pill status-' + statusTone(status), statusLabel(status));
+  function tagClass(tag) {
+    var map = { WATER_KILL: 'tag-water', FRIENDLY_FIRE: 'tag-fire', MULTI_SAVE: 'tag-save', BODY_BLOCK: 'tag-body', CHAIN_COMBO: 'tag-combo', CLEAN_HANDS: 'tag-clean' };
+    return lookup(map, tag) || '';
   }
-  function tagClass(tag) { return lookup(TAG_CLASSES, tag) || 'tag-unknown'; }
   function renderTags(container, tags) {
+    if (!container) return;
     clear(container);
-    const list = Array.isArray(tags) ? tags.filter(function (tag) { return typeof tag === 'string' && tag.length > 0; }) : [];
-    if (!list.length) { container.append(el('span', 'muted', '—')); return; }
-    list.forEach(function (tag) { container.append(el('span', 'tag-chip ' + tagClass(tag), tag)); });
+    var list = asList(tags).filter(function (tag) { return typeof tag === 'string' && tag.length > 0; });
+    list.forEach(function (tag) {
+      var cls = tagClass(tag);
+      container.appendChild(el('span', 'tag-chip' + (cls ? ' ' + cls : ''), tag));
+    });
   }
-  function threatTone(threat) {
-    if (threat === 'BUILDING') return 'building';
-    if (threat === 'MECH') return 'mech';
-    if (threat === 'FRIENDLY') return 'friendly';
-    return 'safe';
+  function streamLabel(stream) { return stream === 'engine' ? 'ENGINE' : stream === 'pi' ? 'MODEL' : stream === 'meta' ? 'META' : stream === 'summary' ? 'SUMMARY' : 'REPLAY'; }
+  function hpPercent(hp, maxHp) {
+    if (num(hp) === null || num(maxHp) === null || maxHp <= 0) return 0;
+    return clamp(Math.round((hp / maxHp) * 100), 0, 100);
   }
-  function threatText(threat) {
-    if (threat === 'BUILDING') return 'BUILDING!';
-    if (threat === 'MECH') return 'MECH!';
-    if (threat === 'FRIENDLY') return 'FRIENDLY!';
-    return 'SAFE';
+
+  var initialPayload = parseJsonScript('replay-data');
+  if (!isObj(initialPayload)) initialPayload = { schema_version: 1, title: 'ITB Replay', meta: {}, summary: {}, overview: {}, contexts: [], frames: [], boards: [] };
+  var demoBundle = parseJsonScript('demo-data');
+  if (!isObj(demoBundle)) demoBundle = { schema_version: 1, scenarios: [] };
+  var demoScenarios = asList(demoBundle.scenarios).filter(function (item) { return isObj(item) && item.payload && item.id; });
+  var ASSETS = parseJsonScript('voxel-assets');
+  if (!isObj(ASSETS)) ASSETS = {};
+  cullHiddenVoxels(ASSETS);
+  var importOptionLabel = '';
+
+  var stageWrap = byId('stage-wrap');
+  var canvas = byId('three-canvas');
+  var elTitle = byId('replay-title');
+  var elScenarioSelect = byId('scenario-select');
+  var elBtnSingle = byId('btn-mode-single');
+  var elBtnQuad = byId('btn-mode-quad');
+  var elBtnTimeline = byId('btn-timeline');
+  var elBtnRecord = byId('btn-record');
+  var elBtnSound = byId('btn-sound');
+  var elInputJsonl = byId('jsonl-input');
+  var elSingleHud = byId('single-hud');
+  var elQuadOverlay = byId('quad-overlay');
+  var elStageEmpty = byId('stage-empty');
+  var elThoughtBubble = byId('thought-bubble');
+  var elThoughtActor = byId('thought-actor');
+  var elThoughtText = byId('thought-text');
+  var elBadgeHost = byId('badge-toast-host');
+  var elNotify = byId('notify-banner');
+  var elRecordingBadge = byId('recording-badge');
+  var elDrawer = byId('detail-drawer');
+  var elBtnDrawerClose = byId('btn-drawer-close');
+  var elTabTimeline = byId('tab-timeline');
+  var elTabDetails = byId('tab-details');
+  var elTabBoard = byId('tab-board');
+  var elPanelTimeline = byId('panel-timeline');
+  var elPanelDetails = byId('panel-details');
+  var elPanelBoard = byId('panel-board');
+  var elTimelineList = byId('timeline-list');
+  var elTimelineCount = byId('timeline-count');
+  var elFrameDetails = byId('frame-details');
+  var elBoardRoster = byId('board-roster');
+  var elSlider = byId('timeline-slider');
+  var elFrameLabel = byId('frame-label');
+  var elBtnPlay = byId('btn-play');
+  var elSpeedSelect = byId('speed-select');
+  var elHudLevel = byId('hud-level');
+  var elHudStatus = byId('hud-status');
+  var elHudGridHp = byId('hud-grid-hp');
+  var elHudSims = byId('hud-sims');
+  var elHudScore = byId('hud-score');
+  var elHudTags = byId('hud-tags');
+  var elHudModel = byId('hud-model');
+  var elHudStepCount = byId('hud-step-count');
+  var elHudSeq = byId('hud-seq');
+  var elHudStep = byId('hud-step');
+  var elHudCmd = byId('hud-cmd');
+  var elHudDesc = byId('hud-desc');
+
+  var replayPayload = initialPayload;
+  var importedPayload = null;
+  var activePayload = initialPayload;
+  var frames = asList(initialPayload.frames).filter(isObj);
+  var boards = asList(initialPayload.boards);
+  var overview = isObj(initialPayload.overview) ? initialPayload.overview : {};
+  var currentScenarioKey = 'current';
+  var currentFrameIdx = 0;
+  var viewMode = 'single';
+  var isPlaying = false;
+  var isRecording = false;
+  var playbackSpeed = 1.0;
+  var playAccumulator = 0;
+  var soundEnabled = true;
+  var hasAudioGesture = false;
+  var currentThought = null;
+  var timelineItems = [];
+  var badgeTimer = null;
+  var frameTimer = null;
+  var lastPlan = null;
+  var detailTab = 'timeline';
+  var glFailed = false;
+  var renderer = null;
+  var sceneBoards = [];
+  var quadBoardsReady = false;
+  var SINGLE_CAMERA = { yaw: Math.PI / 4, elev: 0.66, dist: 20.4, zoom: 1.0 };
+  var QUAD_PRESETS = [
+    { name: '等距视角', yaw: Math.PI / 4, elev: 0.66, dist: 20.4, zoom: 1.0 },
+    { name: '俯视视角', yaw: 0, elev: 1.5, dist: 20.4, zoom: 1.0 },
+    { name: '正面视角', yaw: Math.PI / 2, elev: 0.5, dist: 20.4, zoom: 1.0 },
+    { name: '侧面视角', yaw: 0, elev: 0.5, dist: 20.4, zoom: 1.0 }
+  ];
+  var quadYawOffset = 0;
+  var singleCamera = { yaw: SINGLE_CAMERA.yaw, elev: SINGLE_CAMERA.elev, zoom: SINGLE_CAMERA.zoom };
+
+  var ease = {
+    outCubic: function (t) { return 1 - Math.pow(1 - t, 3); },
+    inOutCubic: function (t) { return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2; },
+    outExpo: function (t) { return t === 1 ? 1 : 1 - Math.pow(2, -10 * t); },
+    outBack: function (t) { var c1 = 1.70158, c3 = c1 + 1; return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2); },
+    clamp01: function (t) { return Math.max(0, Math.min(1, t)); },
+    lerpAngle: function (a, b, t) {
+      var diff = ((b - a + Math.PI) % (Math.PI * 2)) - Math.PI;
+      if (diff < -Math.PI) diff += Math.PI * 2;
+      return a + diff * t;
+    }
+  };
+
+  var audioCtx = null;
+  function ensureAudio() {
+    if (!soundEnabled) return null;
+    if (!audioCtx) {
+      var AC = window.AudioContext || window.webkitAudioContext;
+      if (AC) { try { audioCtx = new AC(); } catch (error) { audioCtx = null; } }
+    }
+    if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume().catch(function () {});
+    return audioCtx;
   }
-  function terrainKey(value) {
-    const key = typeof value === 'string' ? value.toLowerCase() : '';
-    return key === 'water' || key === 'mountain' || key === 'building' ? key : 'plain';
+  function playSfx(type) {
+    if (!soundEnabled || !hasAudioGesture) return;
+    var ctx = ensureAudio();
+    if (!ctx) return;
+    var now = ctx.currentTime;
+    var osc = ctx.createOscillator();
+    var gain = ctx.createGain();
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    if (type === 'hop') {
+      osc.type = 'triangle'; osc.frequency.setValueAtTime(220, now); osc.frequency.exponentialRampToValueAtTime(420, now + 0.08);
+      gain.gain.setValueAtTime(0.08, now); gain.gain.exponentialRampToValueAtTime(0.001, now + 0.09); osc.start(now); osc.stop(now + 0.1);
+    } else if (type === 'land') {
+      osc.type = 'sine'; osc.frequency.setValueAtTime(140, now); osc.frequency.exponentialRampToValueAtTime(60, now + 0.06);
+      gain.gain.setValueAtTime(0.09, now); gain.gain.exponentialRampToValueAtTime(0.001, now + 0.07); osc.start(now); osc.stop(now + 0.08);
+    } else if (type === 'charge') {
+      osc.type = 'sine'; osc.frequency.setValueAtTime(260, now); osc.frequency.exponentialRampToValueAtTime(560, now + 0.12);
+      gain.gain.setValueAtTime(0.05, now); gain.gain.exponentialRampToValueAtTime(0.001, now + 0.13); osc.start(now); osc.stop(now + 0.14);
+    } else if (type === 'punch') {
+      osc.type = 'sawtooth'; osc.frequency.setValueAtTime(190, now); osc.frequency.exponentialRampToValueAtTime(42, now + 0.17);
+      gain.gain.setValueAtTime(0.18, now); gain.gain.exponentialRampToValueAtTime(0.001, now + 0.19); osc.start(now); osc.stop(now + 0.2);
+    } else if (type === 'bump') {
+      osc.type = 'square'; osc.frequency.setValueAtTime(135, now); osc.frequency.exponentialRampToValueAtTime(38, now + 0.14);
+      gain.gain.setValueAtTime(0.16, now); gain.gain.exponentialRampToValueAtTime(0.001, now + 0.16); osc.start(now); osc.stop(now + 0.17);
+    } else if (type === 'mortar') {
+      osc.type = 'square'; osc.frequency.setValueAtTime(290, now); osc.frequency.exponentialRampToValueAtTime(75, now + 0.22);
+      gain.gain.setValueAtTime(0.11, now); gain.gain.exponentialRampToValueAtTime(0.001, now + 0.24); osc.start(now); osc.stop(now + 0.25);
+    } else if (type === 'boom') {
+      osc.type = 'sawtooth'; osc.frequency.setValueAtTime(120, now); osc.frequency.exponentialRampToValueAtTime(32, now + 0.26);
+      gain.gain.setValueAtTime(0.17, now); gain.gain.exponentialRampToValueAtTime(0.001, now + 0.28); osc.start(now); osc.stop(now + 0.29);
+    } else if (type === 'splash') {
+      osc.type = 'sine'; osc.frequency.setValueAtTime(540, now); osc.frequency.exponentialRampToValueAtTime(160, now + 0.24);
+      gain.gain.setValueAtTime(0.14, now); gain.gain.exponentialRampToValueAtTime(0.001, now + 0.26); osc.start(now); osc.stop(now + 0.27);
+    } else if (type === 'win') {
+      osc.disconnect(); gain.disconnect();
+      [523.25, 659.25, 783.99, 1046.5].forEach(function (freq, idx) {
+        var o = ctx.createOscillator();
+        var g = ctx.createGain();
+        o.type = 'triangle'; o.connect(g); g.connect(ctx.destination);
+        o.frequency.setValueAtTime(freq, now + idx * 0.08);
+        g.gain.setValueAtTime(0.09, now + idx * 0.08);
+        g.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.08 + 0.22);
+        o.start(now + idx * 0.08); o.stop(now + idx * 0.08 + 0.24);
+      });
+      return;
+    }
   }
-  function inBounds(x, y) { return typeof x === 'number' && typeof y === 'number' && x >= 0 && x < 6 && y >= 0 && y < 6; }
+
+  var DIR_INFO = {
+    north: { dx: 0, dy: -1, yaw: Math.PI, label: '北', arrow: '↑' },
+    east: { dx: 1, dy: 0, yaw: Math.PI / 2, label: '东', arrow: '→' },
+    south: { dx: 0, dy: 1, yaw: 0, label: '南', arrow: '↓' },
+    west: { dx: -1, dy: 0, yaw: -Math.PI / 2, label: '西', arrow: '←' }
+  };
+  function inBounds(x, y) { return isInt(x) && isInt(y) && x >= 0 && x < 6 && y >= 0 && y < 6; }
   function terrainAt(state, x, y) {
     if (!state || !Array.isArray(state.terrain)) return 'plain';
-    const column = state.terrain[x];
+    var column = state.terrain[x];
     if (!Array.isArray(column)) return 'plain';
-    return terrainKey(column[y]);
+    var value = txt(column[y]).toLowerCase();
+    return value === 'water' || value === 'mountain' || value === 'building' ? value : 'plain';
   }
-  function unitAt(units, x, y) {
-    for (const unit of units) {
-      if (isObj(unit) && isObj(unit.pos) && unit.pos.x === x && unit.pos.y === y) return unit;
+  function terrainChar(value) {
+    var key = txt(value).toLowerCase();
+    return key === 'water' ? 'W' : key === 'mountain' ? 'M' : key === 'building' ? 'B' : 'P';
+  }
+  function terrainGridFromState(state) {
+    var grid = [];
+    for (var y = 0; y < 6; y++) {
+      var row = [];
+      for (var x = 0; x < 6; x++) row.push(terrainChar(terrainAt(state, x, y)));
+      grid.push(row);
+    }
+    return grid;
+  }
+  function terrainSignature(state) {
+    var grid = terrainGridFromState(state);
+    return grid.map(function (row) { return row.join(''); }).join('|');
+  }
+  function unitsFromState(state) {
+    return state && Array.isArray(state.units) ? state.units.filter(isObj) : [];
+  }
+  function unitAt(state, x, y) {
+    var units = unitsFromState(state);
+    for (var i = 0; i < units.length; i++) {
+      if (isObj(units[i].pos) && units[i].pos.x === x && units[i].pos.y === y) return units[i];
     }
     return null;
   }
-  function computeIntents(state) {
-    const units = state && Array.isArray(state.units) ? state.units.filter(isObj) : [];
-    const results = [];
-    units.forEach(function (unit, unitIndex) {
+  function unitById(state, id) {
+    var units = unitsFromState(state);
+    for (var i = 0; i < units.length; i++) { if (units[i].id === id) return units[i]; }
+    return null;
+  }
+  function unitAssetKind(unit) {
+    var kind = txt(unit && unit.kind);
+    if (kind === 'mech_a' || kind === 'mech_b' || kind === 'enemy_melee' || kind === 'enemy_projectile') return kind;
+    if (unit && unit.side === 'enemy') {
+      var intentKind = isObj(unit.intent) ? txt(unit.intent.kind) : '';
+      return intentKind === 'projectile' ? 'enemy_projectile' : 'enemy_melee';
+    }
+    return kind === 'mech_b' ? 'mech_b' : 'mech_a';
+  }
+  function unitKindLabel(unit) {
+    var kind = txt(unit && unit.kind);
+    if (kind === 'mech_a') return 'Punch Mech';
+    if (kind === 'mech_b') return 'Artillery Mech';
+    if (unit && unit.side === 'enemy') return isObj(unit.intent) && unit.intent.kind === 'projectile' ? 'Projectile Bug' : 'Melee Bug';
+    return kind || 'Unit';
+  }
+  function computeIntent(state, unit) {
+    if (!isObj(unit) || !isObj(unit.pos) || !isObj(unit.intent)) return null;
+    var dirKey = txt(unit.intent.dir).toLowerCase();
+    var dir = lookup(DIR_INFO, dirKey);
+    if (!dir || !inBounds(unit.pos.x, unit.pos.y)) return null;
+    var kind = unit.intent.kind === 'projectile' ? 'projectile' : 'melee';
+    var origin = { x: unit.pos.x, y: unit.pos.y };
+    if (kind === 'projectile') {
+      var cur = origin;
+      var path = [];
+      var result = null;
+      while (true) {
+        var next = { x: cur.x + dir.dx, y: cur.y + dir.dy };
+        if (!inBounds(next.x, next.y)) { result = { target: cur, hitType: 'edge', targetUnitId: null, targetSide: null, threat: null }; break; }
+        path.push(next);
+        var other = unitAt(state, next.x, next.y);
+        if (other && other.id !== unit.id) {
+          result = { target: next, hitType: 'unit', targetUnitId: other.id, targetSide: other.side, threat: other.side === 'mech' ? 'MECH' : 'FRIENDLY' };
+          break;
+        }
+        var terrain = terrainAt(state, next.x, next.y);
+        if (terrain === 'building') { result = { target: next, hitType: 'building', targetUnitId: null, targetSide: null, threat: 'BUILDING' }; break; }
+        if (terrain === 'mountain') { result = { target: next, hitType: 'mountain', targetUnitId: null, targetSide: null, threat: null }; break; }
+        cur = next;
+      }
+      return { kind: kind, dirKey: dirKey, dir: dir, origin: origin, path: path, target: result.target, hitType: result.hitType, targetUnitId: result.targetUnitId, targetSide: result.targetSide, threat: result.threat };
+    }
+    var target = { x: origin.x + dir.dx, y: origin.y + dir.dy };
+    if (!inBounds(target.x, target.y)) return { kind: kind, dirKey: dirKey, dir: dir, origin: origin, path: [], target: null, hitType: 'edge', targetUnitId: null, targetSide: null, threat: null };
+    var occupant = unitAt(state, target.x, target.y);
+    var hitType = 'plain', targetUnitId = null, targetSide = null, threat = null;
+    if (occupant && occupant.id !== unit.id) {
+      hitType = 'unit'; targetUnitId = occupant.id; targetSide = occupant.side; threat = occupant.side === 'mech' ? 'MECH' : 'FRIENDLY';
+    } else if (terrainAt(state, target.x, target.y) === 'building') {
+      hitType = 'building'; threat = 'BUILDING';
+    } else if (terrainAt(state, target.x, target.y) === 'mountain') {
+      hitType = 'mountain';
+    }
+    return { kind: kind, dirKey: dirKey, dir: dir, origin: origin, path: [target], target: target, hitType: hitType, targetUnitId: targetUnitId, targetSide: targetSide, threat: threat };
+  }
+  function intentSummary(state, unit) {
+    var info = computeIntent(state, unit);
+    if (!info) return '无意图';
+    var base = (info.kind === 'projectile' ? '远程' : '近战') + ' ' + info.dir.arrow + ' ' + (unit.intent.damage || 0) + ' 伤';
+    if (info.target) {
+      if (info.hitType === 'unit') base += ' → ' + info.targetUnitId + ' ' + coordText(info.target);
+      else if (info.hitType === 'building') base += ' → 建筑 ' + coordText(info.target);
+      else if (info.hitType === 'mountain') base += ' → 山脉阻挡 ' + coordText(info.target);
+      else if (info.hitType === 'edge') base += ' → 边界';
+      else base += ' → ' + coordText(info.target);
+    }
+    return base;
+  }
+
+  function showNotify(message, isError) {
+    if (!elNotify) return;
+    elNotify.textContent = txt(message);
+    elNotify.className = 'notify-banner' + (isError ? ' notify-error' : '');
+    elNotify.classList.remove('hidden');
+    clearTimeout(showNotify.timer);
+    showNotify.timer = setTimeout(function () { elNotify.classList.add('hidden'); }, isError ? 4200 : 2800);
+  }
+
+  var HAS_THREE = typeof THREE !== 'undefined' && !!THREE;
+  var TILE_SIZE = 1.0;
+  var TILE_GAP = 0.05;
+  var VOX_SCALE = TILE_SIZE / 12.0;
+  var SHARED_BOX = HAS_THREE ? new THREE.BoxGeometry(1, 1, 1) : null;
+  var TILE_ASSET_KEYS = { P: 'tile_plain', W: 'tile_water', B: 'tile_building', M: 'tile_mountain' };
+  function noop() {}
+
+  function gridToWorld(gx, gy) {
+    return { x: (gx - 2.5) * (TILE_SIZE + TILE_GAP), z: (gy - 2.5) * (TILE_SIZE + TILE_GAP) };
+  }
+  function disposeObject(root) {
+    if (!root || !root.traverse) return;
+    root.traverse(function (node) {
+      if (node.material) {
+        var mats = Array.isArray(node.material) ? node.material : [node.material];
+        mats.forEach(function (mat) { if (mat && mat.dispose) mat.dispose(); });
+      }
+    });
+  }
+  function buildInstancedFromList(voxels, size, scale, castShadow) {
+    var group = new THREE.Group();
+    var matte = [];
+    var emissive = [];
+    asList(voxels).forEach(function (v) {
+      if (!Array.isArray(v) || v.length < 4) return;
+      if (v.length >= 5 && v[4] === 1) emissive.push(v);
+      else matte.push(v);
+    });
+    var cx = (size[0] - 1) / 2;
+    var cz = (size[2] - 1) / 2;
+    var dummy = new THREE.Object3D();
+    var col = new THREE.Color();
+    function addLayer(list, isEmissive) {
+      if (!list.length) return;
+      var mat = isEmissive
+        ? new THREE.MeshBasicMaterial({ color: 0xffffff })
+        : new THREE.MeshLambertMaterial({ color: 0xffffff });
+      var im = new THREE.InstancedMesh(SHARED_BOX, mat, list.length);
+      im.castShadow = castShadow && !isEmissive;
+      im.receiveShadow = !isEmissive;
+      for (var i = 0; i < list.length; i++) {
+        var v = list[i];
+        dummy.position.set((v[0] - cx) * scale, (v[1] + 0.5) * scale, (v[2] - cz) * scale);
+        dummy.scale.setScalar(scale);
+        dummy.updateMatrix();
+        im.setMatrixAt(i, dummy.matrix);
+        col.set(v[3]);
+        im.setColorAt(i, col);
+      }
+      im.instanceMatrix.needsUpdate = true;
+      if (im.instanceColor) im.instanceColor.needsUpdate = true;
+      im.userData.isEmissiveLayer = isEmissive;
+      group.add(im);
+    }
+    addLayer(matte, false);
+    addLayer(emissive, true);
+    return group;
+  }
+  function createTerrainTile(typeChar, gx, gy) {
+    var data = ASSETS[TILE_ASSET_KEYS[typeChar] || 'tile_plain'] || ASSETS.tile_plain;
+    if (!data) return new THREE.Group();
+    var castShadow = typeChar === 'B' || typeChar === 'M';
+    var group = buildInstancedFromList(data.voxels, data.size, VOX_SCALE, castShadow);
+    var pos = gridToWorld(gx, gy);
+    group.position.set(pos.x, -4 * VOX_SCALE, pos.z);
+    return group;
+  }
+  function createArticulatedUnit(kind) {
+    var data = ASSETS[kind] || ASSETS.enemy_melee || ASSETS.mech_a;
+    var unitRoot = new THREE.Group();
+    var bodyPivot = new THREE.Group();
+    bodyPivot.name = 'bodyPivot';
+    unitRoot.add(bodyPivot);
+    var uScale = VOX_SCALE * 0.88;
+    if (!data) {
+      var fallback = new THREE.Mesh(SHARED_BOX, new THREE.MeshLambertMaterial({ color: 0x94a3b8 }));
+      fallback.scale.setScalar(0.55);
+      fallback.position.y = 0.3;
+      bodyPivot.add(fallback);
+    } else if (kind === 'mech_a') {
+      var bodyVox = [];
+      var fistVox = [];
+      asList(data.voxels).forEach(function (v) {
+        if (v[0] <= 2 && v[2] >= 6 && v[1] >= 4 && v[1] <= 6) fistVox.push(v);
+        else bodyVox.push(v);
+      });
+      bodyPivot.add(buildInstancedFromList(bodyVox, data.size, uScale, true));
+      var fistGroup = buildInstancedFromList(fistVox, data.size, uScale, true);
+      fistGroup.name = 'fist';
+      bodyPivot.add(fistGroup);
+    } else if (kind === 'mech_b') {
+      var hullVox = [];
+      var barrelVox = [];
+      asList(data.voxels).forEach(function (v) {
+        if (v[1] >= 6 && v[2] >= 5 && (v[3] === '#3f4652' || v[3] === '#272c35')) barrelVox.push(v);
+        else hullVox.push(v);
+      });
+      bodyPivot.add(buildInstancedFromList(hullVox, data.size, uScale, true));
+      var barrelGroup = buildInstancedFromList(barrelVox, data.size, uScale, true);
+      barrelGroup.name = 'barrel';
+      bodyPivot.add(barrelGroup);
+    } else if (kind === 'enemy_projectile') {
+      var enemyBodyVox = [];
+      var sacVox = [];
+      asList(data.voxels).forEach(function (v) {
+        if (v[1] >= 5 && v[4] === 1) sacVox.push(v);
+        else enemyBodyVox.push(v);
+      });
+      bodyPivot.add(buildInstancedFromList(enemyBodyVox, data.size, uScale, true));
+      var sacGroup = buildInstancedFromList(sacVox, data.size, uScale, false);
+      sacGroup.name = 'sac';
+      bodyPivot.add(sacGroup);
+    } else {
+      bodyPivot.add(buildInstancedFromList(data.voxels, data.size, uScale, true));
+    }
+    var flashMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.0 });
+    var flashBox = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.72, 0.68), flashMat);
+    flashBox.position.y = 0.36;
+    flashBox.name = 'hitFlash';
+    bodyPivot.add(flashBox);
+    return unitRoot;
+  }
+  function createDangerMarker(info) {
+    var g = new THREE.Group();
+    if (!info || !info.target) return g;
+    var pos = gridToWorld(info.target.x, info.target.y);
+    if (info.kind === 'projectile') {
+      var path = asList(info.path);
+      if (!path.length) return g;
+      var yaw = Math.atan2(info.dir.dx, info.dir.dy);
+      path.forEach(function (tile, index) {
+        var p = gridToWorld(tile.x, tile.y);
+        var chev = buildInstancedFromList(ASSETS.vfx_projectile_intent && ASSETS.vfx_projectile_intent.voxels, ASSETS.vfx_projectile_intent ? ASSETS.vfx_projectile_intent.size : [6, 1, 11], VOX_SCALE * 0.9, false);
+        chev.position.set(p.x, 0.02, p.z);
+        chev.rotation.y = yaw;
+        chev.userData.phase = (index + 1) * 0.7;
+        g.add(chev);
+      });
+      if (info.hitType === 'unit' || info.hitType === 'building') {
+        var frameOnly = asList(ASSETS.vfx_melee_intent && ASSETS.vfx_melee_intent.voxels).filter(function (v) { return v[1] === 0; });
+        if (frameOnly.length) {
+          var frame = buildInstancedFromList(frameOnly, ASSETS.vfx_melee_intent.size, VOX_SCALE, false);
+          frame.position.set(pos.x, 0.015, pos.z);
+          g.add(frame);
+        }
+      }
+      return g;
+    }
+    if (info.hitType !== 'unit' && info.hitType !== 'building') return g;
+    var frameVox = asList(ASSETS.vfx_melee_intent && ASSETS.vfx_melee_intent.voxels).filter(function (v) { return v[1] === 0; });
+    var arrowVox = asList(ASSETS.vfx_melee_intent && ASSETS.vfx_melee_intent.voxels).filter(function (v) { return v[1] > 0; });
+    if (frameVox.length) {
+      var frame2 = buildInstancedFromList(frameVox, ASSETS.vfx_melee_intent.size, VOX_SCALE, false);
+      frame2.position.set(pos.x, 0.015, pos.z);
+      g.add(frame2);
+    }
+    if (arrowVox.length) {
+      var arrow = buildInstancedFromList(arrowVox, ASSETS.vfx_melee_intent.size, VOX_SCALE, false);
+      arrow.position.set(pos.x, 0.16, pos.z);
+      arrow.name = 'hoverArrow';
+      g.add(arrow);
+    }
+    return g;
+  }
+  function makeSimpleCube(size, color, x, y, z, emissive) {
+    var mat = emissive ? new THREE.MeshBasicMaterial({ color: color }) : new THREE.MeshLambertMaterial({ color: color });
+    var m = new THREE.Mesh(SHARED_BOX, mat);
+    m.scale.setScalar(size);
+    m.position.set(x, y, z);
+    return m;
+  }
+
+  function VoxelBoardScene() {
+    this.scene = new THREE.Scene();
+    this.camera = new THREE.OrthographicCamera(-5, 5, 5, -5, 0.1, 100);
+    this.camYaw = SINGLE_CAMERA.yaw;
+    this.camElev = SINGLE_CAMERA.elev;
+    this.camDist = SINGLE_CAMERA.dist;
+    this.camZoom = SINGLE_CAMERA.zoom;
+    this.loadedTerrainSig = '';
+    this.emptyFlag = false;
+    this.unitMeshes = new Map();
+    this.activeTweens = [];
+    this.particles = [];
+    this.tempProps = [];
+    this.hitstop = 0;
+    this.shakeTime = 0;
+    this.shakeAmp = 0;
+    this.shakeDur = 0.24;
+    this.shakeDir = { x: 1, z: 1 };
+    this.seqToken = 0;
+    this.currentState = null;
+
+    var hemi = new THREE.HemisphereLight(0xeef2f7, 0x526072, 0.78);
+    this.scene.add(hemi);
+    var sun = new THREE.DirectionalLight(0xfff7ed, 0.56);
+    sun.position.set(8, 15, 7);
+    sun.castShadow = true;
+    sun.shadow.mapSize.width = 512;
+    sun.shadow.mapSize.height = 512;
+    var d = 6.5;
+    sun.shadow.camera.left = -d;
+    sun.shadow.camera.right = d;
+    sun.shadow.camera.top = d;
+    sun.shadow.camera.bottom = -d;
+    sun.shadow.bias = -0.001;
+    this.scene.add(sun);
+    var rim = new THREE.DirectionalLight(0x93c5fd, 0.20);
+    rim.position.set(-7, 6, -8);
+    this.scene.add(rim);
+
+    this.boardRoot = new THREE.Group();
+    this.scene.add(this.boardRoot);
+    this.terrainGroup = new THREE.Group();
+    this.unitsGroup = new THREE.Group();
+    this.markersGroup = new THREE.Group();
+    this.fxGroup = new THREE.Group();
+    this.boardRoot.add(this.terrainGroup, this.unitsGroup, this.markersGroup, this.fxGroup);
+    this.updateCamera(1);
+  }
+
+  VoxelBoardScene.prototype.updateCamera = function (aspect) {
+    var frustum = 6.7 / this.camZoom;
+    this.camera.left = (-frustum * aspect) / 2;
+    this.camera.right = (frustum * aspect) / 2;
+    this.camera.top = frustum / 2;
+    this.camera.bottom = -frustum / 2;
+    var cosE = Math.cos(this.camElev);
+    var sinE = Math.sin(this.camElev);
+    this.camera.position.set(Math.cos(this.camYaw) * this.camDist * cosE, sinE * this.camDist + 0.2, Math.sin(this.camYaw) * this.camDist * cosE);
+    this.camera.lookAt(0, 0.2, 0);
+    this.camera.updateProjectionMatrix();
+  };
+
+  VoxelBoardScene.prototype.loadTerrain = function (grid) {
+    var sig = asList(grid).map(function (row) { return asList(row).join(''); }).join('|');
+    if (sig === this.loadedTerrainSig) return;
+    while (this.terrainGroup.children.length) {
+      var old = this.terrainGroup.children[0];
+      this.terrainGroup.remove(old);
+      disposeObject(old);
+    }
+    for (var y = 0; y < 6; y++) {
+      for (var x = 0; x < 6; x++) {
+        var row = asList(grid[y]);
+        this.terrainGroup.add(createTerrainTile(row[x] || 'P', x, y));
+      }
+    }
+    this.loadedTerrainSig = sig;
+  };
+
+  VoxelBoardScene.prototype.syncState = function (state) {
+    if (!state) return;
+    this.emptyFlag = false;
+    this.boardRoot.visible = true;
+    this.loadTerrain(terrainGridFromState(state));
+    this.commitState(state);
+  };
+
+  VoxelBoardScene.prototype.setEmpty = function (isEmpty) {
+    this.boardRoot.visible = !isEmpty;
+    this.emptyFlag = isEmpty;
+    if (!isEmpty) return;
+    this.cancelAnimations();
+    for (var i = this.particles.length - 1; i >= 0; i--) {
+      this.fxGroup.remove(this.particles[i].mesh);
+    }
+    this.particles = [];
+    Array.from(this.unitMeshes.values()).forEach(function (mesh) {
+      this.unitsGroup.remove(mesh);
+      disposeObject(mesh);
+    }, this);
+    this.unitMeshes.clear();
+    while (this.fxGroup.children.length) this.fxGroup.remove(this.fxGroup.children[0]);
+    this.clearMarkers();
+    this.currentState = null;
+  };
+
+  VoxelBoardScene.prototype.clearMarkers = function () {
+    while (this.markersGroup.children.length) {
+      var old = this.markersGroup.children[0];
+      this.markersGroup.remove(old);
+      disposeObject(old);
+    }
+  };
+
+  VoxelBoardScene.prototype.cancelAnimations = function () {
+    this.seqToken += 1;
+    this.activeTweens = [];
+    this.hitstop = 0;
+    this.shakeTime = 0;
+    this.shakeAmp = 0;
+    this.boardRoot.position.set(0, 0, 0);
+    for (var i = this.tempProps.length - 1; i >= 0; i--) this.fxGroup.remove(this.tempProps[i].mesh);
+    this.tempProps = [];
+    this.unitMeshes.forEach(function (mesh) { this.resetMeshPose(mesh); }, this);
+  };
+
+  VoxelBoardScene.prototype.resetMeshPose = function (mesh) {
+    if (!mesh) return;
+    mesh.position.y = 0;
+    var pivot = mesh.getObjectByName('bodyPivot');
+    if (!pivot) return;
+    pivot.position.set(0, 0, 0);
+    pivot.rotation.set(0, 0, 0);
+    pivot.scale.set(1, 1, 1);
+    var fist = pivot.getObjectByName('fist');
+    if (fist) fist.position.set(0, 0, 0);
+    var barrel = pivot.getObjectByName('barrel');
+    if (barrel) barrel.position.set(0, 0, 0);
+    var sac = pivot.getObjectByName('sac');
+    if (sac) sac.scale.set(1, 1, 1);
+    var fl = pivot.getObjectByName('hitFlash');
+    if (fl) fl.material.opacity = 0;
+  };
+
+  VoxelBoardScene.prototype.commitState = function (state) {
+    this.emptyFlag = false;
+    this.boardRoot.visible = true;
+    var units = unitsFromState(state);
+    var seen = {};
+    var self = this;
+    units.forEach(function (unit) {
+      var id = txt(unit.id);
+      if (!id) return;
+      seen[id] = true;
+      var kind = unitAssetKind(unit);
+      var mesh = self.unitMeshes.get(id);
+      if (mesh && mesh.userData.kind !== kind) {
+        self.unitsGroup.remove(mesh);
+        disposeObject(mesh);
+        self.unitMeshes.delete(id);
+        mesh = null;
+      }
+      if (!mesh) {
+        mesh = createArticulatedUnit(kind);
+        mesh.userData = { id: id, kind: kind, gx: 0, gy: 0, idlePhase: Math.random() * 6.28, lastYaw: 0, hp: unit.hp };
+        self.unitsGroup.add(mesh);
+        self.unitMeshes.set(id, mesh);
+      }
+      var pos = coord(unit.pos);
+      if (pos) {
+        var p = gridToWorld(pos.x, pos.y);
+        mesh.position.set(p.x, 0, p.z);
+        mesh.userData.gx = pos.x;
+        mesh.userData.gy = pos.y;
+      }
+      self.resetMeshPose(mesh);
+      var yaw = mesh.userData.lastYaw || 0;
+      if (isObj(unit.intent) && lookup(DIR_INFO, txt(unit.intent.dir))) yaw = DIR_INFO[txt(unit.intent.dir)].yaw;
+      mesh.rotation.y = yaw;
+      mesh.userData.lastYaw = yaw;
+      mesh.userData.hp = unit.hp;
+      mesh.userData.maxHp = unit.max_hp;
+    });
+    Array.from(this.unitMeshes.entries()).forEach(function (entry) {
+      if (seen[entry[0]]) return;
+      self.unitsGroup.remove(entry[1]);
+      disposeObject(entry[1]);
+      self.unitMeshes.delete(entry[0]);
+    });
+    this.currentState = state;
+    this.rebuildMarkers(state);
+  };
+
+  VoxelBoardScene.prototype.rebuildMarkers = function (state) {
+    this.clearMarkers();
+    if (!state) return;
+    unitsFromState(state).forEach(function (unit) {
       if (unit.side !== 'enemy') return;
-      const intent = isObj(unit.intent) ? unit.intent : null;
-      if (!intent || !isObj(unit.pos)) {
-        results.push({ unitId: txt(unit.id) || 'enemy', order: 0, unitIndex: unitIndex, hasIntent: false, kind: 'none', kindLabel: 'None', damage: 0, dirLabel: '—', dirArrow: '', target: null, threat: null, text: 'No intent scheduled' });
+      var info = computeIntent(state, unit);
+      if (!info || !info.target) return;
+      if (info.hitType === 'edge') return;
+      if (info.kind === 'projectile') {
+        if (!asList(info.path).length) return;
+      } else if (info.hitType !== 'unit' && info.hitType !== 'building') {
         return;
       }
-      const knownDir = Object.prototype.hasOwnProperty.call(DIRS, intent.dir);
-      const dir = knownDir ? DIRS[intent.dir] : { dx: 0, dy: 0, label: txt(intent.dir) || 'unknown', arrow: '?' };
-      const kind = intent.kind === 'projectile' ? 'projectile' : 'melee';
-      let target = null;
-      let threat = null;
-      let text = '';
-      if (!knownDir || !hasValue(unit.pos.x) || !hasValue(unit.pos.y)) {
-        text = 'Unknown intent direction';
-      } else if (kind === 'projectile') {
-        let cursor = { x: unit.pos.x, y: unit.pos.y };
-        while (true) {
-          cursor = { x: cursor.x + dir.dx, y: cursor.y + dir.dy };
-          if (!inBounds(cursor.x, cursor.y)) { text = text || dir.label + ' → clear'; break; }
-          const other = unitAt(units, cursor.x, cursor.y);
-          if (other) {
-            target = cursor;
-            threat = other.side === 'mech' ? 'MECH' : 'FRIENDLY';
-            text = dir.label + ' → ' + (txt(other.id) || 'unit') + ' at (' + cursor.x + ',' + cursor.y + ')';
-            break;
-          }
-          const terrain = terrainAt(state, cursor.x, cursor.y);
-          if (terrain === 'building') { target = cursor; threat = 'BUILDING'; text = dir.label + ' → Building (' + cursor.x + ',' + cursor.y + ')'; break; }
-          if (terrain === 'mountain') { text = dir.label + ' blocked by Mountain (' + cursor.x + ',' + cursor.y + ')'; break; }
-        }
+      this.markersGroup.add(createDangerMarker(info));
+    }, this);
+  };
+
+  VoxelBoardScene.prototype.schedule = function (delaySec, fn) {
+    var tok = this.seqToken;
+    var rem = delaySec;
+    var wrapped = function (dt) {
+      if (tok !== this.seqToken) return true;
+      rem -= dt;
+      wrapped._debug.rem = rem;
+      if (rem <= 0) { fn(); return true; }
+      return false;
+    }.bind(this);
+    wrapped._debug = { kind: 'schedule', delay: delaySec, rem: rem };
+    this.activeTweens.push(wrapped);
+  };
+
+  VoxelBoardScene.prototype.addTween = function (durSec, onUpdate, onDone) {
+    var self = this;
+    var tok = this.seqToken;
+    var t = 0;
+    var wrapped = function (dt) {
+      if (tok !== self.seqToken) return true;
+      t = Math.min(1, t + dt / Math.max(0.001, durSec));
+      wrapped._debug.t = t;
+      onUpdate(t);
+      if (t >= 1) { if (onDone) onDone(); return true; }
+      return false;
+    };
+    wrapped._debug = { kind: 'tween', dur: durSec, t: 0 };
+    this.activeTweens.push(wrapped);
+  };
+
+  VoxelBoardScene.prototype.triggerShake = function (amp, dur, dx, dz) {
+    this.shakeAmp = amp;
+    this.shakeTime = dur;
+    this.shakeDur = dur || 0.24;
+    this.shakeDir = { x: dx || 1, z: dz || 1 };
+  };
+
+  VoxelBoardScene.prototype.spawnParticles = function (wx, wy, wz, color, count, speed, upward, scaleMin, scaleMax) {
+    if (scaleMin === undefined) scaleMin = 0.06;
+    if (scaleMax === undefined) scaleMax = 0.13;
+    for (var i = 0; i < count; i++) {
+      var sz = scaleMin + Math.random() * (scaleMax - scaleMin);
+      var cube = makeSimpleCube(sz, color, wx, wy, wz, true);
+      var angle = Math.random() * Math.PI * 2;
+      var spd = (0.35 + Math.random() * 0.95) * speed;
+      this.fxGroup.add(cube);
+      this.particles.push({
+        mesh: cube,
+        vx: Math.cos(angle) * spd,
+        vy: upward * (0.55 + Math.random() * 0.7),
+        vz: Math.sin(angle) * spd,
+        rx: (Math.random() - 0.5) * 10,
+        ry: (Math.random() - 0.5) * 10,
+        life: 0.45 + Math.random() * 0.35,
+        age: 0,
+        baseScale: sz
+      });
+    }
+  };
+
+  VoxelBoardScene.prototype.spawnVoxelProp = function (assetKey, gx, gy, yOffset, dur, popScale) {
+    var data = ASSETS[assetKey];
+    if (!data) return;
+    var prop = buildInstancedFromList(data.voxels, data.size, VOX_SCALE * (popScale || 1.0), false);
+    var pos = gridToWorld(gx, gy);
+    prop.position.set(pos.x, yOffset, pos.z);
+    prop.scale.set(0.01, 0.01, 0.01);
+    this.fxGroup.add(prop);
+    this.tempProps.push({ mesh: prop, age: 0, dur: dur });
+  };
+
+  VoxelBoardScene.prototype.flashUnit = function (mesh) {
+    if (!mesh) return;
+    var fl = mesh.getObjectByName('hitFlash');
+    if (!fl) return;
+    this.addTween(0.18, function (t) { fl.material.opacity = (1 - t) * 0.85; }, function () { fl.material.opacity = 0; });
+  };
+
+
+  VoxelBoardScene.prototype.animateMoveHop = function (mesh, toGx, toGy, playAudio, onDone) {
+    if (!mesh) { if (onDone) onDone(); return; }
+    var startX = mesh.position.x;
+    var startZ = mesh.position.z;
+    var dst = gridToWorld(toGx, toGy);
+    var dist = Math.hypot(dst.x - startX, dst.z - startZ);
+    if (dist < 0.04) { if (onDone) onDone(); return; }
+    var startYaw = mesh.rotation.y;
+    var moveYaw = Math.atan2(dst.x - startX, dst.z - startZ);
+    var pivot = mesh.getObjectByName('bodyPivot');
+    var self = this;
+    this.addTween(0.11, function (t) {
+      mesh.rotation.y = ease.lerpAngle(startYaw, moveYaw, ease.outCubic(t));
+      pivot.scale.set(1 + 0.14 * t, 1 - 0.22 * t, 1 + 0.14 * t);
+    }, function () {
+      mesh.userData.lastYaw = moveYaw;
+      if (playAudio) playSfx('hop');
+      self.spawnParticles(startX, 0.05, startZ, 0xdbeafe, 6, 1.0, 1.2, 0.04, 0.07);
+      self.addTween(0.30, function (t) {
+        var e = ease.inOutCubic(t);
+        mesh.position.x = startX + (dst.x - startX) * e;
+        mesh.position.z = startZ + (dst.z - startZ) * e;
+        var arc = Math.sin(t * Math.PI);
+        mesh.position.y = arc * 0.58;
+        pivot.scale.set(1 - 0.08 * arc, 1 + 0.18 * arc, 1 - 0.08 * arc);
+        pivot.rotation.x = Math.sin(t * Math.PI) * 0.22;
+      }, function () {
+        mesh.position.set(dst.x, 0, dst.z);
+        mesh.userData.gx = toGx;
+        mesh.userData.gy = toGy;
+        mesh.userData.lastYaw = moveYaw;
+        if (playAudio) playSfx('land');
+        self.spawnParticles(dst.x, 0.04, dst.z, 0xcbd5e1, 7, 1.2, 1.1, 0.04, 0.07);
+        self.addTween(0.15, function (t) {
+          var s = Math.sin(t * Math.PI);
+          pivot.scale.set(1 + 0.18 * s, 1 - 0.24 * s, 1 + 0.18 * s);
+          pivot.rotation.x = 0;
+        }, function () {
+          pivot.scale.set(1, 1, 1);
+          if (onDone) onDone();
+        });
+      });
+    });
+  };
+
+  VoxelBoardScene.prototype.animateWaterSink = function (victimMesh, splashGrid, playAudio, onDone) {
+    if (!victimMesh) { if (onDone) onDone(); return; }
+    var self = this;
+    var sx = victimMesh.position.x;
+    var sz = victimMesh.position.z;
+    var dst = gridToWorld(splashGrid[0], splashGrid[1]);
+    var pivot = victimMesh.getObjectByName('bodyPivot');
+    this.flashUnit(victimMesh);
+    this.addTween(0.28, function (t) {
+      var e = ease.outCubic(t);
+      victimMesh.position.x = sx + (dst.x - sx) * e;
+      victimMesh.position.z = sz + (dst.z - sz) * e;
+      victimMesh.position.y = Math.sin(t * Math.PI) * 0.72 - t * 0.15;
+      pivot.rotation.x = t * Math.PI * 1.1;
+      pivot.rotation.z = t * 0.7;
+    }, function () {
+      if (playAudio) playSfx('splash');
+      self.triggerShake(0.12, 0.20, 0.6, 0.6);
+      self.spawnVoxelProp('vfx_water_splash', splashGrid[0], splashGrid[1], -0.06, 0.62, 1.0);
+      self.spawnParticles(dst.x, 0.18, dst.z, 0x38bdf8, 20, 2.3, 4.2, 0.06, 0.11);
+      self.spawnParticles(dst.x, 0.22, dst.z, 0xecfeff, 10, 1.9, 4.8, 0.05, 0.09);
+      self.addTween(0.26, function (t) {
+        victimMesh.position.y = -0.15 - t * 0.75;
+        var s = Math.max(0.01, 1 - t * 0.9);
+        pivot.scale.setScalar(s);
+      }, function () { if (onDone) onDone(); });
+    });
+  };
+
+  VoxelBoardScene.prototype.animateMountainBump = function (victimMesh, bumpGrid, playAudio, onDone) {
+    if (!victimMesh) { if (onDone) onDone(); return; }
+    var self = this;
+    var sx = victimMesh.position.x;
+    var sz = victimMesh.position.z;
+    var rock = gridToWorld(bumpGrid[0], bumpGrid[1]);
+    var midX = sx + (rock.x - sx) * 0.58;
+    var midZ = sz + (rock.z - sz) * 0.58;
+    var pivot = victimMesh.getObjectByName('bodyPivot');
+    this.flashUnit(victimMesh);
+    this.addTween(0.14, function (t) {
+      victimMesh.position.x = sx + (midX - sx) * ease.outCubic(t);
+      victimMesh.position.z = sz + (midZ - sz) * ease.outCubic(t);
+      victimMesh.position.y = Math.sin(t * Math.PI) * 0.22;
+      pivot.scale.set(1 + 0.15 * t, 1 - 0.12 * t, 1 - 0.15 * t);
+    }, function () {
+      if (playAudio) playSfx('bump');
+      self.hitstop = 0.065;
+      self.triggerShake(0.18, 0.22, rock.x - sx, rock.z - sz);
+      self.spawnParticles(rock.x, 0.35, rock.z, 0xcbd5e1, 18, 2.6, 3.6, 0.06, 0.12);
+      self.spawnParticles(midX, 0.28, midZ, 0x9333ea, 16, 2.4, 3.2, 0.07, 0.12);
+      self.addTween(0.20, function (t) {
+        victimMesh.position.x = midX + (sx - midX) * ease.outCubic(t);
+        victimMesh.position.z = midZ + (sz - midZ) * ease.outCubic(t);
+        pivot.scale.setScalar(Math.max(0.01, 1 - t));
+        pivot.rotation.z = t * 1.4;
+      }, function () { if (onDone) onDone(); });
+    });
+  };
+
+  VoxelBoardScene.prototype.animateKnockbackSlide = function (victimMesh, toGrid, onDone) {
+    if (!victimMesh) { if (onDone) onDone(); return; }
+    var self = this;
+    var sx = victimMesh.position.x;
+    var sz = victimMesh.position.z;
+    var dst = gridToWorld(toGrid[0], toGrid[1]);
+    var pivot = victimMesh.getObjectByName('bodyPivot');
+    this.flashUnit(victimMesh);
+    this.addTween(0.26, function (t) {
+      var e = ease.outCubic(t);
+      victimMesh.position.x = sx + (dst.x - sx) * e;
+      victimMesh.position.z = sz + (dst.z - sz) * e;
+      victimMesh.position.y = Math.sin(t * Math.PI) * 0.28;
+      pivot.rotation.x = -Math.sin(t * Math.PI) * 0.35;
+    }, function () {
+      victimMesh.position.set(dst.x, 0, dst.z);
+      pivot.rotation.set(0, 0, 0);
+      self.spawnParticles(dst.x, 0.05, dst.z, 0xdbeafe, 6, 1.1, 1.2, 0.04, 0.07);
+      if (onDone) onDone();
+    });
+  };
+
+  VoxelBoardScene.prototype.animateShatter = function (victimMesh, playAudio, onDone) {
+    if (!victimMesh) { if (onDone) onDone(); return; }
+    var pivot = victimMesh.getObjectByName('bodyPivot');
+    this.flashUnit(victimMesh);
+    this.addTween(0.22, function (t) {
+      pivot.scale.setScalar(Math.max(0.01, 1 - t));
+      pivot.rotation.y = t * 0.9;
+    }, function () { if (onDone) onDone(); });
+  };
+
+  VoxelBoardScene.prototype.animatePunch = function (actorMesh, targetGrid, playAudio, onImpact) {
+    if (!actorMesh) { if (onImpact) onImpact(); return; }
+    var self = this;
+    var pivot = actorMesh.getObjectByName('bodyPivot');
+    var fist = pivot.getObjectByName('fist');
+    var targetPos = gridToWorld(targetGrid[0], targetGrid[1]);
+    var startYaw = actorMesh.rotation.y;
+    var atkYaw = Math.atan2(targetPos.x - actorMesh.position.x, targetPos.z - actorMesh.position.z);
+    var dx = targetPos.x - actorMesh.position.x;
+    var dz = targetPos.z - actorMesh.position.z;
+    if (playAudio) playSfx('charge');
+    this.addTween(0.18, function (t) {
+      var e = ease.outCubic(t);
+      actorMesh.rotation.y = ease.lerpAngle(startYaw, atkYaw, e);
+      pivot.rotation.y = -0.38 * e;
+      pivot.rotation.x = -0.14 * e;
+      pivot.position.z = -0.12 * e;
+      if (fist) fist.position.z = -0.14 * e;
+    }, function () {
+      actorMesh.userData.lastYaw = atkYaw;
+      self.addTween(0.11, function (t) {
+        var e = ease.outExpo(t);
+        pivot.rotation.y = -0.38 + 0.62 * e;
+        pivot.rotation.x = -0.14 + 0.34 * e;
+        pivot.position.z = -0.12 + 0.34 * e;
+        if (fist) fist.position.z = -0.14 + 0.56 * e;
+      }, function () {
+        if (playAudio) playSfx('punch');
+        self.hitstop = 0.065;
+        self.triggerShake(0.16, 0.22, dx, dz);
+        self.spawnVoxelProp('vfx_impact_burst', targetGrid[0], targetGrid[1], 0.06, 0.42, 0.92);
+        self.spawnParticles(targetPos.x, 0.32, targetPos.z, 0xf97316, 16, 2.5, 3.0, 0.06, 0.11);
+        self.addTween(0.24, function (t) {
+          var e = ease.outCubic(t);
+          pivot.rotation.y = 0.24 * (1 - e);
+          pivot.rotation.x = 0.20 * (1 - e);
+          pivot.position.z = 0.22 * (1 - e);
+          if (fist) fist.position.z = 0.42 * (1 - e);
+        }, function () {
+          pivot.rotation.set(0, 0, 0);
+          pivot.position.set(0, 0, 0);
+          if (fist) fist.position.set(0, 0, 0);
+        });
+        if (onImpact) onImpact();
+      });
+    });
+  };
+
+  VoxelBoardScene.prototype.animateMortar = function (actorMesh, fromGrid, targetGrid, playAudio, onImpact) {
+    if (!actorMesh) { if (onImpact) onImpact(); return; }
+    var self = this;
+    var pivot = actorMesh.getObjectByName('bodyPivot');
+    var barrel = pivot.getObjectByName('barrel');
+    var p0 = gridToWorld(fromGrid[0], fromGrid[1]);
+    var p1 = gridToWorld(targetGrid[0], targetGrid[1]);
+    var startYaw = actorMesh.rotation.y;
+    var atkYaw = Math.atan2(p1.x - p0.x, p1.z - p0.z);
+    this.addTween(0.16, function (t) {
+      actorMesh.rotation.y = ease.lerpAngle(startYaw, atkYaw, ease.outCubic(t));
+      pivot.scale.set(1 + 0.08 * t, 1 - 0.12 * t, 1 + 0.08 * t);
+    }, function () {
+      actorMesh.userData.lastYaw = atkYaw;
+      if (playAudio) playSfx('mortar');
+      self.spawnParticles(p0.x, 0.72, p0.z, 0xe2e8f0, 10, 1.5, 2.4, 0.05, 0.09);
+      self.addTween(0.24, function (t) {
+        var s = Math.sin(t * Math.PI);
+        pivot.scale.set(1 + 0.16 * s, 1 - 0.22 * s, 1 + 0.16 * s);
+        pivot.position.z = -0.14 * s;
+        if (barrel) barrel.position.y = -0.12 * s;
+      }, function () {
+        pivot.scale.set(1, 1, 1);
+        pivot.position.set(0, 0, 0);
+        if (barrel) barrel.position.set(0, 0, 0);
+      });
+      var shell = makeSimpleCube(0.17, 0xfacc15, p0.x, 0.72, p0.z, true);
+      self.fxGroup.add(shell);
+      var smokeTimer = 0;
+      self.addTween(0.46, function (t) {
+        var x = p0.x + (p1.x - p0.x) * t;
+        var z = p0.z + (p1.z - p0.z) * t;
+        var y = 0.65 + Math.sin(t * Math.PI) * 2.55 - t * 0.45;
+        shell.position.set(x, y, z);
+        shell.rotation.x += 0.22;
+        shell.rotation.z += 0.18;
+        smokeTimer += 1;
+        if (smokeTimer % 2 === 0) self.spawnParticles(x, y, z, 0xf1f5f9, 1, 0.25, 0.3, 0.05, 0.08);
+      }, function () {
+        self.fxGroup.remove(shell);
+        if (playAudio) playSfx('boom');
+        self.hitstop = 0.065;
+        self.triggerShake(0.18, 0.26, 1, 1);
+        self.spawnVoxelProp('vfx_impact_burst', targetGrid[0], targetGrid[1], 0.04, 0.46, 1.05);
+        self.spawnParticles(p1.x, 0.25, p1.z, 0xf97316, 20, 2.9, 3.6, 0.06, 0.12);
+        self.spawnParticles(p1.x, 0.25, p1.z, 0xfacc15, 10, 2.2, 4.0, 0.05, 0.09);
+        if (onImpact) onImpact();
+      });
+    });
+  };
+
+  VoxelBoardScene.prototype.animateEnemyProjectile = function (shooterMesh, fromGrid, toGrid, playAudio, onImpact) {
+    var self = this;
+    var p0 = gridToWorld(fromGrid[0], fromGrid[1]);
+    var p1 = gridToWorld(toGrid[0], toGrid[1]);
+    if (playAudio) playSfx('charge');
+    this.addTween(0.24, function (t) {
+      if (!shooterMesh) return;
+      var pivot = shooterMesh.getObjectByName('bodyPivot');
+      pivot.scale.set(1 + 0.14 * t, 1 - 0.12 * t, 1 + 0.14 * t);
+      pivot.position.z = -0.10 * t;
+    }, function () {
+      if (shooterMesh) {
+        var pivot = shooterMesh.getObjectByName('bodyPivot');
+        pivot.scale.set(1, 1, 1);
+        pivot.position.set(0, 0, 0);
+      }
+      if (playAudio) playSfx('mortar');
+      var bolt = makeSimpleCube(0.18, 0x4ade80, p0.x, 0.34, p0.z, true);
+      self.fxGroup.add(bolt);
+      var trailStep = 0;
+      self.addTween(0.28, function (t) {
+        var x = p0.x + (p1.x - p0.x) * t;
+        var z = p0.z + (p1.z - p0.z) * t;
+        bolt.position.set(x, 0.34, z);
+        bolt.rotation.x += 0.3;
+        trailStep += 1;
+        if (trailStep % 2 === 0) self.spawnParticles(x, 0.34, z, 0x4ade80, 1, 0.3, 0.3, 0.05, 0.08);
+      }, function () {
+        self.fxGroup.remove(bolt);
+        if (playAudio) playSfx('boom');
+        self.hitstop = 0.07;
+        self.triggerShake(0.16, 0.24, p1.x - p0.x, p1.z - p0.z);
+        self.spawnParticles(p1.x, 0.32, p1.z, 0x4ade80, 22, 2.8, 3.6, 0.06, 0.12);
+        self.spawnParticles(p1.x, 0.28, p1.z, 0x9333ea, 14, 2.2, 3.0, 0.06, 0.11);
+        if (onImpact) onImpact();
+      });
+    });
+  };
+
+  VoxelBoardScene.prototype.animateEnemyMelee = function (shooterMesh, targetGrid, playAudio, onImpact) {
+    if (!shooterMesh) { if (onImpact) onImpact(); return; }
+    var self = this;
+    var pivot = shooterMesh.getObjectByName('bodyPivot');
+    var targetPos = gridToWorld(targetGrid[0], targetGrid[1]);
+    var startYaw = shooterMesh.rotation.y;
+    var atkYaw = Math.atan2(targetPos.x - shooterMesh.position.x, targetPos.z - shooterMesh.position.z);
+    if (playAudio) playSfx('charge');
+    this.addTween(0.16, function (t) {
+      shooterMesh.rotation.y = ease.lerpAngle(startYaw, atkYaw, ease.outCubic(t));
+      pivot.rotation.x = -0.12 * t;
+      pivot.position.z = -0.12 * t;
+    }, function () {
+      shooterMesh.userData.lastYaw = atkYaw;
+      self.addTween(0.12, function (t) {
+        pivot.rotation.x = -0.12 + 0.34 * t;
+        pivot.position.z = -0.12 + 0.34 * t;
+      }, function () {
+        if (playAudio) playSfx('bump');
+        self.triggerShake(0.14, 0.20, targetPos.x - shooterMesh.position.x, targetPos.z - shooterMesh.position.z);
+        self.spawnParticles(targetPos.x, 0.30, targetPos.z, 0xfb7185, 12, 2.0, 2.8, 0.05, 0.10);
+        if (onImpact) onImpact();
+        self.addTween(0.22, function (t) {
+          pivot.rotation.x = 0.22 * (1 - t);
+          pivot.position.z = 0.22 * (1 - t);
+        }, function () {
+          pivot.rotation.set(0, 0, 0);
+          pivot.position.set(0, 0, 0);
+        });
+      });
+    });
+  };
+
+  VoxelBoardScene.prototype.animateVictims = function (victims, playAudio, onDone) {
+    var list = asList(victims);
+    if (!list.length) { this.schedule(0.08, onDone || noop); return; }
+    var self = this;
+    var maxDur = 0.15;
+    list.forEach(function (v) {
+      var mesh = self.unitMeshes.get(v.unitId);
+      if (!mesh) return;
+      var dest = v.to && inBounds(v.to.x, v.to.y) ? [v.to.x, v.to.y] : (v.from && inBounds(v.from.x, v.from.y) ? [v.from.x, v.from.y] : null);
+      if (v.outcome === 'water' && v.to) {
+        self.animateWaterSink(mesh, dest, playAudio, noop);
+        maxDur = Math.max(maxDur, 0.58);
+      } else if (v.outcome === 'bump' && dest) {
+        self.animateMountainBump(mesh, dest, playAudio, noop);
+        maxDur = Math.max(maxDur, 0.38);
+      } else if (v.outcome === 'slide' && dest) {
+        self.animateKnockbackSlide(mesh, dest, noop);
+        maxDur = Math.max(maxDur, 0.30);
+      } else if (v.killed || v.outcome === 'shatter') {
+        self.animateShatter(mesh, playAudio, noop);
+        maxDur = Math.max(maxDur, 0.24);
       } else {
-        const tx = unit.pos.x + dir.dx;
-        const ty = unit.pos.y + dir.dy;
-        if (inBounds(tx, ty)) {
-          target = { x: tx, y: ty };
-          const other = unitAt(units, tx, ty);
-          if (other) threat = other.side === 'mech' ? 'MECH' : 'FRIENDLY';
-          else if (terrainAt(state, tx, ty) === 'building') threat = 'BUILDING';
-          text = dir.label + ' to (' + tx + ',' + ty + ')';
+        self.flashUnit(mesh);
+        maxDur = Math.max(maxDur, 0.20);
+      }
+    });
+    this.schedule(maxDur + 0.05, onDone || noop);
+  };
+
+  VoxelBoardScene.prototype.applyPlan = function (plan, animate, playAudio) {
+    this.cancelAnimations();
+    var displayState = plan && isObj(plan.displayState) ? plan.displayState : null;
+    if (!displayState) { this.setEmpty(true); return; }
+    this.setEmpty(false);
+    if (!animate || !plan || plan.mode === 'plain') { this.syncState(displayState); return; }
+    var beforeState = isObj(plan.beforeState) ? plan.beforeState : displayState;
+    var afterState = isObj(plan.afterState) ? plan.afterState : null;
+    var self = this;
+    if (plan.mode === 'sim' || plan.mode === 'act') {
+      if (plan.mode === 'act' && !afterState) { this.syncState(displayState); return; }
+      this.syncState(beforeState);
+      var actorMesh = plan.actorId ? this.unitMeshes.get(plan.actorId) : null;
+      if (!actorMesh) { this.syncState(displayState); return; }
+      var finish = function () {
+        if (plan.mode === 'sim') self.schedule(0.14, function () { self.syncState(beforeState); });
+        else self.schedule(0.14, function () { self.syncState(afterState || displayState); });
+      };
+      var runAttack = function () {
+        if (!plan.attack) { finish(); return; }
+        if (plan.actorKind === 'mech_b') {
+          var fromGrid = [actorMesh.userData.gx, actorMesh.userData.gy];
+          self.animateMortar(actorMesh, fromGrid, [plan.attack.x, plan.attack.y], playAudio, function () {
+            self.animateVictims(plan.victims, playAudio, finish);
+          });
         } else {
-          text = dir.label + ' off-board';
+          self.animatePunch(actorMesh, [plan.attack.x, plan.attack.y], playAudio, function () {
+            self.animateVictims(plan.victims, playAudio, finish);
+          });
         }
+      };
+      var alreadyThere = plan.move && actorMesh.userData.gx === plan.move.x && actorMesh.userData.gy === plan.move.y;
+      if (plan.move && !alreadyThere) {
+        this.animateMoveHop(actorMesh, plan.move.x, plan.move.y, playAudio, function () {
+          self.schedule(0.06, runAttack);
+        });
+      } else {
+        this.schedule(0.05, runAttack);
       }
-      results.push({ unitId: txt(unit.id) || 'enemy', order: typeof intent.order === 'number' && isFinite(intent.order) ? intent.order : 0, unitIndex: unitIndex, hasIntent: true, kind: kind, kindLabel: kind === 'projectile' ? 'Projectile' : 'Melee', damage: intent.damage, dirLabel: dir.label, dirArrow: dir.arrow, target: target, threat: threat, text: text });
-    });
-    results.sort(function (a, b) {
-      if (a.hasIntent !== b.hasIntent) return a.hasIntent ? -1 : 1;
-      return (a.order - b.order) || (a.unitIndex - b.unitIndex);
-    });
-    return results;
-  }
-  function hpPercent(hp, maxHp) {
-    if (typeof hp !== 'number' || typeof maxHp !== 'number' || !isFinite(hp) || !isFinite(maxHp) || maxHp <= 0) return 0;
-    return Math.max(0, Math.min(100, Math.round((hp / maxHp) * 100)));
-  }
-  function buildUnitToken(unit, intent) {
-    const side = unit.side === 'mech' ? 'mech' : unit.side === 'enemy' ? 'enemy' : '';
-    const token = el('div', 'unit' + (side ? ' unit-' + side : ''));
-    const kind = txt(unit.kind);
-    const iconKey = side === 'mech' ? (kind === 'mech_b' ? 'mech_b' : 'mech_a') : 'enemy';
-    token.append(iconSpan(iconKey, 'unit-icon'));
-    token.append(el('span', 'unit-name', txt(unit.id) || kind || 'unit'));
-    token.append(el('span', 'unit-hp', 'HP ' + numText(unit.hp) + '/' + numText(unit.max_hp)));
-    const bar = el('span', 'hp-bar');
-    const fill = el('span');
-    fill.style.width = hpPercent(unit.hp, unit.max_hp) + '%';
-    bar.append(fill);
-    token.append(bar);
-    if (side === 'mech' && unit.acted === true) token.append(el('span', 'unit-flag acted-flag', 'ACTED'));
-    if (intent) {
-      const badge = el('span', 'intent-badge', intent.dirArrow + ' ' + numText(intent.damage));
-      badge.title = intent.kindLabel + ' · ' + numText(intent.damage) + ' dmg · ' + intent.text;
-      token.append(badge);
-    }
-    const kindName = side === 'mech' ? (kind === 'mech_b' ? 'Artillery mech' : 'Punch mech') : 'Enemy';
-    token.title = (txt(unit.id) || 'unit') + ' · ' + kindName + ' · HP ' + numText(unit.hp) + '/' + numText(unit.max_hp) + (intent ? ' · ' + intent.kindLabel + ' ' + numText(intent.damage) + ' dmg ' + intent.text : '');
-    token.setAttribute('aria-label', token.title);
-    return token;
-  }
-  function buildCoords() {
-    const row = byId('coord-row');
-    const col = byId('coord-col');
-    clear(row); clear(col);
-    for (let i = 0; i < 6; i++) { row.append(el('span', '', String(i))); col.append(el('span', '', String(i))); }
-  }
-  function renderStaticChrome() {
-    const title = txt(payload.title) || 'ITB Replay';
-    document.title = title;
-    byId('replay-title').textContent = title;
-    byId('replay-subtitle').textContent = 'Engine + agent replay · ' + frames.length + ' frames';
-    const chips = byId('header-chips'); clear(chips);
-    const defs = [];
-    if (hasValue(overview.level_id)) defs.push(['Level', String(overview.level_id) + (hasValue(overview.level_name) ? ' · ' + overview.level_name : '')]);
-    if (hasValue(overview.model_name)) defs.push(['Model', String(overview.model_name)]);
-    if (hasValue(overview.seed)) defs.push(['Seed', String(overview.seed)]);
-    defs.forEach(function (pair) {
-      const chip = el('span', 'chip');
-      chip.append(el('span', 'chip-key', pair[0]), el('span', 'chip-val', pair[1]));
-      chips.append(chip);
-    });
-    if (!defs.length) chips.append(el('span', 'muted', 'No metadata'));
-    setStatusPill(byId('header-status'), overview.status);
-    setStatusPill(byId('score-status'), overview.status);
-    byId('score-total').textContent = overview.score_available === true && hasValue(overview.total_score) ? String(overview.total_score) : '—';
-    byId('metric-grid').textContent = metricPair(overview.grid_hp, overview.grid_hp_max);
-    byId('metric-mechs').textContent = metricPair(overview.mechs_alive, overview.mechs_total);
-    byId('metric-enemies').textContent = hasValue(overview.enemies_alive) ? String(overview.enemies_alive) : '—';
-    byId('metric-turns').textContent = metricPair(overview.turns_used, overview.max_turns);
-    byId('metric-sim').textContent = hasValue(overview.sim_calls) ? String(overview.sim_calls) : '—';
-    byId('metric-illegal').textContent = hasValue(overview.illegal_calls) ? String(overview.illegal_calls) : '—';
-    renderTags(byId('final-tags'), overview.tags);
-    byId('timeline-count').textContent = String(frames.length);
-    const footer = [frames.length + ' frames', boards.length + ' board snapshots'];
-    if (hasValue(overview.engine_events)) footer.push(overview.engine_events + ' engine events');
-    if (hasValue(overview.pi_entries)) footer.push(overview.pi_entries + ' model entries');
-    if (typeof overview.duration_s === 'number' && isFinite(overview.duration_s)) footer.push(overview.duration_s.toFixed(1) + 's duration');
-    if (overview.l3_triggered === true) footer.push('L3 triggered');
-    byId('footer-stats').textContent = footer.join(' · ');
-  }
-  function buildTimeline() {
-    const timeline = byId('timeline'); clear(timeline);
-    frames.forEach(function (frame, idx) {
-      const button = el('button', 'timeline-item');
-      button.type = 'button';
-      button.dataset.index = String(idx);
-      button.setAttribute('aria-label', 'Frame ' + (idx + 1) + ': ' + (txt(frame.label) || 'event'));
-      button.append(el('span', 'tl-index', String(idx + 1).padStart(2, '0')));
-      const body = el('span', 'tl-body');
-      body.append(el('span', 'tl-label', txt(frame.label) || 'event'), el('span', 'tl-subtitle', txt(frame.subtitle) || ' '));
-      button.append(body);
-      const side = el('span', 'tl-side');
-      side.append(el('span', 'tl-stream stream-' + streamClass(frame.stream), streamLabel(frame.stream)));
-      if (hasValue(frame.event_seq)) side.append(el('span', 'tl-seq', '#' + frame.event_seq));
-      button.append(side);
-      button.addEventListener('click', function () { pause(); setFrame(idx); });
-      timeline.append(button);
-    });
-  }
-  function activeBoard(frame) {
-    if (!isObj(frame) || !hasValue(frame.board_index)) return null;
-    const board = boards[frame.board_index];
-    if (!isObj(board) || !isObj(board.state)) return null;
-    return board;
-  }
-  function renderBoard(frame, board) {
-    const badges = byId('board-badges'); clear(badges);
-    const change = byId('board-change');
-    const empty = byId('board-empty');
-    const shell = byId('board-shell');
-    const notes = byId('board-notes');
-    const origin = byId('board-origin');
-    if (!board) {
-      shell.classList.add('hidden');
-      notes.classList.add('hidden');
-      empty.classList.remove('hidden');
-      origin.textContent = '';
-      byId('turn-chip').textContent = 'TURN —';
-      byId('grid-value').textContent = 'GRID —';
-      clear(byId('grid-meter'));
-      const status = byId('board-status');
-      status.className = 'status-pill status-neutral';
-      status.textContent = '—';
-      renderTags(byId('board-tags'), []);
-      change.className = 'change-pill hidden';
-      change.textContent = '';
-      clear(byId('board-grid'));
       return;
     }
-    shell.classList.remove('hidden');
-    notes.classList.remove('hidden');
-    empty.classList.add('hidden');
-    const state = board.state;
-    const intents = computeIntents(state);
-    const units = Array.isArray(state.units) ? state.units.filter(isObj) : [];
-    const intentsById = new Map();
-    intents.forEach(function (intent) { if (intent.hasIntent) intentsById.set(intent.unitId, intent); });
-    const targetMarks = {};
-    intents.forEach(function (intent) {
-      if (!isObj(intent.target)) return;
-      const key = intent.target.x + ',' + intent.target.y;
-      const info = targetMarks[key] || { tone: 'safe', labels: [] };
-      if (intent.threat) {
-        const tone = threatTone(intent.threat);
-        if (THREAT_PRIORITY[tone] > THREAT_PRIORITY[info.tone]) info.tone = tone;
-        info.labels.push(threatText(intent.threat));
-      }
-      targetMarks[key] = info;
-    });
-    const grid = byId('board-grid'); clear(grid);
-    for (let y = 0; y < 6; y++) {
-      for (let x = 0; x < 6; x++) {
-        const terrain = terrainAt(state, x, y);
-        const tile = el('div', 'tile terrain-' + terrain);
-        tile.setAttribute('role', 'gridcell');
-        if (terrain !== 'plain') tile.append(iconSpan(terrain, 'terrain-mark'));
-        const mark = targetMarks[x + ',' + y];
-        if (mark) {
-          tile.classList.add('intent-target', 'threat-' + mark.tone);
-          tile.title = mark.labels.length ? 'Enemy target: ' + mark.labels.join(' / ') : 'Enemy target';
+    if (plan.mode === 'end') {
+      this.syncState(beforeState);
+      var shots = asList(plan.shots);
+      var index = 0;
+      var finishEnd = function () {
+        self.schedule(0.14, function () {
+          if (afterState) self.syncState(afterState);
+          if (plan.win) {
+            self.spawnParticles(0, 0.5, 0, 0x34d399, 26, 3.0, 4.2, 0.06, 0.11);
+            if (playAudio) playSfx('win');
+          }
+        });
+      };
+      var nextShot = function () {
+        if (index >= shots.length) { finishEnd(); return; }
+        var shot = shots[index];
+        index += 1;
+        var shooter = self.unitMeshes.get(shot.actorId);
+        if (!shooter) { nextShot(); return; }
+        var onImpact = function () {
+          var victim = shot.victimId ? self.unitMeshes.get(shot.victimId) : null;
+          if (victim) {
+            if (shot.killed) self.animateShatter(victim, playAudio, noop);
+            else self.flashUnit(victim);
+          } else if (shot.buildingHit && shot.to) {
+            var tpos = gridToWorld(shot.to.x, shot.to.y);
+            self.triggerShake(0.16, 0.22, 1, 1);
+            self.spawnParticles(tpos.x, 0.35, tpos.z, 0xf97316, 16, 2.4, 3.2, 0.06, 0.11);
+          }
+          self.schedule(0.42, nextShot);
+        };
+        if (shot.kind === 'projectile') {
+          self.animateEnemyProjectile(shooter, [shot.from.x, shot.from.y], [shot.to.x, shot.to.y], playAudio, onImpact);
+        } else {
+          self.animateEnemyMelee(shooter, [shot.to.x, shot.to.y], playAudio, onImpact);
         }
-        const unit = unitAt(units, x, y);
-        if (unit) tile.append(buildUnitToken(unit, intentsById.get(txt(unit.id)) || null));
-        grid.append(tile);
-      }
-    }
-    byId('turn-chip').textContent = 'TURN ' + numText(state.turn) + '/' + numText(state.max_turns);
-    byId('grid-value').textContent = 'GRID ' + numText(state.grid_hp) + '/' + numText(state.grid_hp_max);
-    const meter = byId('grid-meter'); clear(meter);
-    const segments = typeof state.grid_hp_max === 'number' && isFinite(state.grid_hp_max) ? Math.max(0, Math.min(20, Math.round(state.grid_hp_max))) : 0;
-    const lit = typeof state.grid_hp === 'number' && isFinite(state.grid_hp) ? Math.max(0, Math.min(segments, Math.round(state.grid_hp))) : 0;
-    for (let i = 0; i < segments; i++) meter.append(el('span', i < lit ? 'on' : ''));
-    setStatusPill(byId('board-status'), state.status);
-    renderTags(byId('board-tags'), state.tags);
-    const eventType = isObj(frame.engine) ? txt(frame.engine.event_type) : '';
-    if (frame.board_changed === true) { change.className = 'change-pill updated'; change.textContent = 'BOARD UPDATED'; }
-    else if (eventType === 'sim') { change.className = 'change-pill sim'; change.textContent = 'SIM · NOT APPLIED'; }
-    else { change.className = 'change-pill hidden'; change.textContent = ''; }
-    if (frame.board_changed === true) appendBadge(badges, 'Board updated', 'good');
-    if (eventType === 'sim') appendBadge(badges, 'Simulation', 'warn');
-    if (board.origin === 'status') appendBadge(badges, 'Initial status', '');
-    if (board.origin === 'status') origin.textContent = 'Board: initial status result · frame ' + numText(board.frame);
-    else origin.textContent = 'Board: engine event #' + numText(board.event_seq) + ' · frame ' + numText(board.frame);
-    const count = byId('intent-count'); count.textContent = String(intents.length);
-    const list = byId('intent-list'); clear(list);
-    if (!intents.length) {
-      list.append(el('div', 'intent-none', 'No active enemy intents.'));
+      };
+      nextShot();
       return;
     }
-    intents.forEach(function (intent) {
-      const row = el('div', 'intent-row');
-      row.append(el('span', 'intent-order', String(intent.order)));
-      row.append(el('span', 'intent-unit', intent.unitId));
-      row.append(el('span', 'intent-kind', intent.kindLabel));
-      row.append(el('span', 'intent-dmg', 'DMG ' + numText(intent.damage)));
-      row.append(el('span', 'intent-text', intent.text));
-      row.append(el('span', 'threat-pill ' + threatTone(intent.threat), threatText(intent.threat)));
-      list.append(row);
+    this.syncState(displayState);
+  };
+
+  VoxelBoardScene.prototype.tick = function (dt, elapsed) {
+    if (this.shakeTime > 0) {
+      this.shakeTime = Math.max(0, this.shakeTime - dt);
+      var decay = this.shakeTime / (this.shakeDur || 0.24);
+      this.boardRoot.position.x = (Math.random() - 0.5) * this.shakeAmp * decay * 1.4;
+      this.boardRoot.position.z = (Math.random() - 0.5) * this.shakeAmp * decay * 1.4;
+    } else {
+      this.boardRoot.position.set(0, 0, 0);
+    }
+    if (this.hitstop > 0) {
+      this.hitstop = Math.max(0, this.hitstop - dt);
+      return;
+    }
+    for (var i = this.activeTweens.length - 1; i >= 0; i--) {
+      if (this.activeTweens[i](dt)) this.activeTweens.splice(i, 1);
+    }
+    if (this.activeTweens.length === 0 && !this.emptyFlag) {
+      this.unitMeshes.forEach(function (mesh) {
+        var pivot = mesh.getObjectByName('bodyPivot');
+        if (!pivot) return;
+        var ph = mesh.userData.idlePhase || 0;
+        var b = Math.sin(elapsed * 3.6 + ph);
+        pivot.scale.set(1 - b * 0.022, 1 + b * 0.032, 1 - b * 0.022);
+        var sac = pivot.getObjectByName('sac');
+        if (sac) {
+          var sp = 1 + Math.sin(elapsed * 6.0 + ph) * 0.08;
+          sac.scale.set(sp, sp, sp);
+        }
+      });
+    }
+    this.markersGroup.children.forEach(function (marker, idx) {
+      var arrow = marker.getObjectByName('hoverArrow');
+      if (arrow) arrow.position.y = 0.16 + Math.sin(elapsed * 5.2 + idx) * 0.09;
+      marker.children.forEach(function (child) {
+        if (child.userData.phase !== undefined) {
+          child.position.y = 0.02 + Math.max(0, Math.sin(elapsed * 6.5 - child.userData.phase)) * 0.06;
+        }
+      });
     });
-  }
-  function buildTextBlock(iconKey, label, text, extraClass) {
-    const block = el('div', 'text-block' + (extraClass ? ' ' + extraClass : ''));
-    const head = el('div', 'text-label');
-    if (iconKey) head.append(iconSpan(iconKey, 'text-icon'));
-    head.append(el('span', '', label));
-    block.append(head, el('div', 'text-body', text));
-    return block;
-  }
-  function buildToolCall(call) {
-    const node = el('div', 'tool-call');
-    const head = el('div', 'tool-call-head');
-    head.append(iconSpan('terminal', 'tool-call-icon'));
-    head.append(el('span', 'tool-name', txt(call.name) || 'tool'));
-    const id = txt(call.id);
-    if (id) head.append(el('span', 'block-note', id));
-    node.append(head);
-    const args = call.arguments;
-    let text;
-    if (typeof args === 'string') text = args;
-    else if (isObj(args)) text = typeof args.command === 'string' ? args.command : prettyJson(args);
-    else if (args === undefined || args === null) text = '{}';
-    else text = prettyJson(args);
-    node.append(el('pre', 'tool-args', text));
-    return node;
-  }
-  function diffItem() {
-    const item = el('div', 'diff-item');
-    for (let i = 0; i < arguments.length; i++) {
-      const arg = arguments[i];
-      if (arg === null || arg === undefined) continue;
-      if (arg instanceof Node) item.append(arg);
-      else item.append(document.createTextNode(String(arg)));
-    }
-    return item;
-  }
-  function appendDiffRow(card, key, items) {
-    const row = el('div', 'diff-row');
-    row.append(el('div', 'diff-key', key));
-    const wrap = el('div', 'diff-items');
-    (items && items.length ? items : [el('div', 'diff-empty', '—')]).forEach(function (item) { wrap.append(item); });
-    row.append(wrap);
-    card.append(row);
-  }
-  function deltaSpan(before, after) {
-    if (typeof before !== 'number' || typeof after !== 'number' || !isFinite(before) || !isFinite(after)) return null;
-    const delta = after - before;
-    if (delta > 0) return el('span', 'delta-up', '+' + delta);
-    if (delta < 0) return el('span', 'delta-down', String(delta));
-    return el('span', 'delta-flat', '0');
-  }
-  function buildActionCard(payload, eventType) {
-    const block = el('div', 'content-block');
-    const head = el('div', 'block-head');
-    const title = eventType === 'end' ? 'Turn resolution' : eventType === 'sim' ? 'Simulated action' : 'Committed action';
-    head.append(el('h3', 'block-title', title));
-    block.append(head);
-    const card = el('div', 'diff-card');
-    let rows = 0;
-    if (hasValue(payload.unit_id)) {
-      appendDiffRow(card, 'Unit', [diffItem(el('span', 'unit-id', String(payload.unit_id)))]);
-      rows++;
-    }
-    if (isObj(payload.move)) { appendDiffRow(card, 'Move', [diffItem(el('span', 'mono', coordText(payload.move)))]); rows++; }
-    if (isObj(payload.attack)) { appendDiffRow(card, 'Attack', [diffItem(el('span', 'mono', coordText(payload.attack)))]); rows++; }
-    if (hasValue(payload.outcome)) { appendDiffRow(card, 'Outcome', [diffItem(statusPill(payload.outcome))]); rows++; }
-    if (!rows) appendDiffRow(card, 'Action', [diffItem(eventType === 'end' ? 'Resolve enemy phase and advance turn' : 'No action fields')]);
-    block.append(card);
-    return block;
-  }
-  function buildDiff(payload, eventType) {
-    if (!isObj(payload.diff)) return null;
-    const diff = payload.diff;
-    const predicted = eventType === 'sim';
-    const block = el('div', 'content-block');
-    const head = el('div', 'block-head');
-    head.append(el('h3', 'block-title', predicted ? 'Predicted diff' : 'Diff'));
-    if (predicted) head.append(el('span', 'block-note', 'not committed'));
-    block.append(head);
-    const card = el('div', 'diff-card');
-    const gridBefore = diff.grid_hp_before;
-    const gridAfter = diff.grid_hp_after;
-    const gridItems = [];
-    if (hasValue(gridBefore) || hasValue(gridAfter)) gridItems.push(diffItem(el('span', 'mono', numText(gridBefore) + ' → ' + numText(gridAfter)), deltaSpan(gridBefore, gridAfter)));
-    if (gridItems.length) appendDiffRow(card, 'Grid HP', gridItems);
-    const damage = Array.isArray(diff.damage) ? diff.damage.filter(isObj) : [];
-    if (damage.length) {
-      appendDiffRow(card, 'Damage', damage.map(function (entry) {
-        return diffItem(sideDot(entry.side), el('span', 'unit-id', txt(entry.unit_id) || 'unit'), el('span', 'mono', 'HP ' + numText(entry.hp_before) + ' → ' + numText(entry.hp_after)), typeof entry.damage === 'number' && entry.damage > 0 ? el('span', 'delta-down', '-' + numText(entry.damage)) : el('span', 'delta-flat', '0'), entry.killed === true ? el('span', 'killed-chip', 'KILLED') : null);
-      }));
-    } else {
-      appendDiffRow(card, 'Damage', [el('div', 'diff-empty', 'No damage')]);
-    }
-    const displacements = Array.isArray(diff.displacements) ? diff.displacements.filter(isObj) : [];
-    if (displacements.length) {
-      appendDiffRow(card, 'Pushes', displacements.map(function (entry) {
-        return diffItem(sideDot(entry.side), el('span', 'unit-id', txt(entry.unit_id) || 'unit'), el('span', 'mono', coordText(entry.from) + ' → ' + coordText(entry.to)));
-      }));
-    } else {
-      appendDiffRow(card, 'Pushes', [el('div', 'diff-empty', 'No pushes')]);
-    }
-    const deaths = Array.isArray(diff.deaths) ? diff.deaths.filter(isObj) : [];
-    if (deaths.length) {
-      appendDiffRow(card, 'Casualties', deaths.map(function (entry) {
-        return diffItem(sideDot(entry.side), el('span', 'unit-id', txt(entry.unit_id) || 'unit'), el('span', 'mono', 'at ' + coordText(entry.pos)));
-      }));
-    }
-    const threatBefore = diff.threat_building_before;
-    const threatAfter = diff.threat_building_after;
-    const idsBefore = Array.isArray(diff.threat_ids_before) ? diff.threat_ids_before : [];
-    const idsAfter = Array.isArray(diff.threat_ids_after) ? diff.threat_ids_after : [];
-    if (hasValue(threatBefore) || hasValue(threatAfter) || idsBefore.length || idsAfter.length) {
-      if (threatBefore !== threatAfter || idsBefore.length || idsAfter.length) {
-        const threatItems = [];
-        if (hasValue(threatBefore) || hasValue(threatAfter)) threatItems.push(diffItem(el('span', 'mono', numText(threatBefore) + ' → ' + numText(threatAfter)), deltaSpan(threatBefore, threatAfter)));
-        if (idsBefore.length || idsAfter.length) threatItems.push(diffItem(el('span', 'mono', 'tracked: ' + listText(idsBefore) + ' → ' + listText(idsAfter))));
-        appendDiffRow(card, 'Threats', threatItems);
+    for (var j = this.tempProps.length - 1; j >= 0; j--) {
+      var tp = this.tempProps[j];
+      tp.age += dt;
+      var p = tp.age / tp.dur;
+      if (p >= 1) {
+        this.fxGroup.remove(tp.mesh);
+        this.tempProps.splice(j, 1);
+      } else if (p < 0.28) {
+        tp.mesh.scale.setScalar(Math.max(0.01, ease.outBack(p / 0.28)));
+      } else {
+        tp.mesh.scale.setScalar(Math.max(0.01, 1 - ease.outCubic((p - 0.28) / 0.72)));
       }
     }
-    const tags = Array.isArray(diff.tags) ? diff.tags : Array.isArray(payload.new_tags) ? payload.new_tags : [];
-    const tagWrap = el('div', 'diff-tags');
-    renderTags(tagWrap, tags);
-    appendDiffRow(card, predicted ? 'Pred. tags' : 'New tags', [tagWrap]);
-    block.append(card);
-    return block;
+    for (var k = this.particles.length - 1; k >= 0; k--) {
+      var pt = this.particles[k];
+      pt.age += dt;
+      if (pt.age >= pt.life) {
+        this.fxGroup.remove(pt.mesh);
+        this.particles.splice(k, 1);
+      } else {
+        pt.vy -= 10.5 * dt;
+        pt.mesh.position.x += pt.vx * dt;
+        pt.mesh.position.y = Math.max(0.02, pt.mesh.position.y + pt.vy * dt);
+        pt.mesh.position.z += pt.vz * dt;
+        pt.mesh.rotation.x += pt.rx * dt;
+        pt.mesh.rotation.y += pt.ry * dt;
+        var s = pt.baseScale * (1 - pt.age / pt.life);
+        pt.mesh.scale.setScalar(Math.max(0.005, s));
+      }
+    }
+  };
+
+
+  function actionParts(payload) {
+    var parts = [];
+    var move = coord(payload && payload.move);
+    var attack = coord(payload && payload.attack);
+    if (move) parts.push('move ' + coordText(move));
+    if (attack) parts.push('attack ' + coordText(attack));
+    return parts;
   }
-  function renderEngine(content, frame) {
-    const engine = isObj(frame.engine) ? frame.engine : {};
-    const payload = isObj(engine.payload) ? engine.payload : {};
-    const eventType = txt(engine.event_type) || 'event';
+  function engineLabelSubtitle(eventType, payload) {
+    var unit = txt(payload && payload.unit_id);
+    var parts = actionParts(payload);
+    if (eventType === 'sim') return [unit ? 'SIM · ' + unit : 'SIM', parts.length ? parts.join(', ') : 'no action specified'];
+    if (eventType === 'act') return [unit ? 'ACT · ' + unit : 'ACT', parts.length ? parts.join(', ') : 'no action specified'];
+    if (eventType === 'end') {
+      var outcome = txt(payload && payload.outcome);
+      return ['END · turn', outcome ? 'outcome ' + outcome : 'turn resolved'];
+    }
     if (eventType === 'error') {
-      const callout = el('div', 'callout error');
-      callout.append(el('strong', '', 'Request rejected'));
-      callout.append(el('p', '', txt(payload.message) || 'Engine error'));
-      if (txt(payload.endpoint)) callout.append(el('p', 'mono', 'Endpoint: ' + payload.endpoint));
-      content.append(callout);
-    } else if (eventType === 'circuit_break') {
-      const callout = el('div', 'callout error');
-      callout.append(el('strong', '', 'Circuit breaker tripped'));
-      if (txt(payload.message)) callout.append(el('p', '', payload.message));
-      if (txt(payload.reason)) callout.append(el('p', 'mono', 'Reason: ' + payload.reason));
-      content.append(callout);
+      var endpoint = txt(payload && payload.endpoint);
+      return [endpoint ? 'ERROR · ' + endpoint : 'ERROR', preview((payload && payload.message) || 'request rejected', 100)];
     }
-    if (eventType === 'sim' || eventType === 'act' || eventType === 'end') {
-      content.append(buildActionCard(payload, eventType));
-      if (eventType === 'sim') {
-        const note = el('div', 'callout warn');
-        note.append(el('strong', '', 'Prediction · not applied'));
-        note.append(el('p', '', 'The committed board stays as it was; only the action log advances.'));
-        content.append(note);
-      }
+    if (eventType === 'circuit_break') {
+      var reason = txt(payload && payload.reason);
+      return ['CIRCUIT BREAK', preview((payload && payload.message) || reason || 'session terminated', 100)];
     }
-    if (txt(payload.thought)) content.append(buildTextBlock('think', 'Thought', payload.thought, 'thinking'));
-    const diffBlock = buildDiff(payload, eventType);
-    if (diffBlock) content.append(diffBlock);
+    return [eventType ? eventType.replace(/_/g, ' ').toUpperCase() : 'ENGINE EVENT', preview((payload && payload.message) || 'engine event', 100)];
+  }
+  function piLabelSubtitle(kind, data) {
+    if (kind === 'assistant') {
+      var toolNames = [];
+      asList(data.tool_calls).forEach(function (call) {
+        var name = txt(isObj(call) && call.name);
+        if (name && toolNames.indexOf(name) < 0) toolNames.push(name);
+      });
+      var calls = toolNames.length ? 'calls ' + toolNames.join(', ') : '';
+      var previewText = preview(data.text || data.thinking || '', 88);
+      return ['Model response', [calls, previewText].filter(Boolean).join(' · ') || 'empty response'];
+    }
+    if (kind === 'tool_result') {
+      var name2 = txt(data.tool_name) || txt(isObj(data.tool_call) && data.tool_call.name);
+      return [name2 ? 'Tool result · ' + name2 : 'Tool result', data.is_error ? 'error' : 'completed'];
+    }
+    if (kind === 'user') return ['User prompt', preview(data.text || 'prompt', 100)];
+    if (kind === 'session_header') return ['Session started', txt(data.session_id) || 'pi session'];
+    var label = kind ? kind.replace(/_/g, ' ').replace(/\b\w/g, function (c) { return c.toUpperCase(); }) : 'pi event';
+    return [label, txt(data.raw_type) || 'model event'];
+  }
+  function commandText(argumentsValue) {
+    if (typeof argumentsValue === 'string') return argumentsValue;
+    if (Array.isArray(argumentsValue)) return argumentsValue.filter(function (item) { return typeof item === 'string'; }).join(' ');
+    var args = isObj(argumentsValue) ? argumentsValue : {};
+    var keys = ['command', 'cmd'];
+    for (var i = 0; i < keys.length; i++) {
+      var value = args[keys[i]];
+      if (typeof value === 'string') return value;
+      if (Array.isArray(value)) return value.filter(function (item) { return typeof item === 'string'; }).join(' ');
+    }
+    return '';
+  }
+  function commandForEvent(eventType, payload, unitId) {
+    var parts = ['itb', eventType];
+    if (eventType === 'sim' || eventType === 'act') {
+      if (unitId) parts.push(unitId);
+      var move = coord(payload.move);
+      var attack = coord(payload.attack);
+      if (move) parts.push('--move', move.x + ',' + move.y);
+      if (attack) parts.push('--attack', attack.x + ',' + attack.y);
+      if (payload.thought) parts.push('--thought', JSON.stringify(payload.thought));
+      return parts.join(' ');
+    }
+    if (eventType === 'end') {
+      if (payload.thought) parts.push('--thought', JSON.stringify(payload.thought));
+      return parts.join(' ');
+    }
+    return parts.join(' ');
+  }
+  function frameCommand(frame) {
+    if (!isObj(frame)) return '';
     if (isObj(frame.linked_tool_call)) {
-      const block = el('div', 'content-block');
-      const head = el('div', 'block-head');
-      head.append(el('h3', 'block-title', 'Linked tool call'));
-      block.append(head, buildToolCall(frame.linked_tool_call));
-      content.append(block);
+      var linkedCmd = commandText(frame.linked_tool_call.arguments);
+      if (linkedCmd) return linkedCmd;
     }
-    if (eventType !== 'sim' && eventType !== 'act' && eventType !== 'end' && eventType !== 'error' && eventType !== 'circuit_break') {
-      const block = el('div', 'content-block');
-      const head = el('div', 'block-head');
-      head.append(el('h3', 'block-title', 'Engine payload'));
-      block.append(head, el('pre', 'tool-args', prettyJson(payload)));
-      content.append(block);
-    }
-  }
-  function renderPi(content, frame) {
-    const data = isObj(frame.pi) ? frame.pi : {};
-    const kind = txt(frame.kind);
-    if (kind === 'assistant' || kind === 'message_assistant') {
-      const block = el('div', 'content-block');
-      const head = el('div', 'block-head');
-      head.append(el('h3', 'block-title', 'Assistant message'));
-      block.append(head);
-      if (txt(data.model) || txt(data.provider)) {
-        const kv = el('div', 'kv-grid');
-        if (txt(data.model)) { kv.append(el('span', 'kv-key', 'model'), el('span', 'kv-val', data.model)); }
-        if (txt(data.provider)) { kv.append(el('span', 'kv-key', 'provider'), el('span', 'kv-val', data.provider)); }
-        block.append(kv);
+    if (isObj(frame.pi)) {
+      if (isObj(frame.pi.tool_call)) {
+        var toolCmd = commandText(frame.pi.tool_call.arguments);
+        if (toolCmd) return toolCmd;
       }
-      if (txt(data.thinking)) block.append(buildTextBlock('think', 'Thinking', data.thinking, 'thinking'));
-      if (txt(data.text)) block.append(buildTextBlock('', 'Message', data.text, ''));
-      const calls = Array.isArray(data.tool_calls) ? data.tool_calls.filter(isObj) : [];
-      if (calls.length) {
-        block.append(el('div', 'text-label', 'Tool calls (' + calls.length + ')'));
-        calls.forEach(function (call) { block.append(buildToolCall(call)); });
+      if (frame.kind === 'assistant') {
+        var calls = asList(frame.pi.tool_calls);
+        if (calls.length) {
+          var first = isObj(calls[0]) ? calls[0] : {};
+          var firstCmd = commandText(first.arguments);
+          if (firstCmd) return firstCmd;
+        }
       }
-      if (!txt(data.thinking) && !txt(data.text) && !calls.length) block.append(el('div', 'diff-empty', 'Empty assistant message.'));
-      if (isObj(data.usage)) {
-        const usage = data.usage;
-        if (hasValue(usage.input) || hasValue(usage.output)) block.append(el('div', 'block-note', 'tokens in ' + numText(usage.input) + ' · out ' + numText(usage.output)));
+    }
+    if (frame.stream === 'engine' && isObj(frame.engine)) {
+      var type = txt(frame.engine.event_type);
+      var payload = isObj(frame.engine.payload) ? frame.engine.payload : {};
+      if (type === 'sim' || type === 'act' || type === 'end') return commandForEvent(type, payload, txt(payload.unit_id));
+      if (type === 'error') return 'itb ' + (txt(payload.endpoint) || 'request');
+      if (type === 'circuit_break') return 'circuit_break · ' + (txt(payload.reason) || 'terminal');
+      return 'itb ' + (type || 'event');
+    }
+    if (frame.stream === 'pi') {
+      return 'pi · ' + (txt(frame.kind) || 'event');
+    }
+    return txt(frame.kind).replace(/_/g, ' ') || 'replay frame';
+  }
+  function frameDescription(frame) {
+    if (!isObj(frame)) return '';
+    if (frame.stream === 'engine' && isObj(frame.engine)) {
+      var type = txt(frame.engine.event_type);
+      var payload = isObj(frame.engine.payload) ? frame.engine.payload : {};
+      if (type === 'error') return preview(payload.message || 'request rejected', 260);
+      if (type === 'circuit_break') return preview(payload.message || payload.reason || 'session terminated', 260);
+      var bits = [];
+      var parts = actionParts(payload);
+      if (parts.length) bits.push(parts.join(', '));
+      var diff = isObj(payload.diff) ? payload.diff : null;
+      if (diff) {
+        var damage = asList(diff.damage);
+        if (damage.length) bits.push('伤害：' + damage.map(function (entry) { return txt(entry.unit_id) + ' -' + (entry.damage || 0) + ' HP' + (entry.killed ? '（击毁）' : ''); }).join('、'));
+        var displacements = asList(diff.displacements);
+        if (displacements.length) bits.push('位移：' + displacements.map(function (entry) { return txt(entry.unit_id) + ' ' + coordText(entry.from) + '→' + coordText(entry.to); }).join('、'));
+        if (diff.grid_hp_before !== undefined && diff.grid_hp_after !== undefined && diff.grid_hp_before !== diff.grid_hp_after) bits.push('电网 HP ' + diff.grid_hp_before + '→' + diff.grid_hp_after);
+        var tags = asList(payload.new_tags).length ? asList(payload.new_tags) : asList(diff.tags);
+        if (tags.length) bits.push('标签：' + tags.join(', '));
+        if (diff.threat_building_before !== undefined && diff.threat_building_after !== undefined && diff.threat_building_before !== diff.threat_building_after) bits.push('建筑威胁 ' + diff.threat_building_before + '→' + diff.threat_building_after);
       }
-      content.append(block);
-    } else if (kind === 'tool_result') {
-      const block = el('div', 'content-block');
-      const head = el('div', 'block-head');
-      head.append(el('h3', 'block-title', 'Tool result'));
-      const toolName = txt(data.tool_name) || (isObj(data.tool_call) ? txt(data.tool_call.name) : '');
-      if (toolName) head.append(el('span', 'tool-name', toolName));
-      if (data.is_error === true) head.append(el('span', 'badge bad', 'ERROR'));
-      block.append(head);
-      if (isObj(frame.linked_tool_call)) block.append(buildToolCall(frame.linked_tool_call));
-      const output = data.output;
-      let outputText = '';
-      if (typeof output === 'string') outputText = output.trimEnd();
-      else if (output !== undefined && output !== null) outputText = prettyJson(output);
-      if (outputText) block.append(el('pre', 'tool-output' + (data.is_error === true ? ' is-error' : ''), outputText));
-      else block.append(el('div', 'diff-empty', 'No output.'));
-      content.append(block);
-    } else if (kind === 'user') {
-      const block = el('div', 'content-block');
-      const head = el('div', 'block-head');
-      head.append(el('h3', 'block-title', 'User prompt'));
-      block.append(head);
-      let text = txt(data.text);
-      if (!text && typeof data.content === 'string') text = data.content;
-      if (!text && Array.isArray(data.content)) {
-        text = data.content.map(function (part) { return isObj(part) ? txt(part.text) : txt(part); }).filter(Boolean).join('\n');
+      if (payload.thought) bits.push('思考：' + preview(payload.thought, 120));
+      if (payload.outcome) bits.push('结算：' + payload.outcome);
+      if (type === 'sim') bits.unshift('SIM 预测（不提交真实棋局）');
+      return bits.join(' · ') || frame.subtitle || frame.label || '';
+    }
+    if (frame.stream === 'pi' && isObj(frame.pi)) {
+      var d = frame.pi;
+      if (frame.kind === 'assistant') {
+        var text = txt(d.thinking) || txt(d.text);
+        var calls2 = asList(d.tool_calls).map(function (call) { return isObj(call) ? txt(call.name) || 'tool' : 'tool'; });
+        return [text ? preview(text, 160) : '', calls2.length ? '调用：' + calls2.join(', ') : ''].filter(Boolean).join(' · ') || '模型响应';
       }
-      if (text) block.append(buildTextBlock('user', 'Prompt', text, ''));
-      else block.append(el('div', 'diff-empty', 'No prompt text.'));
-      content.append(block);
-    } else if (kind === 'session_header') {
-      const block = el('div', 'content-block');
-      const head = el('div', 'block-head');
-      head.append(el('h3', 'block-title', 'Session header'));
-      block.append(head);
-      const kv = el('div', 'kv-grid');
-      const pairs = [['session', data.session_id], ['version', data.version], ['timestamp', data.timestamp]];
-      pairs.forEach(function (pair) { if (hasValue(pair[1])) { kv.append(el('span', 'kv-key', pair[0]), el('span', 'kv-val', String(pair[1]))); } });
-      if (kv.firstChild) block.append(kv);
-      else block.append(el('div', 'diff-empty', 'No session metadata.'));
-      content.append(block);
-    } else {
-      const block = el('div', 'content-block');
-      const head = el('div', 'block-head');
-      head.append(el('h3', 'block-title', kind ? kind.replace(/_/g, ' ') : 'Model entry'));
-      block.append(head, el('pre', 'tool-args', prettyJson(data)));
-      content.append(block);
+      if (frame.kind === 'tool_result') return (d.is_error ? '工具失败：' : '工具输出：') + preview(d.output || '', 200);
+      if (frame.kind === 'user') return preview(d.text || '', 220);
+      if (frame.kind === 'session_header') return 'pi 会话 ' + (txt(d.session_id) || '');
+      return preview(d.raw_type || frame.subtitle || frame.label, 180);
     }
+    return preview(frame.subtitle || frame.label || '', 200);
   }
-  function renderGeneric(content, frame) {
-    const block = el('div', 'content-block');
-    const head = el('div', 'block-head');
-    head.append(el('h3', 'block-title', 'Replay record'));
-    block.append(head, el('pre', 'tool-args', prettyJson(frame)));
-    content.append(block);
-  }
-  function getContext(contextIndex) {
-    if (!hasValue(contextIndex)) return null;
-    const context = contexts[contextIndex];
-    return isObj(context) ? context : null;
-  }
-  function buildContextDetails(context, open) {
-    const details = el('details', 'context-details');
-    if (open) details.open = true;
-    details.append(el('summary', '', 'Model context · frame ' + numText(context.frame)));
-    const body = el('div', 'context-body');
-    if (txt(context.model)) body.append(el('div', 'block-note', 'model: ' + context.model));
-    if (txt(context.thinking)) body.append(buildTextBlock('think', 'Thinking', context.thinking, 'thinking'));
-    if (txt(context.text)) body.append(buildTextBlock('', 'Message', context.text, ''));
-    const calls = Array.isArray(context.tool_calls) ? context.tool_calls.filter(isObj) : [];
-    calls.forEach(function (call) { body.append(buildToolCall(call)); });
-    if (!body.firstChild) body.append(el('div', 'diff-empty', 'No context content.'));
-    details.append(body);
-    return details;
-  }
-  function buildRawDetails(frame) {
-    const details = el('details', 'raw-details');
-    details.append(el('summary', '', 'Raw frame data'));
-    let raw;
-    if (frame.stream === 'engine') raw = isObj(frame.engine) ? frame.engine : {};
-    else if (frame.stream === 'pi') raw = isObj(frame.pi) ? frame.pi : {};
-    else raw = frame;
-    details.append(el('pre', '', prettyJson(raw)));
-    return details;
-  }
-  function renderStep(frame) {
-    const badges = byId('step-badges'); clear(badges);
-    const stream = txt(frame.stream);
-    appendBadge(badges, streamLabel(stream), stream === 'engine' ? 'engine' : stream === 'pi' ? 'model' : '');
-    if (txt(frame.kind)) appendBadge(badges, kindLabel(frame.kind), kindTone(frame.kind));
-    if (frame.board_changed === true) appendBadge(badges, 'Board updated', 'good');
-    byId('step-label').textContent = txt(frame.label) || ('Frame ' + (index + 1));
-    byId('step-subtitle').textContent = txt(frame.subtitle) || '';
-    const meta = byId('step-meta'); clear(meta);
-    meta.append(el('span', '', 'frame ' + (hasValue(frame.frame) ? frame.frame : index + 1)));
-    if (hasValue(frame.replay_seq)) meta.append(el('span', '', 'replay #' + frame.replay_seq));
-    if (hasValue(frame.anchor)) meta.append(el('span', '', String(frame.anchor)));
-    else if (hasValue(frame.event_seq)) meta.append(el('span', '', 'event_seq ' + frame.event_seq));
-    const timeText = formatTime(frame.ts_ms);
-    if (timeText) meta.append(el('span', '', timeText));
-    const content = byId('step-content'); clear(content);
-    if (stream === 'engine') renderEngine(content, frame);
-    else if (stream === 'pi') renderPi(content, frame);
-    else renderGeneric(content, frame);
-    const context = getContext(frame.agent_context_index);
-    if (context && stream === 'engine') content.append(buildContextDetails(context, true));
-    else if (context && frame.kind === 'tool_result') content.append(buildContextDetails(context, false));
-    content.append(buildRawDetails(frame));
-  }
-  function renderTimelineActive() {
-    const timeline = byId('timeline');
-    const items = timeline.children;
-    for (let i = 0; i < items.length; i++) {
-      const active = i === index;
-      items[i].classList.toggle('active', active);
-      if (active) items[i].setAttribute('aria-current', 'true');
-      else items[i].removeAttribute('aria-current');
+  function firstMechId(state) {
+    var units = unitsFromState(state);
+    for (var i = 0; i < units.length; i++) {
+      if (units[i].side === 'mech') return txt(units[i].id) || null;
     }
-    const current = items[index];
-    if (current) {
-      const top = current.offsetTop;
-      const bottom = top + current.offsetHeight;
-      if (top < timeline.scrollTop) timeline.scrollTop = Math.max(0, top - 4);
-      else if (bottom > timeline.scrollTop + timeline.clientHeight) timeline.scrollTop = bottom - timeline.clientHeight + 4;
-    }
+    return null;
   }
-  function updateTransport() {
-    const total = frames.length;
-    const slider = byId('frame-slider');
-    slider.min = '1';
-    slider.max = String(Math.max(1, total));
-    slider.value = String(index + 1);
-    slider.disabled = total < 2;
-    byId('frame-counter').textContent = 'Frame ' + (index + 1) + ' / ' + total;
-    byId('btn-restart').disabled = total < 2 || (index === 0 && !playing);
-    byId('btn-prev').disabled = total < 2 || index === 0;
-    byId('btn-next').disabled = total < 2 || index >= total - 1;
-    const playButton = byId('btn-play');
-    playButton.disabled = total < 2;
-    playButton.innerHTML = playing ? ICONS.pause : ICONS.play;
-    playButton.setAttribute('aria-label', playing ? 'Pause replay' : 'Play replay');
-    playButton.title = playing ? 'Pause (Space)' : 'Play (Space)';
-  }
-  function updateHash() {
-    const target = '#frame=' + (index + 1);
-    if (window.location.hash === target) return;
-    try { window.history.replaceState(null, '', target); } catch (error) {}
-  }
-  function render() {
-    const frame = frames[index] || {};
-    renderBoard(frame, activeBoard(frame));
-    renderStep(frame);
-    renderTimelineActive();
-    updateTransport();
-    updateHash();
-  }
-  function setFrame(target) {
-    const total = frames.length;
-    if (total < 1) return;
-    let next = Number(target);
-    if (!isFinite(next)) return;
-    next = Math.round(next);
-    if (next < 0) next = 0;
-    if (next > total - 1) next = total - 1;
-    index = next;
-    render();
-  }
-  function pause() {
-    playing = false;
-    if (timer !== null) { clearTimeout(timer); timer = null; }
-    updateTransport();
-  }
-  function scheduleNext() {
-    if (timer !== null) { clearTimeout(timer); timer = null; }
-    if (!playing) return;
-    const rawSpeed = Number(byId('speed-select').value);
-    const speed = isFinite(rawSpeed) && rawSpeed > 0 ? rawSpeed : 1;
-    timer = setTimeout(function () {
-      timer = null;
-      if (!playing) return;
-      if (index >= frames.length - 1) { pause(); return; }
-      index += 1;
-      render();
-      scheduleNext();
-    }, Math.round(BASE_DELAY_MS / speed));
-  }
-  function startPlayback() {
-    if (frames.length < 2) return;
-    if (index >= frames.length - 1) { index = 0; render(); }
-    playing = true;
-    updateTransport();
-    scheduleNext();
-  }
-  function togglePlayback() {
-    if (playing) pause();
-    else startPlayback();
-  }
-  function onKeyDown(event) {
-    if (event.altKey || event.ctrlKey || event.metaKey) return;
-    const target = event.target;
-    const tag = target && target.tagName ? String(target.tagName) : '';
-    if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || (target && target.isContentEditable)) return;
-    if (event.key === 'ArrowLeft') { event.preventDefault(); pause(); if (index > 0) { index -= 1; render(); } }
-    else if (event.key === 'ArrowRight') { event.preventDefault(); pause(); if (index < frames.length - 1) { index += 1; render(); } }
-    else if (event.key === 'Home') { event.preventDefault(); pause(); setFrame(0); }
-    else if (event.key === 'End') { event.preventDefault(); pause(); setFrame(frames.length - 1); }
-    else if (event.key === ' ' || event.code === 'Space') {
-      if (tag === 'BUTTON' || tag === 'A' || tag === 'SUMMARY' || tag === 'OPTION') return;
-      event.preventDefault();
-      togglePlayback();
-    }
-  }
-  function readFrameLocation() {
-    let raw = null;
-    try {
-      const hash = String(window.location.hash || '');
-      const match = /frame=([0-9]+)/.exec(hash);
-      if (match) raw = match[1];
-      if (raw === null) {
-        const params = new URLSearchParams(window.location.search || '');
-        raw = params.get('frame') || params.get('step');
+  function frameThought(frame, state) {
+    if (!isObj(frame)) return null;
+    if (frame.stream === 'engine' && isObj(frame.engine)) {
+      var type = txt(frame.engine.event_type);
+      var payload = isObj(frame.engine.payload) ? frame.engine.payload : {};
+      if ((type === 'act' || type === 'end') && txt(payload.thought)) {
+        return { actorId: txt(payload.unit_id) || firstMechId(state), actor: txt(payload.unit_id) || firstMechId(state) || 'model', text: txt(payload.thought) };
       }
-    } catch (error) { raw = null; }
-    if (raw === null || raw === '') return null;
-    const parsed = parseInt(raw, 10);
-    if (!isFinite(parsed) || parsed < 1 || parsed > frames.length) return null;
-    return parsed - 1;
+      return null;
+    }
+    if (frame.stream === 'pi' && frame.kind === 'assistant' && isObj(frame.pi)) {
+      var thought = txt(frame.pi.thinking) || txt(frame.pi.text);
+      if (thought) {
+        var mechId = firstMechId(state);
+        if (mechId) return { actorId: mechId, actor: txt(frame.pi.model) || mechId, text: thought };
+      }
+    }
+    return null;
   }
-  function onHashChange() {
-    const target = readFrameLocation();
-    if (target === null) return;
-    pause();
-    if (target !== index) setFrame(target);
+  function stepVector(dx, dy) {
+    if (!dx && !dy) return null;
+    if (Math.abs(dx) >= Math.abs(dy)) return { dx: dx < 0 ? -1 : 1, dy: 0 };
+    return { dx: 0, dy: dy < 0 ? -1 : 1 };
   }
-  function onSliderInput() {
-    const value = Number(byId('frame-slider').value);
-    pause();
-    if (isFinite(value)) setFrame(value - 1);
+  function computeVictims(beforeState, payload, diff) {
+    var victims = [];
+    if (!beforeState || !isObj(payload)) return victims;
+    var actorId = txt(payload.unit_id);
+    var actorBefore = unitById(beforeState, actorId);
+    var actorKind = actorBefore ? unitAssetKind(actorBefore) : '';
+    var actorPos = coord(payload.move) || (actorBefore ? coord(actorBefore.pos) : null);
+    var center = coord(payload.attack);
+    function findVictim(id) {
+      for (var i = 0; i < victims.length; i++) if (victims[i].unitId === id) return victims[i];
+      return null;
+    }
+    asList(diff && diff.displacements).forEach(function (entry) {
+      if (!isObj(entry) || txt(entry.unit_id) === actorId) return;
+      var from = coord(entry.from), to = coord(entry.to);
+      var v = findVictim(txt(entry.unit_id));
+      if (!v) { v = { unitId: txt(entry.unit_id), from: from, to: to, displaced: true, killed: false, damage: null }; victims.push(v); }
+      else { v.from = v.from || from; v.to = v.to || to; v.displaced = true; }
+    });
+    asList(diff && diff.damage).forEach(function (entry) {
+      if (!isObj(entry) || txt(entry.unit_id) === actorId) return;
+      var id = txt(entry.unit_id);
+      var v = findVictim(id);
+      if (!v) { v = { unitId: id, from: coord(entry.from), to: coord(entry.to), displaced: false, killed: false, damage: null }; victims.push(v); }
+      v.damage = entry;
+      v.killed = !!entry.killed;
+      v.from = v.from || coord(entry.from);
+      if (coord(entry.to)) v.to = coord(entry.to);
+    });
+    asList(diff && diff.deaths).forEach(function (entry) {
+      if (!isObj(entry) || txt(entry.unit_id) === actorId) return;
+      var v = findVictim(txt(entry.unit_id));
+      if (!v) { v = { unitId: txt(entry.unit_id), from: coord(entry.pos), to: null, displaced: false, killed: true, damage: null }; victims.push(v); }
+      v.killed = true;
+      v.from = v.from || coord(entry.pos);
+    });
+    victims.forEach(function (v) {
+      if (!v.from) {
+        var original = unitById(beforeState, v.unitId);
+        v.from = original ? coord(original.pos) : null;
+      }
+      if (!v.to && v.from) {
+        var push = null;
+        if (actorKind === 'mech_b') {
+          if (center && !coordEq(v.from, center)) push = stepVector(v.from.x - center.x, v.from.y - center.y);
+        } else if (actorKind === 'mech_a') {
+          if (actorPos && !coordEq(v.from, actorPos)) push = stepVector(v.from.x - actorPos.x, v.from.y - actorPos.y);
+        }
+        if (push) {
+          var dest = { x: v.from.x + push.dx, y: v.from.y + push.dy };
+          if (inBounds(dest.x, dest.y)) v.to = dest;
+        }
+      }
+      if (!v.to) v.to = v.from;
+      var terrain = v.to ? terrainAt(beforeState, v.to.x, v.to.y) : 'plain';
+      if (v.killed) {
+        if (terrain === 'water') v.outcome = 'water';
+        else if (terrain === 'mountain' || terrain === 'building') v.outcome = 'bump';
+        else if (v.to && v.from && !coordEq(v.to, v.from)) {
+          var occupant = unitAt(beforeState, v.to.x, v.to.y);
+          v.outcome = occupant && occupant.id !== v.unitId ? 'bump' : 'shatter';
+        } else v.outcome = 'shatter';
+      } else if (v.displaced && v.to) {
+        v.outcome = terrain === 'water' ? 'water' : 'slide';
+      } else {
+        v.outcome = 'hit';
+      }
+    });
+    return victims;
   }
-  function onSpeedChange() { if (playing) scheduleNext(); }
-  function bindControls() {
-    byId('btn-restart').addEventListener('click', function () { pause(); setFrame(0); });
-    byId('btn-prev').addEventListener('click', function () { pause(); if (index > 0) { index -= 1; render(); } });
-    byId('btn-next').addEventListener('click', function () { pause(); if (index < frames.length - 1) { index += 1; render(); } });
-    byId('btn-play').addEventListener('click', togglePlayback);
-    byId('frame-slider').addEventListener('input', onSliderInput);
-    byId('speed-select').addEventListener('change', onSpeedChange);
-    byId('btn-restart').innerHTML = ICONS.restart;
-    byId('btn-prev').innerHTML = ICONS.prev;
-    byId('btn-next').innerHTML = ICONS.next;
-    document.addEventListener('keydown', onKeyDown);
-    window.addEventListener('hashchange', onHashChange);
+  function computeEnemyShots(beforeState, diff) {
+    var shots = [];
+    if (!beforeState) return shots;
+    var enemies = unitsFromState(beforeState).filter(function (unit) { return unit.side === 'enemy' && isObj(unit.intent); });
+    enemies = enemies.map(function (unit, index) { return { unit: unit, index: index }; }).sort(function (a, b) {
+      var ao = num(a.unit.intent.order), bo = num(b.unit.intent.order);
+      if (ao === null) ao = 9999;
+      if (bo === null) bo = 9999;
+      return ao - bo || a.index - b.index;
+    });
+    enemies.forEach(function (entry) {
+      var unit = entry.unit;
+      var info = computeIntent(beforeState, unit);
+      if (!info || !info.target) return;
+      var target = info.target;
+      var relevant = false;
+      var victimId = null;
+      var killed = false;
+      var buildingHit = false;
+      asList(diff && diff.damage).forEach(function (damage) {
+        if (!isObj(damage)) return;
+        if (coordEq(coord(damage.from), target)) {
+          relevant = true;
+          victimId = txt(damage.unit_id) || null;
+          killed = !!damage.killed;
+        }
+      });
+      var hpBefore = num(diff && diff.grid_hp_before);
+      var hpAfter = num(diff && diff.grid_hp_after);
+      if (!relevant && info.hitType === 'building' && hpBefore !== null && hpAfter !== null && hpAfter < hpBefore) {
+        relevant = true;
+        buildingHit = true;
+      }
+      if (!relevant) return;
+      shots.push({
+        actorId: txt(unit.id),
+        kind: unit.intent.kind === 'projectile' ? 'projectile' : 'melee',
+        from: { x: unit.pos.x, y: unit.pos.y },
+        to: { x: target.x, y: target.y },
+        victimId: victimId,
+        killed: killed,
+        buildingHit: buildingHit
+      });
+    });
+    return shots;
   }
-  function exposeApi() {
-    window.__ITB_REPLAY__ = {
-      get totalFrames() { return frames.length; },
-      get position() { return index + 1; },
-      goTo: function (frameNumber) { pause(); const parsed = Number(frameNumber); if (!isFinite(parsed)) return index + 1; setFrame(Math.round(parsed) - 1); return index + 1; },
-      next: function () { pause(); if (index < frames.length - 1) { index += 1; render(); } return index + 1; },
-      prev: function () { pause(); if (index > 0) { index -= 1; render(); } return index + 1; },
-      play: function () { startPlayback(); },
-      pause: function () { pause(); },
-      isPlaying: function () { return playing; }
+  function buildPlanForFrame(frame, index) {
+    var plan = { frame: frame, mode: 'plain', displayState: null, beforeState: null, afterState: null, actorId: null, actorKind: null, move: null, attack: null, victims: [], shots: [], win: false, diff: null };
+    var bi = frame && isInt(frame.board_index) && frame.board_index >= 0 && frame.board_index < boards.length ? frame.board_index : null;
+    var displayState = bi !== null && boards[bi] && isObj(boards[bi].state) ? boards[bi].state : null;
+    plan.displayState = displayState;
+    if (!frame || frame.stream !== 'engine' || !isObj(frame.engine) || !displayState) {
+      plan.beforeState = displayState;
+      return plan;
+    }
+    var ev = frame.engine;
+    var type = txt(ev.event_type);
+    var payload = isObj(ev.payload) ? ev.payload : {};
+    var diff = isObj(payload.diff) ? payload.diff : {};
+    if (type === 'sim') {
+      plan.mode = 'sim';
+      plan.beforeState = displayState;
+      plan.diff = diff;
+      plan.actorId = txt(payload.unit_id) || null;
+      var simActor = unitById(displayState, plan.actorId);
+      plan.actorKind = simActor ? unitAssetKind(simActor) : null;
+      plan.move = coord(payload.move);
+      plan.attack = coord(payload.attack);
+      plan.victims = computeVictims(displayState, payload, diff);
+      return plan;
+    }
+    var prevState = null;
+    if (bi !== null && bi > 0 && boards[bi - 1] && isObj(boards[bi - 1].state)) prevState = boards[bi - 1].state;
+    if ((type === 'act' || type === 'end') && frame.board_changed === true && prevState) {
+      plan.beforeState = prevState;
+      plan.afterState = displayState;
+      plan.diff = diff;
+      if (type === 'act') {
+        plan.mode = 'act';
+        plan.actorId = txt(payload.unit_id) || null;
+        var actor = unitById(prevState, plan.actorId);
+        plan.actorKind = actor ? unitAssetKind(actor) : null;
+        plan.move = coord(payload.move);
+        plan.attack = coord(payload.attack);
+        plan.victims = computeVictims(prevState, payload, diff);
+        if (!plan.actorId || !plan.actorKind) plan.mode = 'plain';
+      } else {
+        plan.mode = 'end';
+        plan.shots = computeEnemyShots(prevState, diff);
+        plan.win = txt(payload.outcome) === 'WIN' || txt(displayState.status) === 'WIN';
+      }
+      return plan;
+    }
+    plan.beforeState = prevState || displayState;
+    plan.afterState = displayState;
+    return plan;
+  }
+  function frameHoldMs(frame) {
+    if (!isObj(frame)) return 900;
+    if (frame.stream !== 'engine' || !isObj(frame.engine)) return 900;
+    var type = txt(frame.engine.event_type);
+    var payload = isObj(frame.engine.payload) ? frame.engine.payload : {};
+    if (type === 'sim') return 2450;
+    if (type === 'act') return coord(payload.attack) ? 2750 : coord(payload.move) ? 1700 : 1300;
+    if (type === 'end') return 2000;
+    if (type === 'error' || type === 'circuit_break') return 1500;
+    return 1200;
+  }
+  function frameBadgeText(frame, plan) {
+    if (!isObj(frame) || frame.stream !== 'engine' || !isObj(frame.engine)) return '';
+    var payload = isObj(frame.engine.payload) ? frame.engine.payload : {};
+    var type = txt(frame.engine.event_type);
+    var tags = asList(payload.new_tags);
+    if (!tags.length && isObj(payload.diff)) tags = asList(payload.diff.tags);
+    if (type === 'end' && (txt(payload.outcome) === 'WIN' || plan.win)) {
+      var score = num(overview.total_score);
+      return 'WIN' + (score !== null ? ' · ' + score + ' PTS' : '');
+    }
+    if (tags.length) return (type === 'sim' ? 'SIM 预测 · ' : '') + tags.join(' · ');
+    var deaths = isObj(payload.diff) ? asList(payload.diff.deaths) : [];
+    if (deaths.length) return '击毁 · ' + deaths.map(function (d) { return txt(d.unit_id); }).join(' · ');
+    return '';
+  }
+
+
+  function looksLikeBoardState(state) {
+    if (!isObj(state)) return false;
+    var terrain = state.terrain;
+    var units = state.units;
+    if (!Array.isArray(terrain) || terrain.length !== 6 || !Array.isArray(units)) return false;
+    for (var i = 0; i < terrain.length; i++) {
+      if (!Array.isArray(terrain[i]) || terrain[i].length !== 6) return false;
+    }
+    return true;
+  }
+  var COMPACT_HEADER_RE = /^\[TURN (\d+)\/(\d+) \| GRID_HP: (\d+)\/(\d+) \| STATUS: ([A-Z_]+)\]$/;
+  var COMPACT_TERRAIN_RE = /^TERRAIN: (.+)$/;
+  var COMPACT_MECH_RE = /^- (.+?) \((Punch|Artillery), HP=(\d+)(?:\/(\d+))?, Move=\d+\) at \((\d+),(\d+)\) \[(READY|ACTED)\]$/;
+  var COMPACT_ENEMY_RE = /^(\d+)\. (.+?) \((Melee|Projectile), HP=(\d+)(?:\/(\d+))?, Dmg=(\d+)\) at \((\d+),(\d+)\) -> Intent: (.+) \[(SAFE|THREAT: [A-Z]+!)\]$/;
+  var COMPACT_EVENT_SEQ_RE = /^\[event_seq=\d+\]$/;
+  function parseCompactTerrain(text) {
+    var terrain = [];
+    for (var x = 0; x < 6; x++) { var column = []; for (var y = 0; y < 6; y++) column.push('plain'); terrain.push(column); }
+    if (text === 'none') return terrain;
+    var labels = { Water: 'water', Mountain: 'mountain', Building: 'building' };
+    var chunks = text.split(' | ');
+    for (var i = 0; i < chunks.length; i++) {
+      var chunk = chunks[i];
+      var eq = chunk.indexOf('=');
+      if (eq < 0) return null;
+      var key = lookup(labels, chunk.slice(0, eq).trim());
+      if (!key) return null;
+      var values = chunk.slice(eq + 1);
+      var matches = values.match(/\((\d+),(\d+)\)/g);
+      if (!matches) return null;
+      for (var j = 0; j < matches.length; j++) {
+        var pair = matches[j].slice(1, -1).split(',');
+        var px = parseInt(pair[0], 10), py = parseInt(pair[1], 10);
+        if (!inBounds(px, py)) return null;
+        terrain[px][py] = key;
+      }
+    }
+    return terrain;
+  }
+  function parseCompactStatus(output) {
+    var lines = txt(output).split(/\r?\n/).map(function (line) { return line.trim(); }).filter(Boolean);
+    if (lines.length < 5) return null;
+    var header = lines[0].match(COMPACT_HEADER_RE);
+    var terrainMatch = lines[1].match(COMPACT_TERRAIN_RE);
+    if (!header || !terrainMatch || lines[2] !== 'MECHS:') return null;
+    var enemyIndex = lines.indexOf('ENEMIES (resolve in order):', 3);
+    if (enemyIndex <= 3) return null;
+    var terrain = parseCompactTerrain(terrainMatch[1]);
+    if (!terrain) return null;
+    var mechLines = lines.slice(3, enemyIndex);
+    var enemyLines = lines.slice(enemyIndex + 1);
+    if (enemyLines.length && COMPACT_EVENT_SEQ_RE.test(enemyLines[enemyLines.length - 1])) enemyLines = enemyLines.slice(0, -1);
+    if (!mechLines.length || !enemyLines.length) return null;
+    var units = [];
+    for (var i = 0; i < mechLines.length; i++) {
+      var line = mechLines[i];
+      if (line === '- none') continue;
+      var match = line.match(COMPACT_MECH_RE);
+      if (!match) return null;
+      var hp = parseInt(match[3], 10);
+      var maxHp = match[4] !== undefined ? parseInt(match[4], 10) : hp;
+      var x = parseInt(match[5], 10), y = parseInt(match[6], 10);
+      if (maxHp <= 0 || hp < 0 || hp > maxHp || !inBounds(x, y)) return null;
+      units.push({ id: match[1], side: 'mech', kind: match[2] === 'Punch' ? 'mech_a' : 'mech_b', hp: hp, max_hp: maxHp, pos: { x: x, y: y }, acted: match[7] === 'ACTED', intent: null });
+    }
+    for (var j = 0; j < enemyLines.length; j++) {
+      var enemyLine = enemyLines[j];
+      if (enemyLine === '- none') continue;
+      var em = enemyLine.match(COMPACT_ENEMY_RE);
+      if (!em) return null;
+      var ehp = parseInt(em[4], 10);
+      var emax = em[5] !== undefined ? parseInt(em[5], 10) : ehp;
+      var ex = parseInt(em[7], 10), ey = parseInt(em[8], 10);
+      if (emax <= 0 || ehp < 0 || ehp > emax || !inBounds(ex, ey)) return null;
+      var intent = null;
+      if (em[9] !== 'none') {
+        var direction = em[9].split(' ')[0].toLowerCase();
+        if (!lookup(DIR_INFO, direction)) return null;
+        intent = { order: parseInt(em[1], 10), kind: em[3] === 'Projectile' ? 'projectile' : 'melee', damage: parseInt(em[6], 10), dir: direction };
+      }
+      units.push({ id: em[2], side: 'enemy', kind: 'enemy', hp: ehp, max_hp: emax, pos: { x: ex, y: ey }, acted: false, intent: intent });
+    }
+    var state = {
+      turn: parseInt(header[1], 10), max_turns: parseInt(header[2], 10), grid_hp: parseInt(header[3], 10), grid_hp_max: parseInt(header[4], 10),
+      status: header[5], tags: [], terrain: terrain, units: units
+    };
+    return looksLikeBoardState(state) ? state : null;
+  }
+  function extractInitialStateJs(piData) {
+    if (!isObj(piData)) return null;
+    var command = commandText(isObj(piData.tool_call) ? piData.tool_call.arguments : null).toLowerCase();
+    if (command.indexOf('status') < 0) return null;
+    var output = txt(piData.output).replace(/^\s+/, '');
+    if (output.charAt(0) === '{') {
+      var parsed = null;
+      try { parsed = JSON.parse(output); } catch (error) { return null; }
+      if (!isObj(parsed) || parsed.ok === false) return null;
+      return looksLikeBoardState(parsed.state) ? parsed.state : null;
+    }
+    return parseCompactStatus(output);
+  }
+  function computeOverview(meta, score, framesArr, boardsArr) {
+    meta = isObj(meta) ? meta : {};
+    score = isObj(score) ? score : {};
+    var latestState = {};
+    for (var i = framesArr.length - 1; i >= 0; i--) {
+      var boardIndex = framesArr[i].board_index;
+      if (isInt(boardIndex) && boardIndex >= 0 && boardIndex < boardsArr.length) {
+        latestState = isObj(boardsArr[boardIndex].state) ? boardsArr[boardIndex].state : {};
+        break;
+      }
+    }
+    var engineFrames = framesArr.filter(function (frame) { return frame.stream === 'engine'; });
+    var eventTypes = engineFrames.map(function (frame) { return isObj(frame.engine) ? txt(frame.engine.event_type) : ''; });
+    var simFallback = eventTypes.filter(function (type) { return type === 'sim'; }).length;
+    var illegalFallback = eventTypes.filter(function (type) { return type === 'error'; }).length;
+    var simCalls = isInt(score.sim_calls) ? score.sim_calls : simFallback;
+    var illegalCalls = isInt(score.illegal_calls) ? score.illegal_calls : illegalFallback;
+    var tags;
+    if (Array.isArray(score.tags)) tags = score.tags.map(String);
+    else if (Array.isArray(latestState.tags)) tags = latestState.tags.map(String);
+    else {
+      tags = [];
+      engineFrames.forEach(function (frame) {
+        asList(isObj(frame.engine) ? frame.engine.tags : []).forEach(function (tag) { if (typeof tag === 'string' && tags.indexOf(tag) < 0) tags.push(tag); });
+      });
+    }
+    var units = asList(latestState.units);
+    var mechsAliveFallback = units.filter(function (unit) { return unit.side === 'mech'; }).length;
+    var enemiesAliveFallback = units.filter(function (unit) { return unit.side === 'enemy'; }).length;
+    var status = txt(score.status) || txt(latestState.status) || 'UNKNOWN';
+    var win = typeof score.win === 'boolean' ? score.win : status === 'WIN';
+    function pick(source, key, fallback) { return source[key] === undefined || source[key] === null ? fallback : source[key]; }
+    return {
+      level_id: txt(score.level_id) || txt(meta.level_id),
+      level_name: txt(latestState.level_name) || txt(score.level_name),
+      model_name: txt(score.model_name) || txt(meta.model_name),
+      seed: score.seed !== undefined ? score.seed : meta.seed,
+      session_id: txt(score.session_id) || txt(meta.session_id),
+      status: status,
+      win: win,
+      grid_hp: isInt(score.grid_hp) ? score.grid_hp : latestState.grid_hp,
+      grid_hp_max: isInt(score.grid_hp_max) ? score.grid_hp_max : latestState.grid_hp_max,
+      mechs_alive: isInt(score.mechs_alive) ? score.mechs_alive : mechsAliveFallback,
+      mechs_total: isInt(score.mechs_total) ? score.mechs_total : mechsAliveFallback,
+      enemies_alive: isInt(score.enemies_alive) ? score.enemies_alive : enemiesAliveFallback,
+      tags: tags,
+      sim_calls: simCalls,
+      illegal_calls: illegalCalls,
+      turns_used: isInt(score.turns_used) ? score.turns_used : latestState.turn,
+      max_turns: isInt(score.max_turns) ? score.max_turns : latestState.max_turns,
+      total_score: isInt(score.total_score) ? score.total_score : null,
+      score_available: Object.keys(score).length > 0,
+      engine_events: engineFrames.length,
+      pi_entries: framesArr.filter(function (frame) { return frame.stream === 'pi'; }).length,
+      duration_s: meta.duration_s,
+      l3_triggered: !!meta.l3_triggered,
+      l3_reason: txt(meta.l3_reason),
+      clock_offset_ms: pick(meta, 'clock_offset_ms', null)
     };
   }
-  function init() {
-    buildCoords();
-    renderStaticChrome();
-    buildTimeline();
-    bindControls();
-    const start = readFrameLocation();
-    index = start === null ? 0 : start;
-    render();
-    exposeApi();
+  function buildPayloadFromRecords(records, title) {
+    if (!Array.isArray(records)) throw new Error('replay records must be a list');
+    var metaData = {};
+    var summaryData = {};
+    records.forEach(function (record) {
+      if (!isObj(record)) return;
+      var stream = record.stream, kind = record.kind;
+      if (!Object.keys(metaData).length && (stream === 'meta' || kind === 'replay_meta')) metaData = isObj(record.data) ? record.data : {};
+      if (!Object.keys(summaryData).length && (stream === 'summary' || kind === 'replay_summary')) summaryData = isObj(record.data) ? record.data : {};
+    });
+    var score = isObj(summaryData.score) ? summaryData.score : null;
+    var framesArr = [];
+    var boardsArr = [];
+    var contexts = [];
+    var callContext = {};
+    var lastContext = null;
+    var latestBoardIndex = null;
+    var initialBoardIndex = null;
+    records.forEach(function (record) {
+      if (!isObj(record)) return;
+      var stream = txt(record.stream), kind = txt(record.kind);
+      if (stream === 'meta' || stream === 'summary' || kind === 'replay_meta' || kind === 'replay_summary') return;
+      var data = isObj(record.data) ? record.data : {};
+      var frameNo = framesArr.length + 1;
+      var frame = {
+        frame: frameNo, replay_seq: record.replay_seq, stream: stream || 'unknown', kind: kind || 'event', label: kind || 'event', subtitle: '',
+        ts_ms: record.ts_ms, raw_ts_ms: record.raw_ts_ms, event_seq: record.event_seq, anchor: record.anchor,
+        linked_tool_call_id: record.linked_tool_call_id, linked_tool_call: null, board_index: latestBoardIndex,
+        board_changed: false, engine: null, pi: null, agent_context_index: null
+      };
+      if (stream === 'engine') {
+        var eventType = txt(data.event_type) || 'event';
+        var payload = isObj(data.payload) ? data.payload : {};
+        var ls = engineLabelSubtitle(eventType, payload);
+        frame.label = ls[0];
+        frame.subtitle = ls[1];
+        var eng = {};
+        Object.keys(data).forEach(function (key) { if (key !== 'board_snapshot') eng[key] = data[key]; });
+        frame.engine = eng;
+        if (isObj(data.linked_tool_call)) frame.linked_tool_call = data.linked_tool_call;
+        var callId = txt(record.linked_tool_call_id);
+        var contextIndex = callId && callContext[callId] !== undefined ? callContext[callId] : lastContext;
+        frame.agent_context_index = contextIndex === undefined ? null : contextIndex;
+        var snapshot = data.board_snapshot;
+        if (looksLikeBoardState(snapshot)) {
+          boardsArr.push({ state: snapshot, origin: 'event', event_seq: data.event_seq !== undefined ? data.event_seq : record.event_seq, frame: frameNo });
+          latestBoardIndex = boardsArr.length - 1;
+          frame.board_index = latestBoardIndex;
+          frame.board_changed = true;
+        }
+      } else if (stream === 'pi') {
+        var pls = piLabelSubtitle(kind, data);
+        frame.label = pls[0];
+        frame.subtitle = pls[1];
+        var piData = {};
+        Object.keys(data).forEach(function (key) { if (key !== 'cwd') piData[key] = data[key]; });
+        frame.pi = piData;
+        if (kind === 'assistant') {
+          var toolCalls = asList(data.tool_calls);
+          if (txt(data.thinking) || txt(data.text) || toolCalls.length) {
+            var ctxIndex = contexts.length;
+            contexts.push({ index: ctxIndex, frame: frameNo, thinking: txt(data.thinking) || null, text: txt(data.text) || null, tool_calls: toolCalls });
+            toolCalls.forEach(function (call) { var id = txt(isObj(call) ? call.id : ''); if (id) callContext[id] = ctxIndex; });
+            lastContext = ctxIndex;
+            frame.agent_context_index = ctxIndex;
+          } else if (lastContext !== null) {
+            frame.agent_context_index = lastContext;
+          }
+        } else if (kind === 'tool_result') {
+          if (isObj(data.tool_call)) frame.linked_tool_call = data.tool_call;
+          var resultCallId = txt(data.tool_call_id) || txt(record.linked_tool_call_id);
+          var resultContext = resultCallId && callContext[resultCallId] !== undefined ? callContext[resultCallId] : lastContext;
+          frame.agent_context_index = resultContext === undefined ? null : resultContext;
+          if (latestBoardIndex === null && initialBoardIndex === null) {
+            var initial = extractInitialStateJs(data);
+            if (initial) {
+              boardsArr.push({ state: initial, origin: 'status', event_seq: frame.event_seq, frame: frameNo });
+              initialBoardIndex = boardsArr.length - 1;
+              latestBoardIndex = initialBoardIndex;
+              frame.board_index = initialBoardIndex;
+            }
+          }
+        }
+      } else {
+        frame.label = kind || 'record';
+        frame.subtitle = 'replay record';
+      }
+      if (frame.board_index === null && latestBoardIndex !== null) frame.board_index = latestBoardIndex;
+      framesArr.push(frame);
+    });
+    if (!framesArr.length) throw new Error('replay has no playable frames');
+    if (initialBoardIndex !== null) {
+      framesArr.forEach(function (frame) { if (frame.board_index === null) frame.board_index = initialBoardIndex; });
+    }
+    var metaView = {};
+    Object.keys(metaData).forEach(function (key) { if (key !== 'engine_events_path' && key !== 'pi_session_path') metaView[key] = metaData[key]; });
+    var summaryView = {};
+    Object.keys(summaryData).forEach(function (key) { if (key !== 'parse_errors') summaryView[key] = summaryData[key]; });
+    if (Array.isArray(summaryData.parse_errors) && summaryData.parse_errors.length) summaryView.parse_error_count = summaryData.parse_errors.length;
+    var ov = computeOverview(metaView, score, framesArr, boardsArr);
+    return { schema_version: 1, title: txt(title) || 'ITB Replay', meta: metaView, summary: summaryView, overview: ov, contexts: contexts, frames: framesArr, boards: boardsArr };
   }
+  function normalizeImportedPayload(payloadValue, filename) {
+    if (!isObj(payloadValue)) throw new Error('回放 JSON 不是对象');
+    if (!Array.isArray(payloadValue.frames) || !payloadValue.frames.length) throw new Error('回放 JSON 缺少可播放帧');
+    payloadValue.title = txt(payloadValue.title) || txt(filename) || 'ITB Replay';
+    payloadValue.frames = payloadValue.frames.filter(isObj);
+    if (!payloadValue.frames.length) throw new Error('回放 JSON 缺少可播放帧');
+    if (!Array.isArray(payloadValue.boards)) payloadValue.boards = [];
+    payloadValue.boards = payloadValue.boards.filter(isObj);
+    if (!isObj(payloadValue.meta)) payloadValue.meta = {};
+    if (!isObj(payloadValue.summary)) payloadValue.summary = {};
+    var computed = computeOverview(payloadValue.meta, payloadValue.summary.score, payloadValue.frames, payloadValue.boards);
+    payloadValue.overview = Object.assign(computed, isObj(payloadValue.overview) ? payloadValue.overview : {});
+    if (!Array.isArray(payloadValue.contexts)) payloadValue.contexts = [];
+    return payloadValue;
+  }
+  function parseImportedText(text, filename) {
+    var trimmed = txt(text).trim();
+    if (!trimmed) throw new Error('文件为空');
+    var records = null;
+    if (trimmed.charAt(0) === '{' || trimmed.charAt(0) === '[') {
+      var parsed = null;
+      try { parsed = JSON.parse(trimmed); } catch (error) { parsed = null; }
+      if (parsed !== null) {
+        if (Array.isArray(parsed)) records = parsed;
+        else if (isObj(parsed) && Array.isArray(parsed.frames)) return normalizeImportedPayload(parsed, filename);
+        else if (isObj(parsed) && (parsed.stream || parsed.kind)) records = [parsed];
+        else throw new Error('JSON 不是有效的回放数据');
+      }
+    }
+    if (!records) {
+      records = [];
+      trimmed.split(/\r?\n/).forEach(function (line) {
+        var stripped = line.trim();
+        if (!stripped) return;
+        try {
+          var obj = JSON.parse(stripped);
+          if (isObj(obj)) records.push(obj);
+        } catch (error) { return; }
+      });
+    }
+    if (!records.length) throw new Error('未找到可解析的 JSONL 回放记录');
+    return buildPayloadFromRecords(records, filename || 'ITB Replay');
+  }
+
+
+  function buildTimelineList() {
+    clear(elTimelineList);
+    timelineItems = [];
+    frames.forEach(function (frame, index) {
+      var button = el('button', 'timeline-item');
+      button.type = 'button';
+      button.setAttribute('data-index', String(index));
+      var number = el('span', 'timeline-index', String(index + 1));
+      var main = el('div', 'timeline-main');
+      var labelRow = el('div', 'timeline-label-row');
+      var dot = el('span', 'stream-dot ' + (frame.stream === 'engine' ? 'engine' : frame.stream === 'pi' ? 'pi' : 'other'));
+      var label = el('span', 'timeline-label', txt(frame.label) || txt(frame.kind) || 'event');
+      labelRow.appendChild(dot);
+      labelRow.appendChild(label);
+      main.appendChild(labelRow);
+      main.appendChild(el('div', 'timeline-sub', txt(frame.subtitle) || frameDescription(frame)));
+      var seq = el('span', 'timeline-seq', isInt(frame.event_seq) ? '#' + frame.event_seq : (isInt(frame.replay_seq) ? 'r' + frame.replay_seq : ''));
+      button.appendChild(number);
+      button.appendChild(main);
+      button.appendChild(seq);
+      button.addEventListener('click', function () {
+        setPlaying(false);
+        goToFrame(index, { animate: false, force: true });
+      });
+      elTimelineList.appendChild(button);
+      timelineItems.push(button);
+    });
+    elTimelineCount.textContent = String(frames.length);
+    updateTimelineActive();
+  }
+  function updateTimelineActive() {
+    timelineItems.forEach(function (item, index) {
+      var active = index === currentFrameIdx;
+      item.classList.toggle('is-active', active);
+      if (active) item.setAttribute('aria-current', 'step');
+      else item.removeAttribute('aria-current');
+    });
+    if (elDrawer && elDrawer.classList.contains('open') && detailTab === 'timeline' && timelineItems[currentFrameIdx] && timelineItems[currentFrameIdx].scrollIntoView) {
+      timelineItems[currentFrameIdx].scrollIntoView({ block: 'nearest' });
+    }
+  }
+  function setDetailTab(tab) {
+    if (tab !== 'timeline' && tab !== 'details' && tab !== 'board') return;
+    detailTab = tab;
+    [[elTabTimeline, 'timeline'], [elTabDetails, 'details'], [elTabBoard, 'board']].forEach(function (pair) {
+      var active = pair[1] === tab;
+      pair[0].classList.toggle('is-active', active);
+      pair[0].setAttribute('aria-selected', active ? 'true' : 'false');
+    });
+    elPanelTimeline.classList.toggle('hidden', tab !== 'timeline');
+    elPanelDetails.classList.toggle('hidden', tab !== 'details');
+    elPanelBoard.classList.toggle('hidden', tab !== 'board');
+    if (tab === 'timeline') updateTimelineActive();
+  }
+  function toggleDrawer(open) {
+    var next = open === undefined ? !elDrawer.classList.contains('open') : !!open;
+    elDrawer.classList.toggle('open', next);
+    elBtnTimeline.setAttribute('aria-expanded', next ? 'true' : 'false');
+    elBtnTimeline.classList.toggle('is-on', next);
+    document.body.classList.toggle('drawer-open', next);
+    if (next) updateTimelineActive();
+  }
+  function detailSection(title) {
+    var section = el('section', 'detail-section');
+    section.appendChild(el('h3', '', title));
+    return section;
+  }
+  function detailList(items) {
+    var list = el('ul', 'detail-list');
+    items.forEach(function (item) {
+      var li = el('li');
+      if (Array.isArray(item)) {
+        li.appendChild(el('strong', '', item[0]));
+        li.appendChild(document.createTextNode(item[1] || ''));
+      } else {
+        li.textContent = item;
+      }
+      list.appendChild(li);
+    });
+    return list;
+  }
+  function rawDetails(summary, data) {
+    var details = el('details', 'detail-raw');
+    details.appendChild(el('summary', '', summary));
+    details.appendChild(el('pre', 'detail-pre', prettyJson(data)));
+    return details;
+  }
+  function renderFrameDetails(frame) {
+    clear(elFrameDetails);
+    if (!isObj(frame)) { elFrameDetails.appendChild(el('div', 'detail-empty', '没有帧数据。')); return; }
+    var badges = el('div', 'detail-badges');
+    if (frame.stream === 'engine') badges.appendChild(el('span', 'badge engine', 'ENGINE'));
+    else if (frame.stream === 'pi') badges.appendChild(el('span', 'badge model', 'MODEL'));
+    else badges.appendChild(el('span', 'badge', streamLabel(frame.stream)));
+    if (frame.kind) badges.appendChild(el('span', 'badge', String(frame.kind).replace(/_/g, ' ').toUpperCase()));
+    if (isInt(frame.event_seq)) badges.appendChild(el('span', 'badge engine', 'event_seq=' + frame.event_seq));
+    if (isObj(frame.linked_tool_call) && frame.linked_tool_call.name) badges.appendChild(el('span', 'badge model', txt(frame.linked_tool_call.name)));
+    elFrameDetails.appendChild(badges);
+    elFrameDetails.appendChild(el('h2', 'detail-label', txt(frame.label) || txt(frame.kind) || 'event'));
+    elFrameDetails.appendChild(el('p', 'detail-subtitle', txt(frame.subtitle) || frameDescription(frame)));
+    elFrameDetails.appendChild(el('div', 'detail-command', frameCommand(frame)));
+    if (frame.stream === 'engine' && isObj(frame.engine)) {
+      var payload = isObj(frame.engine.payload) ? frame.engine.payload : {};
+      var eventType = txt(frame.engine.event_type);
+      if (txt(payload.thought)) {
+        var thought = el('div', 'detail-section');
+        thought.appendChild(el('h3', '', '模型思考 / 行动说明'));
+        thought.appendChild(el('div', 'thought-callout', payload.thought));
+        elFrameDetails.appendChild(thought);
+      }
+      if (eventType === 'error' || eventType === 'circuit_break') {
+        var errSection = detailSection(eventType === 'error' ? '请求错误' : '熔断 / 终止');
+        var items = [];
+        if (txt(payload.endpoint)) items.push(['接口：', payload.endpoint]);
+        if (txt(payload.reason)) items.push(['原因：', payload.reason]);
+        if (txt(payload.message)) items.push(['消息：', payload.message]);
+        if (txt(payload.raw_body)) items.push(['请求体：', payload.raw_body]);
+        if (payload.raw_body !== undefined) errSection.appendChild(el('pre', 'detail-pre is-error', txt(payload.raw_body)));
+        errSection.appendChild(detailList(items));
+        elFrameDetails.appendChild(errSection);
+      }
+      if (isObj(payload.diff)) {
+        var diff = payload.diff;
+        var diffSection = detailSection('棋盘差异 diff');
+        var diffItems = [];
+        asList(diff.damage).forEach(function (entry) {
+          if (!isObj(entry)) return;
+          diffItems.push([txt(entry.unit_id) + '：', ' -' + (entry.damage || 0) + ' HP（' + entry.hp_before + '→' + entry.hp_after + '）' + (entry.killed ? ' · 击毁' : '') + ' · ' + coordText(entry.from)]);
+        });
+        asList(diff.displacements).forEach(function (entry) {
+          if (!isObj(entry)) return;
+          diffItems.push([txt(entry.unit_id) + '：', ' 位移 ' + coordText(entry.from) + ' → ' + coordText(entry.to)]);
+        });
+        asList(diff.deaths).forEach(function (entry) {
+          if (!isObj(entry)) return;
+          diffItems.push([txt(entry.unit_id) + '：', ' 阵亡于 ' + coordText(entry.pos)]);
+        });
+        if (diff.grid_hp_before !== undefined) diffItems.push(['电网 HP：', ' ' + diff.grid_hp_before + ' → ' + diff.grid_hp_after]);
+        var diffTags = asList(payload.new_tags).length ? asList(payload.new_tags) : asList(diff.tags);
+        if (diffTags.length) diffItems.push(['新标签：', ' ' + diffTags.join(', ')]);
+        if (diff.threat_building_before !== undefined) diffItems.push(['威胁建筑：', ' ' + diff.threat_building_before + ' → ' + diff.threat_building_after + (asList(diff.threat_ids_before).length || asList(diff.threat_ids_after).length ? '（' + asList(diff.threat_ids_before).join(', ') + ' → ' + asList(diff.threat_ids_after).join(', ') + '）' : '')]);
+        if (!diffItems.length) diffItems.push(['无棋盘差异', '（预演或未改变棋局）']);
+        diffSection.appendChild(detailList(diffItems));
+        elFrameDetails.appendChild(diffSection);
+      }
+      if (txt(payload.outcome)) {
+        var outcomeSection = detailSection('回合结算');
+        outcomeSection.appendChild(detailList([['结果：', ' ' + payload.outcome]]));
+        elFrameDetails.appendChild(outcomeSection);
+      }
+      elFrameDetails.appendChild(rawDetails('查看引擎原始 JSON', frame.engine));
+    } else if (frame.stream === 'pi' && isObj(frame.pi)) {
+      var pi = frame.pi;
+      if (frame.kind === 'assistant') {
+        if (txt(pi.thinking)) {
+          var thinkSection = detailSection('模型思考');
+          var thinkPre = el('div', 'detail-pre', pi.thinking);
+          thinkSection.appendChild(thinkPre);
+          elFrameDetails.appendChild(thinkSection);
+        }
+        if (txt(pi.text)) {
+          var textSection = detailSection('模型输出');
+          textSection.appendChild(el('div', 'thought-callout', pi.text));
+          elFrameDetails.appendChild(textSection);
+        }
+        var calls = asList(pi.tool_calls);
+        if (calls.length) {
+          var callsSection = detailSection('工具调用');
+          calls.forEach(function (call) {
+            if (!isObj(call)) return;
+            callsSection.appendChild(el('div', 'detail-subtitle', (txt(call.name) || 'tool') + (call.id ? ' · ' + call.id : '')));
+            var cmd = commandText(call.arguments);
+            callsSection.appendChild(el('div', 'detail-command', cmd || prettyJson(call.arguments)));
+          });
+          elFrameDetails.appendChild(callsSection);
+        }
+        var metaItems = [];
+        if (txt(pi.model)) metaItems.push(['模型：', ' ' + pi.model]);
+        if (txt(pi.provider)) metaItems.push(['提供方：', ' ' + pi.provider]);
+        if (txt(pi.stop_reason)) metaItems.push(['停止原因：', ' ' + pi.stop_reason]);
+        if (isObj(pi.usage)) metaItems.push(['用量：', ' ' + prettyJson(pi.usage)]);
+        if (metaItems.length) {
+          var metaSection = detailSection('模型元数据');
+          metaSection.appendChild(detailList(metaItems));
+          elFrameDetails.appendChild(metaSection);
+        }
+      } else if (frame.kind === 'tool_result') {
+        var toolSection = detailSection('工具输出');
+        var toolItems = [];
+        if (txt(pi.tool_name)) toolItems.push(['工具：', ' ' + pi.tool_name]);
+        if (isObj(frame.linked_tool_call)) {
+          var cmd2 = commandText(frame.linked_tool_call.arguments);
+          if (cmd2) toolItems.push(['命令：', ' ' + cmd2]);
+        }
+        if (toolItems.length) toolSection.appendChild(detailList(toolItems));
+        toolSection.appendChild(el('pre', 'detail-pre' + (pi.is_error ? ' is-error' : ''), txt(pi.output) || '（无输出）'));
+        elFrameDetails.appendChild(toolSection);
+      } else if (frame.kind === 'user') {
+        var userSection = detailSection('用户输入');
+        userSection.appendChild(el('div', 'detail-pre', txt(pi.text) || ''));
+        elFrameDetails.appendChild(userSection);
+      } else if (frame.kind === 'session_header') {
+        var headerSection = detailSection('会话');
+        headerSection.appendChild(detailList([['会话 ID：', ' ' + txt(pi.session_id)], ['版本：', ' ' + txt(pi.version)]]));
+        elFrameDetails.appendChild(headerSection);
+      }
+      elFrameDetails.appendChild(rawDetails('查看模型事件原始 JSON', frame.pi));
+    } else {
+      var fallback = detailSection('帧信息');
+      fallback.appendChild(detailList([['流：', ' ' + streamLabel(frame.stream)], ['类型：', ' ' + txt(frame.kind)], ['描述：', ' ' + frameDescription(frame)]]));
+      elFrameDetails.appendChild(fallback);
+    }
+    if (Array.isArray(frame.agent_context_index) || isInt(frame.agent_context_index)) {
+      var contextSection = detailSection('上下文关联');
+      contextSection.appendChild(detailList([['agent_context_index：', ' ' + frame.agent_context_index], ['linked_tool_call_id：', ' ' + (txt(frame.linked_tool_call_id) || '—')]]));
+      elFrameDetails.appendChild(contextSection);
+    }
+  }
+  function renderBoardRoster(state) {
+    clear(elBoardRoster);
+    if (!isObj(state)) {
+      elBoardRoster.appendChild(el('div', 'detail-empty', '当前帧没有棋盘快照。继续播放或导入包含棋盘快照的回放。'));
+      return;
+    }
+    var overviewRow = el('div', 'roster-overview');
+    var statusBadge = el('span', 'badge good', txt(state.status) || 'UNKNOWN');
+    var gridBadge = el('span', 'badge', '电网 ' + (state.grid_hp !== undefined ? state.grid_hp + '/' + state.grid_hp_max : '—'));
+    var turnBadge = el('span', 'badge', '回合 ' + (state.turn !== undefined ? state.turn + '/' + state.max_turns : '—'));
+    overviewRow.appendChild(statusBadge);
+    overviewRow.appendChild(gridBadge);
+    overviewRow.appendChild(turnBadge);
+    elBoardRoster.appendChild(overviewRow);
+    var tagRow = el('div', 'tag-row');
+    renderTags(tagRow, state.tags);
+    elBoardRoster.appendChild(tagRow);
+    var units = unitsFromState(state);
+    [['mech', '机甲'], ['enemy', '敌方单位']].forEach(function (group) {
+      var groupUnits = units.filter(function (unit) { return unit.side === group[0]; });
+      var wrap = el('div', 'roster-group');
+      var title = el('div', 'roster-group-title');
+      title.appendChild(el('span', '', group[1]));
+      title.appendChild(el('span', 'count-pill', String(groupUnits.length)));
+      wrap.appendChild(title);
+      if (!groupUnits.length) {
+        wrap.appendChild(el('div', 'detail-empty', '无'));
+      }
+      var list = el('div', 'roster-units');
+      groupUnits.forEach(function (unit) {
+        var card = el('div', 'roster-unit' + (unit.side === 'enemy' ? ' enemy' : ''));
+        var row = el('div', 'roster-row');
+        row.appendChild(el('span', 'roster-name', txt(unit.id) || 'unit'));
+        row.appendChild(el('span', 'roster-pos', coordText(unit.pos)));
+        card.appendChild(row);
+        var meta = el('div', 'roster-meta');
+        meta.appendChild(el('strong', '', unitKindLabel(unit)));
+        meta.appendChild(document.createTextNode(' · ' + (unit.acted ? '已行动' : '待命')));
+        card.appendChild(meta);
+        var hpRow = el('div', 'hp-row');
+        hpRow.appendChild(el('span', '', 'HP ' + (unit.hp !== undefined ? unit.hp + '/' + unit.max_hp : '—')));
+        var bar = el('span', 'hp-bar');
+        var fill = el('span');
+        fill.style.width = hpPercent(unit.hp, unit.max_hp) + '%';
+        bar.appendChild(fill);
+        hpRow.appendChild(bar);
+        card.appendChild(hpRow);
+        if (unit.side === 'enemy') card.appendChild(el('div', 'roster-meta', intentSummary(state, unit)));
+        list.appendChild(card);
+      });
+      wrap.appendChild(list);
+      elBoardRoster.appendChild(wrap);
+    });
+  }
+
+
+  var quadZoom = 1.0;
+  var lastTime = performance.now();
+  var elapsed = 0;
+
+  function tagsUpTo(index) {
+    var collected = [];
+    frames.forEach(function (frame, i) {
+      if (i > index || !isObj(frame) || frame.stream !== 'engine' || !isObj(frame.engine)) return;
+      var payload = isObj(frame.engine.payload) ? frame.engine.payload : {};
+      var list = asList(payload.new_tags);
+      if (!list.length && isObj(payload.diff)) list = asList(payload.diff.tags);
+      list.forEach(function (tag) { if (typeof tag === 'string' && collected.indexOf(tag) < 0) collected.push(tag); });
+    });
+    return collected;
+  }
+  function updateHeader(payloadValue) {
+    var title = txt(payloadValue && payloadValue.title) || 'ITB Replay';
+    document.title = title;
+    elTitle.textContent = title;
+    var ov = isObj(payloadValue && payloadValue.overview) ? payloadValue.overview : {};
+    var modelBits = [txt(ov.model_name), txt(ov.level_name)].filter(Boolean).join(' · ');
+    elHudModel.textContent = modelBits || '3D Voxel Replay';
+  }
+  function payloadForScenarioKey(key) {
+    if (key === 'current') return replayPayload;
+    if (key === 'imported') return importedPayload;
+    if (key.indexOf('demo:') === 0) {
+      var id = key.slice(5);
+      for (var i = 0; i < demoScenarios.length; i++) {
+        if (demoScenarios[i].id === id) return demoScenarios[i].payload;
+      }
+    }
+    return null;
+  }
+  function populateScenarioSelect() {
+    clear(elScenarioSelect);
+    var currentLabel = '当前回放';
+    var currentLevel = txt(overview.level_id);
+    if (currentLevel) currentLabel += ' · ' + currentLevel;
+    var currentOption = document.createElement('option');
+    currentOption.value = 'current';
+    currentOption.textContent = currentLabel;
+    elScenarioSelect.appendChild(currentOption);
+    if (demoScenarios.length) {
+      var group = document.createElement('optgroup');
+      group.label = '内置演示关卡';
+      demoScenarios.forEach(function (scenario) {
+        var option = document.createElement('option');
+        option.value = 'demo:' + scenario.id;
+        option.textContent = txt(scenario.title) || scenario.id;
+        group.appendChild(option);
+      });
+      elScenarioSelect.appendChild(group);
+    }
+    if (importedPayload) {
+      var importOption = document.createElement('option');
+      importOption.value = 'imported';
+      importOption.textContent = importOptionLabel || '导入的回放';
+      elScenarioSelect.appendChild(importOption);
+    }
+    if (!payloadForScenarioKey(currentScenarioKey)) currentScenarioKey = 'current';
+    elScenarioSelect.value = currentScenarioKey;
+  }
+  function loadScenario(key) {
+    var next = payloadForScenarioKey(key);
+    if (!next) return;
+    currentScenarioKey = key;
+    activePayload = next;
+    frames = asList(next.frames).filter(isObj);
+    boards = asList(next.boards).filter(isObj);
+    overview = isObj(next.overview) ? next.overview : {};
+    currentFrameIdx = 0;
+    isPlaying = false;
+    playAccumulator = 0;
+    currentThought = null;
+    clearTimeout(badgeTimer);
+    clear(elBadgeHost);
+    elThoughtBubble.style.opacity = '0';
+    updateHeader(next);
+    populateScenarioSelect();
+    updatePlayButton();
+    buildTimelineList();
+    handleResize();
+    goToFrame(0, { animate: false, force: true });
+  }
+  function updateViewModeButtons() {
+    var single = viewMode === 'single';
+    elBtnSingle.classList.toggle('is-active', single);
+    elBtnQuad.classList.toggle('is-active', !single);
+    elBtnSingle.setAttribute('aria-pressed', single ? 'true' : 'false');
+    elBtnQuad.setAttribute('aria-pressed', single ? 'false' : 'true');
+  }
+  function updatePlayButton() {
+    elBtnPlay.textContent = isPlaying ? '⏸ 暂停' : '▶ 播放';
+  }
+  function markAudioGesture() {
+    hasAudioGesture = true;
+    ensureAudio();
+  }
+  function initRenderer() {
+    if (!HAS_THREE) {
+      glFailed = true;
+      setStageError('three.js 未内联，无法初始化 3D 场景。');
+      return;
+    }
+    try {
+      renderer = new THREE.WebGLRenderer({ canvas: canvas, antialias: true, alpha: true, preserveDrawingBuffer: true });
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+      renderer.shadowMap.enabled = true;
+      renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+      sceneBoards = [new VoxelBoardScene()];
+      applySingleCamera();
+      handleResize();
+    } catch (error) {
+      glFailed = true;
+      renderer = null;
+      sceneBoards = [];
+      setStageError('WebGL 初始化失败：' + (error && error.message || error));
+    }
+  }
+  function setStageError(message) {
+    if (!elStageEmpty) return;
+    var titleNode = elStageEmpty.querySelector('strong');
+    var pNode = elStageEmpty.querySelector('p');
+    if (titleNode) titleNode.textContent = '3D 渲染不可用';
+    if (pNode) pNode.textContent = message;
+    elStageEmpty.classList.remove('hidden');
+  }
+  function ensureQuadBoards() {
+    if (!renderer || !HAS_THREE) return;
+    while (sceneBoards.length < 4) sceneBoards.push(new VoxelBoardScene());
+    quadBoardsReady = true;
+  }
+  function applySingleCamera() {
+    var board = sceneBoards[0];
+    if (!board) return;
+    board.camYaw = singleCamera.yaw;
+    board.camElev = singleCamera.elev;
+    board.camZoom = singleCamera.zoom;
+    board.camDist = SINGLE_CAMERA.dist;
+  }
+  function applyQuadPresets() {
+    for (var i = 0; i < 4; i++) {
+      var board = sceneBoards[i];
+      if (!board) continue;
+      var preset = QUAD_PRESETS[i];
+      board.camYaw = preset.yaw + quadYawOffset;
+      board.camElev = preset.elev;
+      board.camDist = preset.dist;
+      board.camZoom = preset.zoom * quadZoom;
+    }
+  }
+  function handleResize() {
+    if (!renderer) return;
+    var width = stageWrap.clientWidth || window.innerWidth;
+    var height = stageWrap.clientHeight || 400;
+    renderer.setSize(width, height, false);
+    if (viewMode === 'single') {
+      if (sceneBoards[0]) sceneBoards[0].updateCamera(width / Math.max(1, height));
+    } else {
+      var halfAspect = (width / 2) / Math.max(1, height / 2);
+      for (var i = 0; i < 4; i++) if (sceneBoards[i]) sceneBoards[i].updateCamera(halfAspect);
+    }
+  }
+  function setViewMode(mode) {
+    if (isRecording) return;
+    if (mode !== 'single' && mode !== 'quad') return;
+    if (viewMode === 'single' && mode === 'quad' && sceneBoards[0]) {
+      singleCamera.yaw = sceneBoards[0].camYaw;
+      singleCamera.elev = sceneBoards[0].camElev;
+      singleCamera.zoom = sceneBoards[0].camZoom;
+    }
+    viewMode = mode;
+    updateViewModeButtons();
+    if (mode === 'quad') {
+      if (renderer) { ensureQuadBoards(); applyQuadPresets(); }
+      elSingleHud.classList.add('hidden');
+      elQuadOverlay.classList.remove('hidden');
+    } else {
+      if (renderer) applySingleCamera();
+      elSingleHud.classList.remove('hidden');
+      elQuadOverlay.classList.add('hidden');
+    }
+    handleResize();
+    if (frames.length) goToFrame(currentFrameIdx, { animate: false, force: true });
+  }
+  function rotateAllCameras(delta) {
+    if (isRecording) return;
+    if (viewMode === 'single') {
+      if (!sceneBoards[0]) return;
+      sceneBoards[0].camYaw += delta;
+      singleCamera.yaw = sceneBoards[0].camYaw;
+      handleResize();
+    } else {
+      quadYawOffset += delta;
+      if (renderer) { applyQuadPresets(); handleResize(); }
+    }
+  }
+  function resetCameras() {
+    if (isRecording) return;
+    if (viewMode === 'single') {
+      singleCamera = { yaw: SINGLE_CAMERA.yaw, elev: SINGLE_CAMERA.elev, zoom: SINGLE_CAMERA.zoom };
+      if (renderer) { applySingleCamera(); handleResize(); }
+    } else {
+      quadYawOffset = 0;
+      quadZoom = 1.0;
+      if (renderer) { applyQuadPresets(); handleResize(); }
+    }
+  }
+  function updateHud(frame, plan) {
+    var state = plan && isObj(plan.displayState) ? plan.displayState : null;
+    var levelId = txt(overview.level_id), levelName = txt(overview.level_name);
+    elHudLevel.textContent = (levelId || 'ITB Replay') + (levelName && levelName !== levelId ? ' · ' + levelName : '');
+    var status = state ? txt(state.status) : '';
+    if (!status) status = txt(overview.status) || 'UNKNOWN';
+    setStatusPill(elHudStatus, status);
+    elHudGridHp.textContent = state && state.grid_hp !== undefined ? String(state.grid_hp) + '/' + String(state.grid_hp_max) : (num(overview.grid_hp) !== null ? String(overview.grid_hp) + '/' + String(overview.grid_hp_max) : '—');
+    var simFrames = frames.filter(function (f) { return f && f.stream === 'engine' && isObj(f.engine) && txt(f.engine.event_type) === 'sim'; });
+    var simCount = 0;
+    for (var i = 0; i <= currentFrameIdx && i < frames.length; i++) {
+      var f = frames[i];
+      if (f && f.stream === 'engine' && isObj(f.engine) && txt(f.engine.event_type) === 'sim') simCount += 1;
+    }
+    if (!simFrames.length && isInt(overview.sim_calls)) simCount = overview.sim_calls;
+    elHudSims.textContent = String(simCount);
+    elHudScore.textContent = num(overview.total_score) !== null ? String(overview.total_score) : '—';
+    renderTags(elHudTags, state && Array.isArray(state.tags) ? state.tags : tagsUpTo(currentFrameIdx));
+    elHudModel.textContent = txt(overview.model_name) || '—';
+    elHudStepCount.textContent = frames.length ? (currentFrameIdx + 1) + ' / ' + frames.length : '0 / 0';
+    var seq = null;
+    if (frame && isObj(frame.engine) && isInt(frame.engine.event_seq)) seq = frame.engine.event_seq;
+    else if (frame && isInt(frame.event_seq)) seq = frame.event_seq;
+    elHudSeq.textContent = seq !== null ? '[event_seq=' + seq + ']' : '[event_seq=—]';
+    elHudStep.textContent = frame ? 'STEP ' + (currentFrameIdx + 1) + ' / ' + frames.length + ' · ' + streamLabel(frame.stream) + (frame.kind ? ' · ' + String(frame.kind).replace(/_/g, ' ').toUpperCase() : '') : 'STEP 0 / 0';
+    elHudCmd.textContent = frame ? frameCommand(frame) : '—';
+    elHudDesc.textContent = frame ? frameDescription(frame) : '没有可播放帧。';
+  }
+  function updateThoughtBubbleContent(frame, state) {
+    currentThought = frameThought(frame, state);
+    if (currentThought) {
+      elThoughtActor.textContent = currentThought.actor || '';
+      elThoughtText.textContent = currentThought.text || '';
+    } else {
+      elThoughtActor.textContent = '';
+      elThoughtText.textContent = '';
+      elThoughtBubble.style.opacity = '0';
+    }
+  }
+  function updateThoughtBubblePosition() {
+    if (!renderer || viewMode !== 'single' || isRecording || !currentThought || !sceneBoards[0]) {
+      if (elThoughtBubble) elThoughtBubble.style.opacity = '0';
+      return;
+    }
+    var mesh = sceneBoards[0].unitMeshes.get(currentThought.actorId);
+    if (!mesh) { elThoughtBubble.style.opacity = '0'; return; }
+    var v = new THREE.Vector3();
+    mesh.getWorldPosition(v);
+    v.y += 1.12;
+    v.project(sceneBoards[0].camera);
+    if (v.z < -1 || v.z > 1) { elThoughtBubble.style.opacity = '0'; return; }
+    var rect = stageWrap.getBoundingClientRect();
+    var sx = (v.x * 0.5 + 0.5) * rect.width;
+    var sy = (-v.y * 0.5 + 0.5) * rect.height;
+    elThoughtBubble.style.left = Math.max(132, Math.min(rect.width - 132, sx)) + 'px';
+    elThoughtBubble.style.top = Math.max(78, Math.min(rect.height - 24, sy)) + 'px';
+    elThoughtBubble.style.opacity = '1';
+  }
+  function updateQuadHud(frame, state) {
+    var status = state ? txt(state.status) : (txt(overview.status) || 'UNKNOWN');
+    var grid = state && state.grid_hp !== undefined ? state.grid_hp + '/' + state.grid_hp_max : (num(overview.grid_hp) !== null ? overview.grid_hp + '/' + overview.grid_hp_max : '—');
+    var score = num(overview.total_score) !== null ? String(overview.total_score) : '—';
+    for (var i = 0; i < 4; i++) {
+      var nameNode = byId('q-name-' + i);
+      if (nameNode) nameNode.textContent = QUAD_PRESETS[i].name;
+      var statusNode = byId('q-status-' + i);
+      if (statusNode) statusNode.textContent = status === 'WIN' ? 'WIN' : 'STEP ' + (currentFrameIdx + 1) + '/' + frames.length;
+      var thoughtNode = byId('q-thought-' + i);
+      if (thoughtNode) thoughtNode.textContent = currentThought ? currentThought.text : (frame ? frameCommand(frame) : '—');
+      var metricsNode = byId('q-metrics-' + i);
+      if (metricsNode) metricsNode.textContent = '电网 ' + grid + ' · 分 ' + score + ' · ' + status;
+    }
+  }
+  function updateAllForFrame(frame, plan) {
+    var state = plan && isObj(plan.displayState) ? plan.displayState : null;
+    updateHud(frame, plan);
+    renderFrameDetails(frame);
+    renderBoardRoster(state);
+    updateTimelineActive();
+    updateThoughtBubbleContent(frame, state);
+    updateQuadHud(frame, state);
+  }
+  function spawnBadgeForFrame(frame, plan) {
+    clearTimeout(badgeTimer);
+    clear(elBadgeHost);
+    var text = frameBadgeText(frame, plan);
+    if (!text || viewMode !== 'single' || isRecording) return;
+    var delay = plan.mode === 'act' ? (plan.actorKind === 'mech_b' ? 1150 : 900) : plan.mode === 'end' ? 780 : 120;
+    badgeTimer = setTimeout(function () {
+      if (isRecording || viewMode !== 'single') return;
+      clear(elBadgeHost);
+      elBadgeHost.appendChild(el('div', 'badge-popup', '★ ' + text));
+    }, delay / Math.max(0.25, playbackSpeed));
+  }
+  function goToFrame(index, options) {
+    options = options || {};
+    clearTimeout(badgeTimer);
+    if (!frames.length) {
+      currentFrameIdx = 0;
+      if (renderer && sceneBoards[0]) sceneBoards[0].setEmpty(true);
+      currentThought = null;
+      elThoughtBubble.style.opacity = '0';
+      elSlider.max = '0';
+      elSlider.value = '0';
+      elFrameLabel.textContent = '0 / 0';
+      elStageEmpty.classList.toggle('hidden', !glFailed);
+      var emptyPlan = { displayState: null, mode: 'plain', victims: [], shots: [], win: false };
+      updateAllForFrame(null, emptyPlan);
+      return;
+    }
+    index = clamp(Math.round(index), 0, frames.length - 1);
+    var forward = index === currentFrameIdx + 1;
+    var animate = options.animate === true;
+    if (animate && !options.forceAnimate && !forward && !(options.replayCurrent && index === currentFrameIdx)) animate = false;
+    currentFrameIdx = index;
+    var frame = frames[index];
+    var plan = buildPlanForFrame(frame, index);
+    lastPlan = plan;
+    var playAudio = animate && soundEnabled && hasAudioGesture && !isRecording;
+    if (renderer) {
+      if (viewMode === 'single') {
+        if (sceneBoards[0]) sceneBoards[0].applyPlan(plan, animate, playAudio);
+      } else {
+        ensureQuadBoards();
+        applyQuadPresets();
+        for (var i = 0; i < 4; i++) {
+          if (sceneBoards[i]) sceneBoards[i].applyPlan(plan, animate, i === 0 ? playAudio : false);
+        }
+      }
+    }
+    elSlider.max = String(Math.max(0, frames.length - 1));
+    elSlider.value = String(index);
+    elFrameLabel.textContent = (index + 1) + ' / ' + frames.length;
+    elStageEmpty.classList.toggle('hidden', !(glFailed || !plan.displayState));
+    updateAllForFrame(frame, plan);
+    if (animate && !isRecording) spawnBadgeForFrame(frame, plan);
+    else { clearTimeout(badgeTimer); clear(elBadgeHost); }
+  }
+  function setPlaying(value) {
+    if (isRecording) return;
+    if (!frames.length) { isPlaying = false; updatePlayButton(); return; }
+    var next = !!value;
+    if (next && currentFrameIdx >= frames.length - 1) goToFrame(0, { animate: false, force: true });
+    isPlaying = next;
+    playAccumulator = 0;
+    updatePlayButton();
+    if (isPlaying) markAudioGesture();
+  }
+  function nextFrame() {
+    if (!frames.length) return;
+    setPlaying(false);
+    if (currentFrameIdx < frames.length - 1) {
+      markAudioGesture();
+      goToFrame(currentFrameIdx + 1, { animate: true, forceAnimate: true });
+    }
+  }
+  function prevFrame() {
+    if (!frames.length) return;
+    setPlaying(false);
+    if (currentFrameIdx > 0) goToFrame(currentFrameIdx - 1, { animate: false, force: true });
+  }
+  function resetReplay() {
+    setPlaying(false);
+    goToFrame(0, { animate: false, force: true });
+  }
+  function replayCurrentStep() {
+    if (!frames.length) return;
+    setPlaying(false);
+    markAudioGesture();
+    goToFrame(currentFrameIdx, { animate: true, forceAnimate: true, replayCurrent: true });
+  }
+  async function waitForSceneIdle(maxMs) {
+    var deadline = performance.now() + maxMs;
+    while (performance.now() < deadline) {
+      var busy = sceneBoards.some(function (board) { return board && (board.activeTweens.length > 0 || board.hitstop > 0); });
+      if (!busy) return;
+      await wait(60);
+    }
+  }
+  function chooseRecorderMime() {
+    if (typeof MediaRecorder === 'undefined') return '';
+    var candidates = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm', 'video/mp4;codecs=avc1.42E01E', 'video/mp4'];
+    for (var i = 0; i < candidates.length; i++) {
+      try { if (MediaRecorder.isTypeSupported(candidates[i])) return candidates[i]; } catch (error) { return ''; }
+    }
+    return '';
+  }
+  function sanitizeFilename(value) {
+    var cleaned = txt(value).replace(/[\\/:*?"<>|·]+/g, '_').replace(/\s+/g, '_').replace(/_+/g, '_').replace(/^_+|_+$/g, '');
+    return cleaned.slice(0, 90) || 'itb-replay';
+  }
+  function cleanupRecording(prev) {
+    isRecording = false;
+    document.body.classList.remove('is-recording');
+    if (renderer) renderer.setClearColor(0x000000, 0);
+    if (prev && num(prev.speed) !== null) {
+      playbackSpeed = prev.speed;
+      if (elSpeedSelect) elSpeedSelect.value = String(prev.speed);
+    }
+    elBtnRecord.disabled = false;
+    elBtnRecord.textContent = '● 导出录像';
+    handleResize();
+    if (prev && isInt(prev.index) && frames.length) {
+      currentFrameIdx = clamp(prev.index, 0, frames.length - 1);
+      goToFrame(currentFrameIdx, { animate: false, force: true });
+    }
+    setPlaying(false);
+  }
+  async function recordReplayVideo() {
+    if (isRecording) return { ok: false, error: 'already recording' };
+    if (!frames.length) { showNotify('没有可录制的回放帧', true); return { ok: false, error: 'no frames' }; }
+    if (!renderer || glFailed) { showNotify('WebGL 未就绪，无法录制', true); return { ok: false, error: 'renderer unavailable' }; }
+    if (typeof canvas.captureStream !== 'function' || typeof MediaRecorder === 'undefined') {
+      showNotify('当前浏览器不支持画布录像（需要 MediaRecorder 与 canvas.captureStream）', true);
+      return { ok: false, error: 'capture unsupported' };
+    }
+    var mimeType = chooseRecorderMime();
+    if (!mimeType) { showNotify('当前浏览器没有可用的视频编码格式', true); return { ok: false, error: 'no supported mime' }; }
+    var prev = { index: currentFrameIdx, playing: isPlaying, speed: playbackSpeed };
+    isRecording = true;
+    isPlaying = false;
+    playbackSpeed = 1.0;
+    playAccumulator = 0;
+    clearTimeout(badgeTimer);
+    clear(elBadgeHost);
+    elNotify.classList.add('hidden');
+    elBtnRecord.disabled = true;
+    elBtnRecord.textContent = '● 录制中…';
+    document.body.classList.add('is-recording');
+    if (renderer) renderer.setClearColor(0x0d121d, 1);
+    updatePlayButton();
+    await nextFrames(2);
+    handleResize();
+    goToFrame(0, { animate: false, force: true });
+    await wait(300);
+    var stream = canvas.captureStream(60);
+    var chunks = [];
+    var recorder;
+    try {
+      recorder = new MediaRecorder(stream, { mimeType: mimeType, videoBitsPerSecond: 8000000 });
+    } catch (error) {
+      stream.getTracks().forEach(function (track) { track.stop(); });
+      cleanupRecording(prev);
+      showNotify('无法创建录像器：' + (error && error.message || error), true);
+      return { ok: false, error: String(error && error.message || error) };
+    }
+    var stopped = new Promise(function (resolve, reject) {
+      recorder.onstop = function () { resolve(); };
+      recorder.onerror = function (event) { reject((event && event.error) || new Error('MediaRecorder error')); };
+    });
+    recorder.ondataavailable = function (event) { if (event.data && event.data.size) chunks.push(event.data); };
+    var failure = null;
+    try {
+      recorder.start(200);
+      for (var i = 0; i < frames.length; i++) {
+        if (i > 0) goToFrame(i, { animate: true, forceAnimate: true });
+        var hold = i === 0 ? 1100 : frameHoldMs(frames[i]);
+        await wait(hold);
+        await waitForSceneIdle(2600);
+      }
+      await wait(900);
+      if (recorder.state !== 'inactive') recorder.stop();
+      await stopped;
+    } catch (error) {
+      failure = error;
+      try { if (recorder.state !== 'inactive') recorder.stop(); await stopped; } catch (stopError) {}
+    }
+    stream.getTracks().forEach(function (track) { track.stop(); });
+    cleanupRecording(prev);
+    if (failure || !chunks.length) {
+      var message = failure ? (failure.message || String(failure)) : '未捕获到视频帧';
+      showNotify('录像失败：' + message, true);
+      return { ok: false, error: message };
+    }
+    var baseType = mimeType.split(';')[0];
+    var ext = mimeType.indexOf('mp4') >= 0 ? 'mp4' : 'webm';
+    var blob = new Blob(chunks, { type: baseType });
+    var filename = sanitizeFilename(txt(activePayload.title) || 'itb-replay') + '-replay.' + ext;
+    var url = URL.createObjectURL(blob);
+    var anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = filename;
+    anchor.style.display = 'none';
+    document.body.appendChild(anchor);
+    anchor.click();
+    setTimeout(function () {
+      if (anchor.parentNode) anchor.parentNode.removeChild(anchor);
+      URL.revokeObjectURL(url);
+    }, 5000);
+    window.__ITB_LAST_RECORDING__ = { filename: filename, mime: baseType, bytes: blob.size };
+    showNotify('录像已导出：' + filename + '（' + Math.max(1, Math.round(blob.size / 1024)) + ' KB，纯 3D 画布 · 无 UI）');
+    return { ok: true, filename: filename, mime: baseType, bytes: blob.size };
+  }
+  function handleImportFile(file) {
+    if (!file) return;
+    var reader = new FileReader();
+    reader.onload = function () {
+      try {
+        var imported = parseImportedText(String(reader.result || ''), file.name);
+        importedPayload = imported;
+        importOptionLabel = '导入 · ' + file.name;
+        currentScenarioKey = 'imported';
+        loadScenario('imported');
+        showNotify('已导入 ' + file.name + '：' + frames.length + ' 帧，' + boards.length + ' 个棋盘快照');
+      } catch (error) {
+        showNotify('导入失败：' + (error && error.message || error), true);
+      }
+    };
+    reader.onerror = function () { showNotify('读取文件失败', true); };
+    reader.readAsText(file);
+  }
+  function bindEvents() {
+    elScenarioSelect.addEventListener('change', function () {
+      if (isRecording) { elScenarioSelect.value = currentScenarioKey; return; }
+      setPlaying(false);
+      loadScenario(elScenarioSelect.value);
+    });
+    elBtnSingle.addEventListener('click', function () { markAudioGesture(); setViewMode('single'); });
+    elBtnQuad.addEventListener('click', function () { markAudioGesture(); setViewMode('quad'); });
+    elBtnTimeline.addEventListener('click', function () { toggleDrawer(); });
+    elBtnDrawerClose.addEventListener('click', function () { toggleDrawer(false); });
+    elTabTimeline.addEventListener('click', function () { setDetailTab('timeline'); });
+    elTabDetails.addEventListener('click', function () { setDetailTab('details'); });
+    elTabBoard.addEventListener('click', function () { setDetailTab('board'); });
+    elInputJsonl.addEventListener('change', function (event) {
+      var file = event.target.files && event.target.files[0];
+      handleImportFile(file);
+      event.target.value = '';
+    });
+    elBtnRecord.addEventListener('click', function () {
+      markAudioGesture();
+      recordReplayVideo().catch(function (error) { showNotify('录像失败：' + (error && error.message || error), true); });
+    });
+    elBtnSound.addEventListener('click', function () {
+      soundEnabled = !soundEnabled;
+      elBtnSound.textContent = soundEnabled ? '音效: 开' : '音效: 关';
+      elBtnSound.classList.toggle('is-on', soundEnabled);
+      elBtnSound.setAttribute('aria-pressed', soundEnabled ? 'true' : 'false');
+      if (soundEnabled) { markAudioGesture(); playSfx('hop'); }
+    });
+    elBtnPlay.addEventListener('click', function () { markAudioGesture(); setPlaying(!isPlaying); });
+    byId('btn-reset').addEventListener('click', resetReplay);
+    byId('btn-prev').addEventListener('click', prevFrame);
+    byId('btn-next').addEventListener('click', nextFrame);
+    byId('btn-replay-step').addEventListener('click', replayCurrentStep);
+    byId('btn-cam-left').addEventListener('click', function () { rotateAllCameras(-Math.PI / 4); });
+    byId('btn-cam-right').addEventListener('click', function () { rotateAllCameras(Math.PI / 4); });
+    byId('btn-cam-reset').addEventListener('click', resetCameras);
+    elSlider.addEventListener('input', function () {
+      setPlaying(false);
+      var idx = parseInt(elSlider.value, 10);
+      if (isNaN(idx)) idx = 0;
+      var forward = idx === currentFrameIdx + 1;
+      goToFrame(idx, { animate: forward });
+    });
+    elSpeedSelect.addEventListener('change', function () {
+      playbackSpeed = parseFloat(elSpeedSelect.value) || 1.0;
+    });
+    var dragging = false;
+    var lastX = 0;
+    canvas.addEventListener('pointerdown', function (event) {
+      if (isRecording) return;
+      dragging = true;
+      lastX = event.clientX;
+      try { canvas.setPointerCapture(event.pointerId); } catch (error) {}
+    });
+    window.addEventListener('pointerup', function () { dragging = false; });
+    window.addEventListener('pointercancel', function () { dragging = false; });
+    window.addEventListener('pointermove', function (event) {
+      if (!dragging || isRecording) return;
+      var dx = event.clientX - lastX;
+      lastX = event.clientX;
+      rotateAllCameras(dx * 0.008);
+    });
+    canvas.addEventListener('wheel', function (event) {
+      if (isRecording) return;
+      event.preventDefault();
+      var factor = event.deltaY > 0 ? 0.93 : 1.07;
+      if (viewMode === 'single') {
+        if (!sceneBoards[0]) return;
+        sceneBoards[0].camZoom = clamp(sceneBoards[0].camZoom * factor, 0.65, 1.75);
+        singleCamera.zoom = sceneBoards[0].camZoom;
+        handleResize();
+      } else {
+        quadZoom = clamp(quadZoom * factor, 0.65, 1.75);
+        if (renderer) { applyQuadPresets(); handleResize(); }
+      }
+    }, { passive: false });
+    window.addEventListener('resize', handleResize);
+    window.addEventListener('keydown', function (event) {
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      var target = event.target;
+      var tag = target && target.tagName ? String(target.tagName) : '';
+      if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || (target && target.isContentEditable)) return;
+      if ((event.code === 'Space' || event.code === 'Enter') && tag === 'BUTTON') return;
+      if (event.code === 'Space') { event.preventDefault(); markAudioGesture(); setPlaying(!isPlaying); }
+      else if (event.code === 'ArrowRight') { event.preventDefault(); nextFrame(); }
+      else if (event.code === 'ArrowLeft') { event.preventDefault(); prevFrame(); }
+      else if (event.code === 'Home') { event.preventDefault(); resetReplay(); }
+      else if (event.code === 'End') { event.preventDefault(); if (frames.length) { setPlaying(false); goToFrame(frames.length - 1, { animate: false, force: true }); } }
+      else if (event.key === 'q' || event.key === 'Q') { rotateAllCameras(-Math.PI / 4); }
+      else if (event.key === 'e' || event.key === 'E') { rotateAllCameras(Math.PI / 4); }
+      else if (event.key === 'r' || event.key === 'R') { resetCameras(); }
+      else if (event.key === 'Escape' && elDrawer.classList.contains('open')) { toggleDrawer(false); }
+    });
+  }
+  function animate(now) {
+    requestAnimationFrame(animate);
+    var rawDt = Math.min(0.25, (now - lastTime) / 1000);
+    lastTime = now;
+    elapsed += rawDt;
+    var dt = rawDt * playbackSpeed;
+    if (isPlaying && !isRecording && frames.length) {
+      playAccumulator += rawDt * 1000 * playbackSpeed;
+      var hold = frameHoldMs(frames[currentFrameIdx]);
+      if (playAccumulator >= hold) {
+        playAccumulator = 0;
+        if (currentFrameIdx < frames.length - 1) goToFrame(currentFrameIdx + 1, { animate: true, forceAnimate: true });
+        else setPlaying(false);
+      }
+    }
+    if (!renderer) return;
+    var width = stageWrap.clientWidth || window.innerWidth;
+    var height = stageWrap.clientHeight || 400;
+    if (viewMode === 'single') {
+      var board = sceneBoards[0];
+      if (!board) return;
+      board.tick(dt, elapsed);
+      renderer.setScissorTest(false);
+      renderer.setViewport(0, 0, width, height);
+      renderer.render(board.scene, board.camera);
+      updateThoughtBubblePosition();
+    } else {
+      if (sceneBoards.length < 4) return;
+      renderer.setScissorTest(true);
+      var hw = Math.floor(width / 2), hh = Math.floor(height / 2);
+      var rects = [[0, hh, hw, height - hh], [hw, hh, width - hw, height - hh], [0, 0, hw, hh], [hw, 0, width - hw, hh]];
+      for (var i = 0; i < 4; i++) {
+        var b = sceneBoards[i];
+        b.tick(dt, elapsed);
+        renderer.setViewport(rects[i][0], rects[i][1], rects[i][2], rects[i][3]);
+        renderer.setScissor(rects[i][0], rects[i][1], rects[i][2], rects[i][3]);
+        renderer.render(b.scene, b.camera);
+      }
+      if (elThoughtBubble) elThoughtBubble.style.opacity = '0';
+    }
+  }
+  function init() {
+    initRenderer();
+    updateViewModeButtons();
+    populateScenarioSelect();
+    bindEvents();
+    loadScenario('current');
+    requestAnimationFrame(animate);
+  }
+  var api = {};
+  Object.defineProperty(api, 'payload', { get: function () { return activePayload; } });
+  Object.defineProperty(api, 'frames', { get: function () { return frames; } });
+  Object.defineProperty(api, 'boards', { get: function () { return boards; } });
+  Object.defineProperty(api, 'state', { get: function () {
+    return { index: currentFrameIdx, viewMode: viewMode, playing: isPlaying, recording: isRecording, renderReady: !!renderer, glFailed: glFailed, assets: Object.keys(ASSETS).length, scenarios: demoScenarios.length, title: txt(activePayload.title) };
+  } });
+  api.goToFrame = function (index, options) { goToFrame(index, options || {}); };
+  api.setViewMode = setViewMode;
+  api.play = function () { setPlaying(true); };
+  api.pause = function () { setPlaying(false); };
+  api.next = nextFrame;
+  api.prev = prevFrame;
+  api.reset = resetReplay;
+  api.replayStep = replayCurrentStep;
+  api.loadScenario = loadScenario;
+  api.setDetailTab = setDetailTab;
+  api.toggleDrawer = toggleDrawer;
+  api.recordVideo = function () { markAudioGesture(); return recordReplayVideo(); };
+  api.isRecording = function () { return isRecording; };
+  api.debugScene = function () {
+    var b = sceneBoards[0];
+    return {
+      units: b ? Array.from(b.unitMeshes.keys()) : [],
+      tweens: b ? b.activeTweens.length : 0,
+      tweenInfo: b ? b.activeTweens.map(function (fn) { return fn._debug || null; }) : [],
+      hitstop: b ? b.hitstop : 0,
+      empty: b ? b.emptyFlag : null,
+      currentUnits: b && b.currentState ? unitsFromState(b.currentState).map(function (u) { return u.id; }) : []
+    };
+  };
+  window.__ITB_REPLAY__ = api;
+  window.__ITB_READY__ = true;
   init();
 })();
+
