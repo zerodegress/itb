@@ -1,7 +1,7 @@
 use crate::engine::{attackable_tiles, building_threat_count, building_threat_ids, reachable_tiles};
 use crate::model::{
     AttackKind, BattlePhase, Coord, CoreError, Direction, GameState, GameStatus, Intent, Tag,
-    UnitStatus,
+    Terrain, TileStatus, UnitStatus, UnitTrait, WeaponKind,
 };
 use crate::test_support::*;
 use serde_json::json;
@@ -302,6 +302,7 @@ fn punch_push_into_edge_mountain_building_and_unit() {
     let bug = find_unit(&mountain.state, "bug_1");
     assert_eq!(bug.hp, 1);
     assert_eq!(bug.pos, Coord::new(1, 1));
+    assert_eq!(mountain.state.terrain[0][1], Terrain::Mountain);
     assert_eq!(mountain.state.grid_hp, 5);
     assert!(mountain.state.tags.is_empty());
     assert!(mountain.new_tags.is_empty());
@@ -950,6 +951,10 @@ fn attack_only_and_simultaneous_move_attack_track_action_fields() {
 #[test]
 fn repair_heals_caps_and_clears_damage_statuses() {
     let mut state = harmless_state();
+    find_unit_mut(&mut state, "bug_1").pos = Coord::new(2, 3);
+    state
+        .webbed_by
+        .insert("mech_a".to_string(), BTreeSet::from(["bug_1".to_string()]));
     {
         let unit = find_unit_mut(&mut state, "mech_a");
         unit.hp = 1;
@@ -1490,4 +1495,1296 @@ fn frozen_and_disabled_ai_enemies_do_not_move_or_receive_intents() {
     assert_eq!(bug.intent, None);
     assert!(super::enemy_move_tiles(&disabled_state, bug).is_empty());
     assert!(super::choose_ai_action(&disabled_state, "bug").is_none());
+}
+
+fn cannon_ray_tiles_from_corner() -> Vec<Coord> {
+    vec![
+        Coord::new(0, 1),
+        Coord::new(0, 2),
+        Coord::new(0, 3),
+        Coord::new(0, 4),
+        Coord::new(0, 5),
+        Coord::new(1, 0),
+        Coord::new(2, 0),
+        Coord::new(3, 0),
+        Coord::new(4, 0),
+        Coord::new(5, 0),
+    ]
+}
+
+#[test]
+fn cannon_hits_first_unit_pushes_and_stops_without_penetration() {
+    let state = custom_game(
+        empty_rows(),
+        vec![
+            mech_json("mech_a", (0, 0), "cannon"),
+            mech_json("mech_b", (5, 5), "punch"),
+        ],
+        vec![
+            enemy(
+                "bug_1",
+                3,
+                (2, 0),
+                json!([intent(1, "melee", 1, "north")]),
+            ),
+            enemy(
+                "bug_2",
+                2,
+                (4, 0),
+                json!([intent(2, "melee", 1, "north")]),
+            ),
+        ],
+    );
+    assert_eq!(
+        attackable_tiles(&state, "mech_a").unwrap(),
+        cannon_ray_tiles_from_corner()
+    );
+    let err = act(&state, "mech_a", None, Some(Coord::new(1, 1))).unwrap_err();
+    assert!(matches!(err, CoreError::InvalidAttack(_)));
+    assert!(err.to_string().contains("(Cannon)"));
+    assert!(err.to_string().contains("Valid attack tiles"));
+
+    let outcome = act_ok(&state, "mech_a", None, Some(Coord::new(4, 0)));
+    let bug_1 = find_unit(&outcome.state, "bug_1");
+    assert_eq!(bug_1.hp, 2);
+    assert_eq!(bug_1.pos, Coord::new(3, 0));
+    let bug_2 = find_unit(&outcome.state, "bug_2");
+    assert_eq!((bug_2.hp, bug_2.pos), (2, Coord::new(4, 0)));
+    assert!(outcome.state.displaced_by["bug_1"].contains("mech_a"));
+    assert!(!outcome.state.displaced_by.contains_key("bug_2"));
+    assert!(find_unit(&outcome.state, "mech_a").acted);
+}
+
+#[test]
+fn cannon_hits_first_building_and_mountain_without_penetrating() {
+    let state = custom_game(
+        ["....B.", "......", "......", "......", "......", "......"],
+        vec![
+            mech_json("mech_a", (0, 0), "cannon"),
+            mech_json("mech_b", (5, 5), "punch"),
+        ],
+        vec![enemy(
+            "bug_1",
+            2,
+            (5, 0),
+            json!([intent(1, "melee", 1, "north")]),
+        )],
+    );
+    let outcome = act_ok(&state, "mech_a", None, Some(Coord::new(5, 0)));
+    assert_eq!(outcome.state.grid_hp, 4);
+    assert_eq!(find_unit(&outcome.state, "bug_1").hp, 2);
+    assert_eq!(find_unit(&outcome.state, "bug_1").pos, Coord::new(5, 0));
+
+    let state = custom_game(
+        ["..M...", "......", "......", "......", "......", "......"],
+        vec![
+            mech_json("mech_a", (0, 0), "cannon"),
+            mech_json("mech_b", (5, 0), "cannon"),
+        ],
+        vec![enemy(
+            "bug_1",
+            2,
+            (0, 5),
+            json!([intent(1, "melee", 1, "north")]),
+        )],
+    );
+    let first = act_ok(&state, "mech_a", None, Some(Coord::new(5, 0)));
+    assert_eq!(first.state.terrain[2][0], Terrain::CrackedMountain);
+    assert_eq!(find_unit(&first.state, "mech_b").pos, Coord::new(5, 0));
+    assert_eq!(find_unit(&first.state, "mech_b").hp, 2);
+    let second = act_ok(&first.state, "mech_b", None, Some(Coord::new(0, 0)));
+    assert_eq!(second.state.terrain[2][0], Terrain::Plain);
+    assert_eq!(find_unit(&second.state, "mech_a").pos, Coord::new(0, 0));
+    assert_eq!(find_unit(&second.state, "mech_a").hp, 3);
+}
+
+#[test]
+fn grapple_pulls_first_unit_adjacent_and_accepts_target_behind_blocker() {
+    let state = custom_game(
+        empty_rows(),
+        vec![
+            mech_json("mech_a", (0, 0), "grapple"),
+            mech_json("mech_b", (5, 5), "punch"),
+        ],
+        vec![
+            enemy(
+                "bug_1",
+                2,
+                (2, 0),
+                json!([intent(1, "melee", 1, "north")]),
+            ),
+            enemy(
+                "bug_2",
+                2,
+                (4, 0),
+                json!([intent(2, "melee", 1, "north")]),
+            ),
+        ],
+    );
+    assert_eq!(
+        attackable_tiles(&state, "mech_a").unwrap(),
+        cannon_ray_tiles_from_corner()
+    );
+    let err = act(&state, "mech_a", None, Some(Coord::new(1, 1))).unwrap_err();
+    assert!(matches!(err, CoreError::InvalidAttack(_)));
+    assert!(err.to_string().contains("(Grapple)"));
+
+    let outcome = act_ok(&state, "mech_a", None, Some(Coord::new(4, 0)));
+    assert_eq!(find_unit(&outcome.state, "bug_1").pos, Coord::new(1, 0));
+    assert_eq!(find_unit(&outcome.state, "bug_1").hp, 2);
+    assert_eq!(find_unit(&outcome.state, "bug_2").pos, Coord::new(4, 0));
+    assert!(outcome.state.displaced_by["bug_1"].contains("mech_a"));
+    assert!(!outcome.state.displaced_by.contains_key("bug_2"));
+    let actor = find_unit(&outcome.state, "mech_a");
+    assert_eq!(actor.pos, Coord::new(0, 0));
+    assert!(!actor.moved);
+    assert!(actor.acted);
+
+    let clear = act_ok(&state, "mech_a", None, Some(Coord::new(0, 5)));
+    assert_eq!(find_unit(&clear.state, "bug_1").pos, Coord::new(2, 0));
+    assert_eq!(find_unit(&clear.state, "bug_2").pos, Coord::new(4, 0));
+    assert!(clear.state.displaced_by.is_empty());
+    assert!(find_unit(&clear.state, "mech_a").acted);
+
+    let adjacent = custom_game(
+        empty_rows(),
+        vec![
+            mech_json("mech_a", (0, 0), "grapple"),
+            mech_json("mech_b", (5, 5), "punch"),
+        ],
+        vec![enemy(
+            "bug_1",
+            2,
+            (1, 0),
+            json!([intent(1, "melee", 1, "north")]),
+        )],
+    );
+    let pulled = act_ok(&adjacent, "mech_a", None, Some(Coord::new(5, 0)));
+    assert_eq!(find_unit(&pulled.state, "bug_1").pos, Coord::new(1, 0));
+    assert!(pulled.state.displaced_by.is_empty());
+}
+
+#[test]
+fn grapple_pulls_actor_next_to_first_building_or_mountain() {
+    let state = custom_game(
+        ["...B..", "......", "......", "......", "......", "...M.."],
+        vec![
+            mech_json("mech_a", (0, 0), "grapple"),
+            mech_json("mech_b", (5, 5), "grapple"),
+        ],
+        vec![enemy(
+            "bug_1",
+            2,
+            (0, 5),
+            json!([intent(1, "melee", 1, "north")]),
+        )],
+    );
+    let building_pull = act_ok(&state, "mech_a", None, Some(Coord::new(5, 0)));
+    assert_eq!(building_pull.state.grid_hp, 5);
+    assert_eq!(building_pull.state.terrain[3][0], Terrain::Building);
+    let actor = find_unit(&building_pull.state, "mech_a");
+    assert_eq!(actor.pos, Coord::new(2, 0));
+    assert!(actor.moved);
+    assert_eq!(actor.move_origin, Some(Coord::new(0, 0)));
+    assert!(actor.acted);
+    assert!(!building_pull.state.displaced_by.contains_key("mech_a"));
+
+    let mountain_pull = act_ok(&building_pull.state, "mech_b", None, Some(Coord::new(0, 5)));
+    assert_eq!(mountain_pull.state.terrain[3][5], Terrain::Mountain);
+    let actor = find_unit(&mountain_pull.state, "mech_b");
+    assert_eq!(actor.pos, Coord::new(4, 5));
+    assert!(actor.moved);
+    assert_eq!(actor.move_origin, Some(Coord::new(5, 5)));
+    assert!(actor.acted);
+    assert_eq!(find_unit(&mountain_pull.state, "bug_1").pos, Coord::new(0, 5));
+}
+
+#[test]
+fn pushed_units_collide_with_mountains_without_damaging_terrain() {
+    for (terrain_char, expected_terrain) in [
+        ('M', Terrain::Mountain),
+        ('C', Terrain::CrackedMountain),
+    ] {
+        let row = format!("{terrain_char}.....");
+        let poke_terrain: [&str; 6] = [
+            "......", &row, "......", "......", "......", "......",
+        ];
+        let state = game(
+            poke_terrain,
+            (2, 1),
+            (5, 5),
+            vec![enemy(
+                "bug_1",
+                4,
+                (1, 1),
+                json!([intent(1, "melee", 1, "north")]),
+            )],
+        );
+        let outcome = act_ok(&state, "mech_a", None, Some(Coord::new(1, 1)));
+        let bug = find_unit(&outcome.state, "bug_1");
+        assert_eq!(bug.hp, 1);
+        assert_eq!(bug.pos, Coord::new(1, 1));
+        assert_eq!(outcome.state.terrain[0][1], expected_terrain);
+
+        let artillery_terrain: [&str; 6] = [
+            "......", "......", &row, "......", "......", "......",
+        ];
+        let state = game(
+            artillery_terrain,
+            (0, 5),
+            (5, 2),
+            vec![enemy(
+                "bug_1",
+                3,
+                (1, 2),
+                json!([intent(1, "melee", 1, "north")]),
+            )],
+        );
+        let outcome = act_ok(&state, "mech_b", None, Some(Coord::new(2, 2)));
+        let bug = find_unit(&outcome.state, "bug_1");
+        assert_eq!(bug.hp, 2);
+        assert_eq!(bug.pos, Coord::new(1, 2));
+        assert_eq!(outcome.state.terrain[0][2], expected_terrain);
+    }
+}
+
+#[test]
+fn direct_weapon_hits_still_damage_mountains() {
+    for (terrain_char, expected_terrain) in [
+        ('M', Terrain::CrackedMountain),
+        ('C', Terrain::Plain),
+    ] {
+        let row = format!("{terrain_char}.....");
+        let terrain: [&str; 6] = [
+            "......", &row, "......", "......", "......", "......",
+        ];
+        let state = game(
+            terrain,
+            (1, 1),
+            (5, 5),
+            vec![enemy(
+                "bug_1",
+                2,
+                (5, 0),
+                json!([intent(1, "melee", 1, "north")]),
+            )],
+        );
+        let outcome = act_ok(&state, "mech_a", None, Some(Coord::new(0, 1)));
+        assert_eq!(outcome.state.terrain[0][1], expected_terrain);
+    }
+}
+
+#[test]
+fn swap_geometry_excludes_disabled_and_acts_on_occupied_targets() {
+    let mut state = custom_game(
+        empty_rows(),
+        vec![
+            mech_json("mech_a", (1, 1), "swap"),
+            mech_json("mech_b", (4, 1), "punch"),
+        ],
+        vec![
+            enemy(
+                "bug_1",
+                2,
+                (3, 2),
+                json!([intent(1, "melee", 1, "north")]),
+            ),
+            enemy(
+                "bug_2",
+                2,
+                (4, 0),
+                json!([intent(2, "melee", 1, "north")]),
+            ),
+            enemy(
+                "bug_3",
+                2,
+                (1, 5),
+                json!([intent(3, "melee", 1, "north")]),
+            ),
+            enemy(
+                "bug_disabled",
+                2,
+                (0, 1),
+                json!([intent(4, "melee", 1, "north")]),
+            ),
+        ],
+    );
+    {
+        let disabled = find_unit_mut(&mut state, "bug_disabled");
+        disabled.hp = 0;
+        disabled.disabled = true;
+    }
+    assert_eq!(
+        attackable_tiles(&state, "mech_a").unwrap(),
+        vec![
+            Coord::new(1, 5),
+            Coord::new(3, 2),
+            Coord::new(4, 1)
+        ]
+    );
+    let err = act(&state, "mech_a", None, Some(Coord::new(2, 1))).unwrap_err();
+    assert!(matches!(err, CoreError::InvalidAttack(_)));
+    assert!(err.to_string().contains("(Swap)"));
+
+    let outcome = act_ok(&state, "mech_a", None, Some(Coord::new(3, 2)));
+    let actor = find_unit(&outcome.state, "mech_a");
+    assert_eq!(actor.pos, Coord::new(3, 2));
+    assert!(actor.moved);
+    assert_eq!(actor.move_origin, Some(Coord::new(1, 1)));
+    assert!(actor.acted);
+    let bug_1 = find_unit(&outcome.state, "bug_1");
+    assert_eq!(bug_1.pos, Coord::new(1, 1));
+    assert_eq!(bug_1.hp, 2);
+    assert!(!bug_1.moved);
+    assert!(!bug_1.acted);
+    assert!(outcome.state.displaced_by["bug_1"].contains("mech_a"));
+    assert_eq!(find_unit(&outcome.state, "bug_2").pos, Coord::new(4, 0));
+}
+
+#[test]
+fn swap_enemy_into_water_or_chasm_kills_it_with_water_kill() {
+    for terrain in [
+        [".W....", "......", "......", "......", "......", "......"],
+        [".H....", "......", "......", "......", "......", "......"],
+    ] {
+        let mut mech = mech_json("mech_a", (0, 0), "swap");
+        mech["traits"] = json!(["Flying"]);
+        let state = custom_game(
+            terrain,
+            vec![mech, mech_json("mech_b", (5, 5), "punch")],
+            vec![enemy(
+                "bug_1",
+                2,
+                (1, 3),
+                json!([intent(1, "melee", 1, "north")]),
+            )],
+        );
+        let moved = act_ok(&state, "mech_a", Some(Coord::new(1, 0)), None);
+        let actor = find_unit(&moved.state, "mech_a");
+        assert_eq!(actor.pos, Coord::new(1, 0));
+        assert!(!actor.submerged);
+        let swapped = act_ok(&moved.state, "mech_a", None, Some(Coord::new(1, 3)));
+        assert!(!has_unit(&swapped.state, "bug_1"));
+        assert!(swapped.state.tags.contains(&Tag::WaterKill));
+        assert_eq!(swapped.new_tags, vec![Tag::WaterKill]);
+        let actor = find_unit(&swapped.state, "mech_a");
+        assert_eq!(actor.pos, Coord::new(1, 3));
+        assert!(actor.moved);
+        assert_eq!(actor.move_origin, Some(Coord::new(0, 0)));
+        assert!(actor.acted);
+        assert!(swapped.state.displaced_by.is_empty());
+    }
+}
+
+#[test]
+fn swap_ally_mech_frees_it_from_webbing_and_disallows_undo() {
+    let mut state = custom_game(
+        empty_rows(),
+        vec![
+            mech_json("mech_a", (0, 0), "swap"),
+            mech_json("mech_b", (2, 0), "artillery"),
+        ],
+        vec![enemy(
+            "bug_web",
+            2,
+            (2, 1),
+            json!([intent(1, "melee", 1, "north")]),
+        )],
+    );
+    {
+        let mech_b = find_unit_mut(&mut state, "mech_b");
+        mech_b.statuses.insert(UnitStatus::Webbed);
+        mech_b.moved = true;
+        mech_b.move_origin = Some(Coord::new(2, 0));
+    }
+    state
+        .webbed_by
+        .insert("mech_b".to_string(), BTreeSet::from(["bug_web".to_string()]));
+    let outcome = act_ok(&state, "mech_a", None, Some(Coord::new(2, 0)));
+    let actor = find_unit(&outcome.state, "mech_a");
+    assert_eq!(actor.pos, Coord::new(2, 0));
+    assert!(actor.moved);
+    assert_eq!(actor.move_origin, Some(Coord::new(0, 0)));
+    assert!(actor.acted);
+    assert!(!actor.statuses.contains(&UnitStatus::Webbed));
+    let ally = find_unit(&outcome.state, "mech_b");
+    assert_eq!(ally.pos, Coord::new(0, 0));
+    assert!(ally.moved);
+    assert_eq!(ally.move_origin, Some(Coord::new(2, 0)));
+    assert!(!ally.statuses.contains(&UnitStatus::Webbed));
+    assert!(outcome.state.webbed_by.is_empty());
+    assert!(outcome.state.displaced_by["mech_b"].contains("mech_a"));
+    let undo_err = undo(&outcome.state, "mech_b").unwrap_err();
+    assert!(matches!(undo_err, CoreError::InvalidUndo(_)));
+    assert!(undo_err.to_string().contains("forcibly displaced"));
+}
+
+#[test]
+fn laser_penetrates_units_building_and_forest_without_pushing() {
+    let state = custom_game(
+        ["..B.F.", "......", "......", "......", "......", "......"],
+        vec![
+            mech_json("mech_a", (0, 0), "laser"),
+            mech_json("mech_b", (5, 5), "punch"),
+        ],
+        vec![
+            enemy(
+                "bug_1",
+                2,
+                (1, 0),
+                json!([intent(1, "melee", 1, "north")]),
+            ),
+            enemy(
+                "bug_2",
+                3,
+                (3, 0),
+                json!([intent(2, "melee", 1, "north")]),
+            ),
+            enemy(
+                "bug_3",
+                2,
+                (5, 0),
+                json!([intent(3, "melee", 1, "north")]),
+            ),
+        ],
+    );
+    assert_eq!(
+        attackable_tiles(&state, "mech_a").unwrap(),
+        cannon_ray_tiles_from_corner()
+    );
+    let outcome = act_ok(&state, "mech_a", None, Some(Coord::new(5, 0)));
+    assert!(!has_unit(&outcome.state, "bug_1"));
+    assert!(!has_unit(&outcome.state, "bug_3"));
+    let bug_2 = find_unit(&outcome.state, "bug_2");
+    assert_eq!((bug_2.hp, bug_2.pos), (1, Coord::new(3, 0)));
+    assert_eq!(outcome.state.grid_hp, 4);
+    assert_eq!(outcome.state.terrain[4][0], Terrain::Plain);
+    assert!(super::tile_has_status(
+        &outcome.state,
+        Coord::new(4, 0),
+        TileStatus::Fire
+    ));
+    assert!(find_unit(&outcome.state, "mech_a").acted);
+    assert!(outcome.state.displaced_by.is_empty());
+}
+
+#[test]
+fn laser_stops_at_mountain_and_cracked_mountain() {
+    let state = custom_game(
+        ["..M...", "......", "......", "......", "......", "......"],
+        vec![
+            mech_json("mech_a", (0, 0), "laser"),
+            mech_json("mech_b", (5, 0), "laser"),
+        ],
+        vec![
+            enemy(
+                "bug_1",
+                2,
+                (1, 0),
+                json!([intent(1, "melee", 1, "north")]),
+            ),
+            enemy(
+                "bug_2",
+                2,
+                (3, 0),
+                json!([intent(2, "melee", 1, "north")]),
+            ),
+        ],
+    );
+    let first = act_ok(&state, "mech_a", None, Some(Coord::new(5, 0)));
+    assert!(!has_unit(&first.state, "bug_1"));
+    assert_eq!(find_unit(&first.state, "bug_2").hp, 2);
+    assert_eq!(first.state.terrain[2][0], Terrain::CrackedMountain);
+    assert_eq!(find_unit(&first.state, "mech_b").hp, 2);
+    let second = act_ok(&first.state, "mech_b", None, Some(Coord::new(0, 0)));
+    assert!(!has_unit(&second.state, "bug_2"));
+    assert_eq!(second.state.terrain[2][0], Terrain::Plain);
+    assert_eq!(find_unit(&second.state, "mech_a").hp, 3);
+    assert_eq!(find_unit(&second.state, "mech_a").pos, Coord::new(0, 0));
+}
+
+#[test]
+fn laser_collapses_cracked_and_continues_through_chasm() {
+    let state = custom_game(
+        ["..R...", "......", "......", "......", "......", "......"],
+        vec![
+            mech_json("mech_a", (0, 0), "laser"),
+            mech_json("mech_b", (5, 5), "punch"),
+        ],
+        vec![enemy(
+            "bug_1",
+            2,
+            (3, 0),
+            json!([intent(1, "melee", 1, "north")]),
+        )],
+    );
+    let outcome = act_ok(&state, "mech_a", None, Some(Coord::new(5, 0)));
+    assert_eq!(outcome.state.terrain[2][0], Terrain::Chasm);
+    assert!(!has_unit(&outcome.state, "bug_1"));
+    assert!(!outcome.state.tags.contains(&Tag::WaterKill));
+}
+
+#[test]
+fn smoke_pulse_at_range_adds_smoke_cancels_intent_and_pushes_target() {
+    let state = custom_game(
+        empty_rows(),
+        vec![
+            mech_json("mech_a", (0, 0), "smoke_pulse"),
+            mech_json("mech_b", (5, 5), "punch"),
+        ],
+        vec![
+            enemy(
+                "bug_1",
+                2,
+                (2, 0),
+                json!([intent(1, "melee", 1, "north")]),
+            ),
+            enemy(
+                "bug_2",
+                2,
+                (4, 0),
+                json!([intent(2, "melee", 1, "north")]),
+            ),
+        ],
+    );
+    assert_eq!(
+        attackable_tiles(&state, "mech_a").unwrap(),
+        vec![
+            Coord::new(0, 0),
+            Coord::new(0, 1),
+            Coord::new(0, 2),
+            Coord::new(1, 0),
+            Coord::new(2, 0)
+        ]
+    );
+    let outcome = act_ok(&state, "mech_a", None, Some(Coord::new(2, 0)));
+    assert!(super::tile_has_status(
+        &outcome.state,
+        Coord::new(2, 0),
+        TileStatus::Smoke
+    ));
+    assert!(!super::tile_has_status(
+        &outcome.state,
+        Coord::new(3, 0),
+        TileStatus::Smoke
+    ));
+    let bug_1 = find_unit(&outcome.state, "bug_1");
+    assert_eq!(bug_1.pos, Coord::new(3, 0));
+    assert_eq!(bug_1.hp, 2);
+    assert_eq!(bug_1.intent, None);
+    let bug_2 = find_unit(&outcome.state, "bug_2");
+    assert_eq!(bug_2.pos, Coord::new(4, 0));
+    assert!(bug_2.intent.is_some());
+    assert!(outcome.state.displaced_by["bug_1"].contains("mech_a"));
+    let actor = find_unit(&outcome.state, "mech_a");
+    assert_eq!(actor.pos, Coord::new(0, 0));
+    assert!(actor.acted);
+    assert!(!actor.moved);
+}
+
+#[test]
+fn smoke_pulse_at_self_smokes_neighbors_and_pushes_snapshotted_units_outward() {
+    let state = custom_game(
+        empty_rows(),
+        vec![
+            mech_json("mech_a", (2, 2), "smoke_pulse"),
+            mech_json("mech_b", (0, 0), "punch"),
+        ],
+        vec![
+            enemy(
+                "bug_n",
+                2,
+                (2, 1),
+                json!([intent(1, "melee", 1, "north")]),
+            ),
+            enemy(
+                "bug_e",
+                2,
+                (3, 2),
+                json!([intent(2, "melee", 1, "north")]),
+            ),
+            enemy(
+                "bug_s",
+                2,
+                (2, 3),
+                json!([intent(3, "melee", 1, "north")]),
+            ),
+            enemy(
+                "bug_w",
+                2,
+                (1, 2),
+                json!([intent(4, "melee", 1, "north")]),
+            ),
+        ],
+    );
+    assert_eq!(
+        attackable_tiles(&state, "mech_a").unwrap(),
+        vec![
+            Coord::new(0, 2),
+            Coord::new(1, 2),
+            Coord::new(2, 0),
+            Coord::new(2, 1),
+            Coord::new(2, 2),
+            Coord::new(2, 3),
+            Coord::new(2, 4),
+            Coord::new(3, 2),
+            Coord::new(4, 2)
+        ]
+    );
+    let outcome = act_ok(&state, "mech_a", None, Some(Coord::new(2, 2)));
+    for pos in [
+        Coord::new(2, 2),
+        Coord::new(2, 1),
+        Coord::new(3, 2),
+        Coord::new(2, 3),
+        Coord::new(1, 2),
+    ] {
+        assert!(super::tile_has_status(&outcome.state, pos, TileStatus::Smoke));
+    }
+    for pos in [
+        Coord::new(2, 0),
+        Coord::new(4, 2),
+        Coord::new(2, 4),
+        Coord::new(0, 2),
+    ] {
+        assert!(!super::tile_has_status(&outcome.state, pos, TileStatus::Smoke));
+    }
+    for (id, expected) in [
+        ("bug_n", Coord::new(2, 0)),
+        ("bug_e", Coord::new(4, 2)),
+        ("bug_s", Coord::new(2, 4)),
+        ("bug_w", Coord::new(0, 2)),
+    ] {
+        let unit = find_unit(&outcome.state, id);
+        assert_eq!(unit.pos, expected);
+        assert_eq!(unit.intent, None);
+        assert!(outcome.state.displaced_by[id].contains("mech_a"));
+    }
+    let actor = find_unit(&outcome.state, "mech_a");
+    assert_eq!(actor.pos, Coord::new(2, 2));
+    assert!(actor.acted);
+    assert!(!outcome.state.displaced_by.contains_key("mech_a"));
+}
+
+#[test]
+fn smoke_pulse_at_corner_skips_out_of_bounds_smoke_and_pushes() {
+    let state = custom_game(
+        empty_rows(),
+        vec![
+            mech_json("mech_a", (0, 0), "smoke_pulse"),
+            mech_json("mech_b", (5, 5), "punch"),
+        ],
+        vec![
+            enemy(
+                "bug_e",
+                2,
+                (1, 0),
+                json!([intent(1, "melee", 1, "north")]),
+            ),
+            enemy(
+                "bug_s",
+                2,
+                (0, 1),
+                json!([intent(2, "melee", 1, "north")]),
+            ),
+        ],
+    );
+    let outcome = act_ok(&state, "mech_a", None, Some(Coord::new(0, 0)));
+    let smoked: Vec<Coord> = outcome
+        .state
+        .tile_statuses
+        .iter()
+        .filter(|(_, statuses)| statuses.contains(&TileStatus::Smoke))
+        .map(|(pos, _)| *pos)
+        .collect();
+    assert_eq!(smoked, vec![Coord::new(0, 0), Coord::new(0, 1), Coord::new(1, 0)]);
+    assert_eq!(find_unit(&outcome.state, "bug_e").pos, Coord::new(2, 0));
+    assert_eq!(find_unit(&outcome.state, "bug_s").pos, Coord::new(0, 2));
+    assert_eq!(find_unit(&outcome.state, "mech_a").pos, Coord::new(0, 0));
+}
+
+#[test]
+fn punch_damages_forest_and_destroyable_terrain() {
+    let state = custom_game(
+        ["......", ".F....", "......", ".M....", "......", ".R...."],
+        vec![
+            mech_json("mech_a", (0, 1), "punch"),
+            mech_json("mech_b", (0, 3), "punch"),
+            mech_json("mech_c", (0, 5), "punch"),
+        ],
+        vec![enemy(
+            "bug_1",
+            2,
+            (5, 0),
+            json!([intent(1, "melee", 1, "north")]),
+        )],
+    );
+    let forest = act_ok(&state, "mech_a", None, Some(Coord::new(1, 1)));
+    assert_eq!(forest.state.terrain[1][1], Terrain::Plain);
+    assert!(super::tile_has_status(
+        &forest.state,
+        Coord::new(1, 1),
+        TileStatus::Fire
+    ));
+    let mountain = act_ok(&forest.state, "mech_b", None, Some(Coord::new(1, 3)));
+    assert_eq!(mountain.state.terrain[1][3], Terrain::CrackedMountain);
+    let cracked = act_ok(&mountain.state, "mech_c", None, Some(Coord::new(1, 5)));
+    assert_eq!(cracked.state.terrain[1][5], Terrain::Chasm);
+}
+
+#[test]
+fn terrain_helpers_collapse_occupants_and_water_extinguishes_fire() {
+    let mut state = game(
+        empty_rows(),
+        (0, 0),
+        (5, 5),
+        vec![enemy(
+            "bug_1",
+            2,
+            (2, 2),
+            json!([intent(1, "melee", 1, "north")]),
+        )],
+    );
+    state.terrain[2][2] = Terrain::Cracked;
+    super::collapse_cracked(&mut state, Coord::new(2, 2), Some("mech_a"));
+    assert_eq!(state.terrain[2][2], Terrain::Chasm);
+    assert!(!has_unit(&state, "bug_1"));
+    assert!(state.tags.contains(&Tag::WaterKill));
+
+    let mut flying = game(
+        empty_rows(),
+        (0, 0),
+        (5, 5),
+        vec![enemy(
+            "bug_fly",
+            2,
+            (2, 2),
+            json!([intent(1, "melee", 1, "north")]),
+        )],
+    );
+    flying.terrain[2][2] = Terrain::Cracked;
+    find_unit_mut(&mut flying, "bug_fly")
+        .traits
+        .insert(UnitTrait::Flying);
+    super::collapse_cracked(&mut flying, Coord::new(2, 2), Some("mech_a"));
+    assert_eq!(flying.terrain[2][2], Terrain::Chasm);
+    assert_eq!(find_unit(&flying, "bug_fly").pos, Coord::new(2, 2));
+    assert!(!flying.tags.contains(&Tag::WaterKill));
+
+    let mut wreck = game(
+        empty_rows(),
+        (0, 0),
+        (2, 2),
+        vec![enemy(
+            "bug_1",
+            2,
+            (5, 5),
+            json!([intent(1, "melee", 1, "north")]),
+        )],
+    );
+    wreck.terrain[2][2] = Terrain::Cracked;
+    {
+        let mech = find_unit_mut(&mut wreck, "mech_b");
+        mech.hp = 0;
+        mech.disabled = true;
+    }
+    super::collapse_cracked(&mut wreck, Coord::new(2, 2), Some("mech_a"));
+    assert_eq!(wreck.terrain[2][2], Terrain::Chasm);
+    assert!(!has_unit(&wreck, "mech_b"));
+
+    let mut water = game(
+        empty_rows(),
+        (0, 0),
+        (5, 5),
+        vec![enemy(
+            "bug_1",
+            2,
+            (2, 2),
+            json!([intent(1, "melee", 1, "north")]),
+        )],
+    );
+    water.terrain[1][0] = Terrain::Water;
+    super::add_tile_status(&mut water, Coord::new(1, 0), TileStatus::Fire);
+    assert!(!water.tile_statuses.contains_key(&Coord::new(1, 0)));
+    water.terrain[2][0] = Terrain::Plain;
+    water
+        .tile_statuses
+        .insert(Coord::new(2, 0), BTreeSet::from([TileStatus::Fire]));
+    super::set_terrain(&mut water, Coord::new(2, 0), Terrain::Water);
+    assert_eq!(water.terrain[2][0], Terrain::Water);
+    assert!(!water.tile_statuses.contains_key(&Coord::new(2, 0)));
+}
+
+#[test]
+fn new_game_builds_custom_mechs_with_weapons_traits_and_defaults() {
+    let state = custom_game_full(
+        empty_rows(),
+        vec![
+            json!({"id": "puncher", "pos": {"x": 0, "y": 0}, "hp": 4, "move_range": 5, "traits": ["Armor"]}),
+            json!({"id": "bomber_b", "pos": {"x": 4, "y": 5}, "traits": ["Flying"]}),
+            json!({"id": "tank_c", "pos": {"x": 5, "y": 5}, "traits": ["Flying", "Armor"]}),
+        ],
+        vec![enemy(
+            "bug_1",
+            2,
+            (5, 0),
+            json!([intent(1, "melee", 1, "north")]),
+        )],
+        1,
+        5,
+    );
+    assert_eq!(state.units.len(), 4);
+    let puncher = find_unit(&state, "puncher");
+    assert_eq!(puncher.kind, crate::model::UnitKind::MechA);
+    assert_eq!((puncher.hp, puncher.max_hp, puncher.move_range), (4, 4, 5));
+    assert_eq!(puncher.effective_weapon(), WeaponKind::Punch);
+    assert_eq!(puncher.weapon, None);
+    assert!(puncher.traits.contains(&UnitTrait::Armor));
+    let bomber = find_unit(&state, "bomber_b");
+    assert_eq!(bomber.kind, crate::model::UnitKind::MechB);
+    assert_eq!((bomber.hp, bomber.max_hp, bomber.move_range), (2, 2, 2));
+    assert_eq!(bomber.effective_weapon(), WeaponKind::Artillery);
+    assert_eq!(bomber.weapon, None);
+    assert!(bomber.traits.contains(&UnitTrait::Flying));
+    let tank = find_unit(&state, "tank_c");
+    assert_eq!(tank.kind, crate::model::UnitKind::MechC);
+    assert_eq!((tank.hp, tank.max_hp, tank.move_range), (3, 3, 3));
+    assert_eq!(tank.effective_weapon(), WeaponKind::Cannon);
+    assert_eq!(tank.weapon, Some(WeaponKind::Cannon));
+    assert!(tank.traits.contains(&UnitTrait::Flying));
+    assert!(tank.traits.contains(&UnitTrait::Armor));
+    assert_eq!(find_unit(&state, "bug_1").weapon, None);
+}
+
+#[test]
+fn deploy_supports_three_custom_mechs_and_zone_placements() {
+    let mut level = level_value(
+        empty_rows(),
+        (0, 0),
+        (5, 5),
+        vec![enemy(
+            "bug_1",
+            2,
+            (5, 0),
+            json!([intent(1, "melee", 1, "north")]),
+        )],
+        1,
+        5,
+    );
+    level["mechs"] = json!([
+        {"id": "puncher", "pos": {"x": 4, "y": 4}},
+        {"id": "tank_b", "pos": {"x": 4, "y": 5}},
+        {"id": "tank_c", "pos": {"x": 5, "y": 5}}
+    ]);
+    level["deploy_zone"] = json!([
+        {"x": 0, "y": 0},
+        {"x": 1, "y": 0},
+        {"x": 2, "y": 0}
+    ]);
+    let state = game_from_level(level);
+    assert_eq!(state.phase, BattlePhase::Deploying);
+    assert_eq!(state.turn, 0);
+    assert_eq!(find_unit(&state, "bug_1").intent, None);
+    let deployed = deploy_ok(
+        &state,
+        &[("puncher", (0, 0)), ("tank_b", (1, 0)), ("tank_c", (2, 0))],
+    );
+    assert_eq!(deployed.state.phase, BattlePhase::Combat);
+    assert_eq!(deployed.state.turn, 1);
+    for (id, expected) in [
+        ("puncher", Coord::new(0, 0)),
+        ("tank_b", Coord::new(1, 0)),
+        ("tank_c", Coord::new(2, 0)),
+    ] {
+        let mech = find_unit(&deployed.state, id);
+        assert_eq!(mech.pos, expected);
+        assert!(!mech.moved);
+        assert!(!mech.acted);
+        assert_eq!(mech.move_origin, None);
+    }
+    assert!(find_unit(&deployed.state, "bug_1").intent.is_some());
+}
+
+#[test]
+fn armor_reduces_weapon_damage_and_acid_doubles_ignoring_armor() {
+    let mut armored = enemy(
+        "bug_a",
+        4,
+        (1, 0),
+        json!([intent(1, "melee", 1, "north")]),
+    );
+    armored["traits"] = json!(["Armor"]);
+    let state = custom_game(
+        empty_rows(),
+        vec![
+            mech_json("mech_a", (0, 0), "punch"),
+            mech_json("mech_b", (5, 5), "punch"),
+        ],
+        vec![armored],
+    );
+    let outcome = act_ok(&state, "mech_a", None, Some(Coord::new(1, 0)));
+    let bug = find_unit(&outcome.state, "bug_a");
+    assert_eq!(bug.hp, 3);
+    assert_eq!(bug.pos, Coord::new(2, 0));
+
+    let mut acidic = enemy(
+        "bug_b",
+        5,
+        (1, 0),
+        json!([intent(1, "melee", 1, "north")]),
+    );
+    acidic["traits"] = json!(["Armor"]);
+    acidic["statuses"] = json!(["Acid"]);
+    let state = custom_game(
+        empty_rows(),
+        vec![
+            mech_json("mech_a", (0, 0), "punch"),
+            mech_json("mech_b", (5, 5), "punch"),
+        ],
+        vec![acidic],
+    );
+    let outcome = act_ok(&state, "mech_a", None, Some(Coord::new(1, 0)));
+    let bug = find_unit(&outcome.state, "bug_b");
+    assert_eq!(bug.hp, 1);
+    assert_eq!(bug.pos, Coord::new(2, 0));
+}
+
+#[test]
+fn collision_damage_ignores_armor_and_acid() {
+    let mut armored = enemy(
+        "bug_a",
+        5,
+        (2, 0),
+        json!([intent(1, "melee", 1, "north")]),
+    );
+    armored["traits"] = json!(["Armor"]);
+    armored["statuses"] = json!(["Acid"]);
+    let state = custom_game(
+        ["...B..", "......", "......", "......", "......", "......"],
+        vec![
+            mech_json("mech_a", (0, 0), "smoke_pulse"),
+            mech_json("mech_b", (5, 5), "punch"),
+        ],
+        vec![armored],
+    );
+    let outcome = act_ok(&state, "mech_a", None, Some(Coord::new(2, 0)));
+    let bug = find_unit(&outcome.state, "bug_a");
+    assert_eq!(bug.hp, 4);
+    assert_eq!(bug.pos, Coord::new(2, 0));
+    assert_eq!(outcome.state.grid_hp, 4);
+    assert!(super::tile_has_status(
+        &outcome.state,
+        Coord::new(2, 0),
+        TileStatus::Smoke
+    ));
+    assert_eq!(bug.intent, None);
+}
+
+#[test]
+fn flying_mech_traverses_barriers_and_lands_on_water_and_chasm_safely() {
+    let mut flyer = mech_json("mech_a", (0, 0), "punch");
+    flyer["traits"] = json!(["Flying"]);
+    flyer["move_range"] = json!(3);
+    let state = custom_game(
+        [".W.H..", "M.B...", "......", "......", "......", "......"],
+        vec![flyer, mech_json("mech_b", (5, 5), "punch")],
+        vec![enemy(
+            "bug_1",
+            2,
+            (5, 0),
+            json!([intent(1, "melee", 1, "north")]),
+        )],
+    );
+    let tiles = reachable_tiles(&state, "mech_a").unwrap();
+    assert!(tiles.contains(&Coord::new(1, 0)));
+    assert!(tiles.contains(&Coord::new(2, 0)));
+    assert!(tiles.contains(&Coord::new(3, 0)));
+    assert!(tiles.contains(&Coord::new(0, 2)));
+    assert!(tiles.contains(&Coord::new(1, 1)));
+    assert!(!tiles.contains(&Coord::new(2, 1)));
+    assert!(!tiles.contains(&Coord::new(0, 1)));
+
+    let water = act_ok(&state, "mech_a", Some(Coord::new(1, 0)), None);
+    let unit = find_unit(&water.state, "mech_a");
+    assert_eq!(unit.pos, Coord::new(1, 0));
+    assert!(!unit.submerged);
+    assert!(water.state.tags.is_empty());
+    assert!(water.new_tags.is_empty());
+    let chasm = act_ok(&state, "mech_a", Some(Coord::new(3, 0)), None);
+    let unit = find_unit(&chasm.state, "mech_a");
+    assert_eq!(unit.pos, Coord::new(3, 0));
+    assert!(!unit.submerged);
+    assert!(chasm.state.tags.is_empty());
+    assert!(chasm.new_tags.is_empty());
+}
+
+#[test]
+fn flying_enemy_pushed_into_water_or_chasm_survives() {
+    for terrain in [
+        ["......", "..W...", "......", "......", "......", "......"],
+        ["......", "..H...", "......", "......", "......", "......"],
+    ] {
+        let mut state = game(
+            terrain,
+            (0, 1),
+            (5, 5),
+            vec![enemy(
+                "bug_fly",
+                3,
+                (1, 1),
+                json!([intent(1, "melee", 1, "north")]),
+            )],
+        );
+        find_unit_mut(&mut state, "bug_fly")
+            .traits
+            .insert(UnitTrait::Flying);
+        let outcome = act_ok(&state, "mech_a", None, Some(Coord::new(1, 1)));
+        let bug = find_unit(&outcome.state, "bug_fly");
+        assert_eq!(bug.hp, 1);
+        assert_eq!(bug.pos, Coord::new(2, 1));
+        assert!(!bug.submerged);
+        assert!(!outcome.state.tags.contains(&Tag::WaterKill));
+        assert!(outcome.new_tags.is_empty());
+    }
+}
+
+#[test]
+fn submerged_mechs_flag_gates_moving_landing_and_attacking() {
+    let level = level_value(
+        ["......", ".W....", "......", "......", "......", "......"],
+        (0, 1),
+        (5, 5),
+        vec![enemy(
+            "bug_1",
+            2,
+            (0, 0),
+            json!([intent(1, "melee", 1, "north")]),
+        )],
+        1,
+        5,
+    );
+    let dry = game_from_level(level.clone());
+    assert!(!reachable_tiles(&dry, "mech_a")
+        .unwrap()
+        .contains(&Coord::new(1, 1)));
+    let err = act(&dry, "mech_a", Some(Coord::new(1, 1)), None).unwrap_err();
+    assert!(matches!(err, CoreError::InvalidMove(_)));
+    assert!(err.to_string().contains("not a valid landing tile"));
+
+    let mut submerged_level = level;
+    submerged_level["submerged_mechs"] = json!(true);
+    let state = game_from_level(submerged_level);
+    assert!(reachable_tiles(&state, "mech_a")
+        .unwrap()
+        .contains(&Coord::new(1, 1)));
+    let moved = act_ok(&state, "mech_a", Some(Coord::new(1, 1)), None);
+    let actor = find_unit(&moved.state, "mech_a");
+    assert_eq!(actor.pos, Coord::new(1, 1));
+    assert!(actor.submerged);
+    assert!(actor.moved);
+    assert!(!actor.acted);
+    assert!(moved.new_tags.is_empty());
+    let err = act(&moved.state, "mech_a", None, Some(Coord::new(0, 1))).unwrap_err();
+    assert!(matches!(err, CoreError::InvalidAttack(_)));
+    assert!(err.to_string().contains("submerged"));
+}
+
+#[test]
+fn smoke_pulse_pushing_ally_into_water_submerges_or_kills_by_flag() {
+    for flagged in [true, false] {
+        let mut level = level_value(
+            ["......", "..W...", "......", "......", "......", "......"],
+            (0, 1),
+            (5, 5),
+            vec![enemy(
+                "bug_1",
+                2,
+                (5, 0),
+                json!([intent(1, "melee", 1, "north")]),
+            )],
+            1,
+            5,
+        );
+        level["mechs"] = json!([
+            {"id": "mech_a", "pos": {"x": 0, "y": 1}, "weapon": "smoke_pulse"},
+            {"id": "mech_b", "pos": {"x": 1, "y": 1}}
+        ]);
+        level["submerged_mechs"] = json!(flagged);
+        let state = game_from_level(level);
+        let outcome = act_ok(&state, "mech_a", None, Some(Coord::new(1, 1)));
+        assert!(!outcome.state.tags.contains(&Tag::WaterKill));
+        if flagged {
+            let ally = find_unit(&outcome.state, "mech_b");
+            assert_eq!(ally.pos, Coord::new(2, 1));
+            assert!(ally.submerged);
+            assert!(outcome.state.displaced_by["mech_b"].contains("mech_a"));
+        } else {
+            assert!(!has_unit(&outcome.state, "mech_b"));
+            assert!(!outcome.state.displaced_by.contains_key("mech_b"));
+        }
+        assert!(super::tile_has_status(
+            &outcome.state,
+            Coord::new(1, 1),
+            TileStatus::Smoke
+        ));
+    }
+}
+
+#[test]
+fn disabled_mechs_flag_creates_blocking_wreck_and_all_disabled_loses() {
+    let mut level = level_value(
+        empty_rows(),
+        (0, 0),
+        (1, 0),
+        vec![enemy(
+            "bug_1",
+            2,
+            (2, 0),
+            json!([intent(1, "melee", 1, "north")]),
+        )],
+        1,
+        5,
+    );
+    level["mechs"] = json!([
+        {"id": "mech_a", "pos": {"x": 0, "y": 0}, "weapon": "cannon"},
+        {"id": "mech_b", "pos": {"x": 1, "y": 0}, "hp": 1}
+    ]);
+    level["disabled_mechs"] = json!(true);
+    let state = game_from_level(level);
+    let outcome = act_ok(&state, "mech_a", None, Some(Coord::new(2, 0)));
+    let wreck = find_unit(&outcome.state, "mech_b");
+    assert_eq!(wreck.pos, Coord::new(1, 0));
+    assert_eq!(wreck.hp, 0);
+    assert!(wreck.disabled);
+    assert!(wreck.acted);
+    assert!(!wreck.moved);
+    assert_eq!(wreck.move_origin, None);
+    assert!(!wreck.submerged);
+    assert!(wreck.statuses.is_empty());
+    assert!(wreck.intent.is_none());
+    let bug = find_unit(&outcome.state, "bug_1");
+    assert_eq!((bug.hp, bug.pos), (2, Coord::new(2, 0)));
+    assert!(find_unit(&outcome.state, "mech_a").acted);
+    let err = act(&outcome.state, "mech_b", None, Some(Coord::new(2, 0))).unwrap_err();
+    assert!(matches!(err, CoreError::DisabledUnit(_)));
+
+    let mut all_disabled = outcome.state.clone();
+    {
+        let mech_a = find_unit_mut(&mut all_disabled, "mech_a");
+        mech_a.hp = 0;
+        mech_a.disabled = true;
+    }
+    let ended = end_ok(&all_disabled);
+    assert_eq!(ended.state.status, GameStatus::Lose);
+}
+
+#[test]
+fn disabled_mechs_are_not_swap_targets_or_pushable() {
+    let mut state = custom_game(
+        empty_rows(),
+        vec![
+            mech_json("mech_a", (0, 0), "swap"),
+            mech_json("mech_b", (2, 0), "punch"),
+        ],
+        vec![enemy(
+            "bug_1",
+            2,
+            (4, 0),
+            json!([intent(1, "melee", 1, "north")]),
+        )],
+    );
+    {
+        let mech_b = find_unit_mut(&mut state, "mech_b");
+        mech_b.hp = 0;
+        mech_b.disabled = true;
+    }
+    let tiles = attackable_tiles(&state, "mech_a").unwrap();
+    assert!(!tiles.contains(&Coord::new(2, 0)));
+    assert!(tiles.contains(&Coord::new(4, 0)));
+    let err = act(&state, "mech_a", None, Some(Coord::new(2, 0))).unwrap_err();
+    assert!(matches!(err, CoreError::InvalidAttack(_)));
+    assert!(err.to_string().contains("(Swap)"));
+
+    let mut push_state = custom_game(
+        empty_rows(),
+        vec![
+            mech_json("mech_a", (0, 0), "smoke_pulse"),
+            mech_json("mech_b", (1, 0), "punch"),
+        ],
+        vec![enemy(
+            "bug_1",
+            2,
+            (4, 0),
+            json!([intent(1, "melee", 1, "north")]),
+        )],
+    );
+    {
+        let mech_b = find_unit_mut(&mut push_state, "mech_b");
+        mech_b.hp = 0;
+        mech_b.disabled = true;
+    }
+    let pushed = act_ok(&push_state, "mech_a", None, Some(Coord::new(1, 0)));
+    let wreck = find_unit(&pushed.state, "mech_b");
+    assert_eq!(wreck.pos, Coord::new(1, 0));
+    assert!(wreck.disabled);
+    assert_eq!(wreck.hp, 0);
+    assert!(!pushed.state.displaced_by.contains_key("mech_b"));
+    assert!(find_unit(&pushed.state, "mech_a").acted);
+}
+
+#[test]
+fn killing_webber_immediately_clears_webbed_status_and_map() {
+    let mut state = game(
+        empty_rows(),
+        (5, 3),
+        (3, 3),
+        vec![enemy(
+            "bug_web",
+            1,
+            (4, 3),
+            json!([intent(1, "melee", 1, "north")]),
+        )],
+    );
+    find_unit_mut(&mut state, "mech_b")
+        .statuses
+        .insert(UnitStatus::Webbed);
+    state
+        .webbed_by
+        .insert("mech_b".to_string(), BTreeSet::from(["bug_web".to_string()]));
+    let outcome = act_ok(&state, "mech_a", None, Some(Coord::new(4, 3)));
+    assert!(!has_unit(&outcome.state, "bug_web"));
+    let ally = find_unit(&outcome.state, "mech_b");
+    assert_eq!(ally.pos, Coord::new(3, 3));
+    assert!(!ally.statuses.contains(&UnitStatus::Webbed));
+    assert!(outcome.state.webbed_by.is_empty());
+}
+
+#[test]
+fn pushing_webber_away_immediately_clears_webbed_status_and_map() {
+    let mut state = game(
+        empty_rows(),
+        (2, 3),
+        (3, 2),
+        vec![enemy(
+            "bug_web",
+            3,
+            (3, 3),
+            json!([intent(1, "melee", 1, "north")]),
+        )],
+    );
+    find_unit_mut(&mut state, "mech_b")
+        .statuses
+        .insert(UnitStatus::Webbed);
+    state
+        .webbed_by
+        .insert("mech_b".to_string(), BTreeSet::from(["bug_web".to_string()]));
+    let outcome = act_ok(&state, "mech_a", None, Some(Coord::new(3, 3)));
+    let webber = find_unit(&outcome.state, "bug_web");
+    assert_eq!(webber.hp, 1);
+    assert_eq!(webber.pos, Coord::new(4, 3));
+    assert!(outcome.state.displaced_by["bug_web"].contains("mech_a"));
+    let ally = find_unit(&outcome.state, "mech_b");
+    assert_eq!(ally.pos, Coord::new(3, 2));
+    assert!(!ally.statuses.contains(&UnitStatus::Webbed));
+    assert!(outcome.state.webbed_by.is_empty());
 }

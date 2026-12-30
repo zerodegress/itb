@@ -943,7 +943,7 @@ fn new_game_ai_artillery_bug_targets_sorted_with_push_and_direction() {
 }
 
 #[test]
-fn new_game_ai_webber_uses_melee_without_applying_web_in_phase_one() {
+fn new_game_ai_webber_uses_melee_and_applies_webbing() {
     let state = game_full(
         empty_rows(),
         (0, 1),
@@ -964,8 +964,11 @@ fn new_game_ai_webber_uses_melee_without_applying_web_in_phase_one() {
             push: false,
         })
     );
-    assert!(state.webbed_by.is_empty());
-    assert!(!find_unit(&state, "mech_a").statuses.contains(&UnitStatus::Webbed));
+    assert_eq!(
+        state.webbed_by.get("mech_a"),
+        Some(&BTreeSet::from(["bug_web".to_string()]))
+    );
+    assert!(find_unit(&state, "mech_a").statuses.contains(&UnitStatus::Webbed));
 }
 
 #[test]
@@ -1598,4 +1601,218 @@ fn ai_frozen_enemy_does_not_move_or_get_intent() {
     let bug = find_unit(&state, "bug_ai");
     assert_eq!(bug.pos, Coord::new(1, 0));
     assert_eq!(bug.intent, None);
+}
+
+#[test]
+fn enemy_artillery_damages_center_and_pushes_four_neighbors_outward() {
+    let state = game_full(
+        empty_rows(),
+        (2, 2),
+        (1, 2),
+        vec![
+            enemy(
+                "bug_art",
+                2,
+                (5, 5),
+                json!([{
+                    "order": 1,
+                    "kind": "artillery",
+                    "damage": 2,
+                    "dir": "west",
+                    "target": {"x": 2, "y": 2},
+                    "push": true
+                }]),
+            ),
+            enemy(
+                "bug_n",
+                2,
+                (2, 1),
+                json!([intent(2, "melee", 1, "north")]),
+            ),
+        ],
+        1,
+        5,
+    );
+    let outcome = end_ok(&state);
+    let mech_a = find_unit(&outcome.state, "mech_a");
+    assert_eq!((mech_a.hp, mech_a.pos), (1, Coord::new(2, 2)));
+    let mech_b = find_unit(&outcome.state, "mech_b");
+    assert_eq!(mech_b.pos, Coord::new(0, 2));
+    assert_eq!(mech_b.hp, 2);
+    let bug_n = find_unit(&outcome.state, "bug_n");
+    assert_eq!(bug_n.pos, Coord::new(2, 0));
+    assert_eq!(bug_n.hp, 2);
+    assert_eq!(find_unit(&outcome.state, "bug_art").pos, Coord::new(5, 5));
+    assert!(outcome.state.displaced_by.is_empty());
+}
+
+#[test]
+fn enemy_artillery_hits_building_and_tags_friendly_fire_on_enemy_center() {
+    let building_state = game_full(
+        ["..B...", "......", "......", "......", "......", "......"],
+        (0, 0),
+        (0, 5),
+        vec![enemy(
+            "bug_art",
+            2,
+            (5, 5),
+            json!([{
+                "order": 1,
+                "kind": "artillery",
+                "damage": 1,
+                "dir": "east",
+                "target": {"x": 2, "y": 0},
+                "push": false
+            }]),
+        )],
+        1,
+        5,
+    );
+    let building = end_ok(&building_state);
+    assert_eq!(building.state.grid_hp, 4);
+    assert!(!building.state.tags.contains(&Tag::FriendlyFire));
+    assert!(building.new_tags.contains(&Tag::CleanHands));
+    assert!(has_unit(&building.state, "bug_art"));
+
+    let friendly_state = game_full(
+        empty_rows(),
+        (0, 0),
+        (5, 5),
+        vec![
+            enemy(
+                "bug_art",
+                2,
+                (5, 4),
+                json!([{
+                    "order": 1,
+                    "kind": "artillery",
+                    "damage": 2,
+                    "dir": "west",
+                    "target": {"x": 2, "y": 2},
+                    "push": false
+                }]),
+            ),
+            enemy(
+                "bug_victim",
+                3,
+                (2, 2),
+                json!([intent(2, "melee", 1, "north")]),
+            ),
+        ],
+        1,
+        5,
+    );
+    let friendly = end_ok(&friendly_state);
+    let victim = find_unit(&friendly.state, "bug_victim");
+    assert_eq!(victim.hp, 1);
+    assert_eq!(victim.pos, Coord::new(2, 2));
+    assert!(friendly.state.tags.contains(&Tag::FriendlyFire));
+    assert!(friendly.new_tags.contains(&Tag::FriendlyFire));
+    assert!(!friendly.state.tags.contains(&Tag::BodyBlock));
+}
+
+#[test]
+fn spawn_block_damage_ignores_armor_and_acid() {
+    let mut level = level_value(
+        empty_rows(),
+        (0, 0),
+        (5, 5),
+        vec![enemy(
+            "bug_1",
+            2,
+            (5, 4),
+            json!([
+                intent(1, "melee", 1, "north"),
+                intent(2, "melee", 1, "north")
+            ]),
+        )],
+        2,
+        5,
+    );
+    level["mechs"] = json!([
+        {"id": "mech_a", "pos": {"x": 0, "y": 0}, "traits": ["Armor"]},
+        {"id": "mech_b", "pos": {"x": 5, "y": 5}}
+    ]);
+    level["spawn_schedule"] = json!([{"turn": 2, "pos": {"x": 0, "y": 0}}]);
+    let mut state = game_from_level(level);
+    find_unit_mut(&mut state, "mech_a")
+        .statuses
+        .insert(UnitStatus::Acid);
+    let outcome = end_ok(&state);
+    assert_eq!(outcome.state.turn, 2);
+    assert_eq!(outcome.state.status, GameStatus::Playing);
+    let mech = find_unit(&outcome.state, "mech_a");
+    assert_eq!(mech.hp, 2);
+    assert_eq!(mech.pos, Coord::new(0, 0));
+    assert!(!has_unit(&outcome.state, "spawn_t2_0_0"));
+    assert!(outcome.new_tags.contains(&Tag::SpawnBlock));
+}
+
+#[test]
+fn webber_ai_on_smoke_tile_gets_no_intent_or_web() {
+    let mut level = level_value(
+        empty_rows(),
+        (0, 1),
+        (5, 5),
+        vec![ai_enemy("bug_web", 2, (0, 0), "webber", 2, 0)],
+        1,
+        5,
+    );
+    level["tile_statuses"] = json!([{"pos": {"x": 0, "y": 0}, "statuses": ["Smoke"]}]);
+    let state = game_from_level(level);
+    let bug = find_unit(&state, "bug_web");
+    assert_eq!(bug.intent, None);
+    assert_eq!(bug.pos, Coord::new(0, 0));
+    assert!(!find_unit(&state, "mech_a")
+        .statuses
+        .contains(&UnitStatus::Webbed));
+    assert!(state.webbed_by.is_empty());
+}
+
+#[test]
+fn disabled_mechs_block_enemy_movement_and_are_not_ai_mech_targets() {
+    let mut state = game_from_level(level_value(
+        empty_rows(),
+        (1, 1),
+        (5, 5),
+        vec![ai_enemy("bug_ai", 2, (0, 1), "melee_bug", 1, 3)],
+        1,
+        5,
+    ));
+    {
+        let wreck = find_unit_mut(&mut state, "mech_a");
+        wreck.hp = 0;
+        wreck.disabled = true;
+    }
+    let bug = find_unit(&state, "bug_ai");
+    assert!(!super::enemy_move_tiles(&state, bug).contains(&Coord::new(1, 1)));
+    assert_eq!(
+        super::melee_hits(&state, Coord::new(0, 1), Direction::East),
+        (false, false, false)
+    );
+    assert_eq!(super::nearest_active_mech(&state, Coord::new(0, 1)), Some(9));
+}
+
+#[test]
+fn webber_ai_without_adjacent_mech_targets_building_without_webbing() {
+    let state = game_full(
+        ["......", "B.....", "......", "......", "......", "......"],
+        (5, 5),
+        (4, 5),
+        vec![ai_enemy("bug_web", 2, (0, 0), "webber", 1, 0)],
+        1,
+        5,
+    );
+    let bug = find_unit(&state, "bug_web");
+    let intent = bug.intent.as_ref().expect("webber should aim at building");
+    assert_eq!(intent.kind, AttackKind::Melee);
+    assert_eq!(intent.dir, Direction::South);
+    assert_eq!(intent.damage, 1);
+    assert!(state.webbed_by.is_empty());
+    assert!(!find_unit(&state, "mech_a")
+        .statuses
+        .contains(&UnitStatus::Webbed));
+    assert!(!find_unit(&state, "mech_b")
+        .statuses
+        .contains(&UnitStatus::Webbed));
 }

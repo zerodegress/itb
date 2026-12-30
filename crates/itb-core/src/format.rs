@@ -29,15 +29,6 @@ fn mech_rank(kind: UnitKind) -> u8 {
     }
 }
 
-fn mech_weapon(kind: UnitKind) -> &'static str {
-    match kind {
-        UnitKind::MechA => "Punch",
-        UnitKind::MechB => "Artillery",
-        UnitKind::MechC => "Punch",
-        UnitKind::Enemy => "Unknown",
-    }
-}
-
 fn format_terrain_line(state: &GameState) -> String {
     let mut parts = Vec::new();
     for (label, terrain) in [
@@ -206,7 +197,7 @@ pub fn format_compact_state(state: &GameState, event_seq: u64) -> String {
             lines.push(format!(
                 "- {} ({}, {}, Move={}) at {} [{}]",
                 unit.id,
-                mech_weapon(unit.kind),
+                unit.effective_weapon().as_str(),
                 hp_display(unit.hp, unit.max_hp),
                 unit.move_range(),
                 unit.pos,

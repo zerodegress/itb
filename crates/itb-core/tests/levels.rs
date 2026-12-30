@@ -1,9 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use itb_core::{
-    apply_act, apply_deploy, apply_end, apply_undo_move, builtin_level, builtin_levels, new_game,
-    parse_level, ActRequest, AttackKind, BattlePhase, Coord, CoreError, Direction, GameState,
-    GameStatus, Tag,
+    apply_act, apply_deploy, apply_end, apply_undo_move, attackable_tiles, builtin_level,
+    builtin_levels, new_game, parse_level, ActRequest, AttackKind, BattlePhase, Coord, CoreError,
+    Direction, GameState, GameStatus, Tag, WeaponKind,
 };
 
 fn act(unit_id: &str, move_to: Option<Coord>, attack: Option<Coord>) -> ActRequest {
@@ -329,4 +329,57 @@ fn test_phase_one_public_api_deploy_undo_and_spawn_preview() {
         .iter()
         .any(|unit| unit.id == "spawn_t2_0_5"));
     assert!(ended.state.active_spawns.is_empty());
+}
+
+#[test]
+fn test_phase_two_public_api_custom_mech_and_cannon() {
+    let level = parse_level(
+        r#"{
+        "id": "phase_two_test",
+        "name": "Phase Two Test",
+        "max_turns": 1,
+        "grid_hp": 5,
+        "terrain": ["......", "......", "......", "......", "......", "......"],
+        "mechs": [
+            {"id": "gunner", "pos": {"x": 0, "y": 0}, "weapon": "cannon"},
+            {"id": "tank_c", "pos": {"x": 5, "y": 5}}
+        ],
+        "enemies": [{
+            "id": "bug_1",
+            "hp": 3,
+            "pos": {"x": 3, "y": 0},
+            "intents": [{"order": 1, "kind": "melee", "damage": 1, "dir": "north"}]
+        }]
+    }"#,
+    )
+    .expect("phase two level parses");
+    assert_eq!(level.mechs.len(), 2);
+    assert_eq!(level.mechs[0].effective_weapon(), WeaponKind::Cannon);
+    let state = new_game(&level).expect("new game succeeds");
+    let gunner = state
+        .units
+        .iter()
+        .find(|unit| unit.id == "gunner")
+        .expect("gunner exists");
+    assert_eq!(gunner.effective_weapon(), WeaponKind::Cannon);
+    assert_eq!(gunner.weapon, Some(WeaponKind::Cannon));
+    let tank = state
+        .units
+        .iter()
+        .find(|unit| unit.id == "tank_c")
+        .expect("tank_c exists");
+    assert_eq!(tank.effective_weapon(), WeaponKind::Cannon);
+    assert!(attackable_tiles(&state, "gunner")
+        .expect("attackable tiles resolve")
+        .contains(&Coord::new(3, 0)));
+    let acted = apply_act(&state, &act("gunner", None, Some(Coord::new(3, 0))))
+        .expect("cannon attack succeeds");
+    let bug = acted
+        .state
+        .units
+        .iter()
+        .find(|unit| unit.id == "bug_1")
+        .expect("bug_1 survives");
+    assert_eq!((bug.hp, bug.pos), (2, Coord::new(4, 0)));
+    assert!(acted.state.displaced_by["bug_1"].contains("gunner"));
 }

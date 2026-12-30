@@ -2,7 +2,7 @@ use crate::format::format_coords;
 use crate::model::{
     ActRequest, AttackKind, BattlePhase, Coord, CoreError, Direction, EnemyKind, GameState,
     GameStatus, Intent, Level, PendingSpawn, Side, SpawnConfig, StepOutcome, Tag, Terrain,
-    TileStatus, Unit, UnitKind, UnitStatus, UnitTrait, BOARD_SIZE,
+    TileStatus, Unit, UnitKind, UnitStatus, UnitTrait, WeaponKind, BOARD_SIZE,
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -67,44 +67,39 @@ pub fn new_game(level: &Level) -> Result<GameState, CoreError> {
         tile_statuses.insert(config.pos, config.statuses.clone());
     }
     let mut units = Vec::new();
-    units.push(Unit {
-        id: "mech_a".to_string(),
-        side: Side::Mech,
-        kind: UnitKind::MechA,
-        hp: 3,
-        max_hp: 3,
-        pos: level.mech_a,
-        moved: false,
-        acted: false,
-        move_origin: None,
-        intent: None,
-        move_range: 3,
-        base_damage: 0,
-        enemy_kind: None,
-        traits: BTreeSet::new(),
-        statuses: BTreeSet::new(),
-        submerged: false,
-        disabled: false,
-    });
-    units.push(Unit {
-        id: "mech_b".to_string(),
-        side: Side::Mech,
-        kind: UnitKind::MechB,
-        hp: 2,
-        max_hp: 2,
-        pos: level.mech_b,
-        moved: false,
-        acted: false,
-        move_origin: None,
-        intent: None,
-        move_range: 2,
-        base_damage: 0,
-        enemy_kind: None,
-        traits: BTreeSet::new(),
-        statuses: BTreeSet::new(),
-        submerged: false,
-        disabled: false,
-    });
+    for mech in level.effective_mechs() {
+        let kind = mech.effective_kind();
+        let effective_weapon = mech.effective_weapon();
+        let default_weapon = WeaponKind::default_for_kind(kind);
+        let weapon = if effective_weapon == default_weapon
+            && matches!(effective_weapon, WeaponKind::Punch | WeaponKind::Artillery)
+        {
+            None
+        } else {
+            Some(effective_weapon)
+        };
+        let hp = mech.effective_hp();
+        units.push(Unit {
+            id: mech.id.clone(),
+            side: Side::Mech,
+            kind,
+            hp,
+            max_hp: hp,
+            pos: mech.pos,
+            moved: false,
+            acted: false,
+            move_origin: None,
+            intent: None,
+            weapon,
+            move_range: mech.effective_move_range(),
+            base_damage: 0,
+            enemy_kind: None,
+            traits: mech.traits.clone(),
+            statuses: BTreeSet::new(),
+            submerged: false,
+            disabled: false,
+        });
+    }
     let mut intent_schedule = BTreeMap::new();
     for enemy in &level.enemies {
         units.push(Unit {
@@ -118,6 +113,7 @@ pub fn new_game(level: &Level) -> Result<GameState, CoreError> {
             acted: false,
             move_origin: None,
             intent: None,
+            weapon: None,
             move_range: enemy.move_range,
             base_damage: enemy.base_damage,
             enemy_kind: enemy.enemy_kind,
@@ -329,10 +325,45 @@ pub fn reachable_tiles(state: &GameState, unit_id: &str) -> Result<Vec<Coord>, C
     Ok(tiles)
 }
 
-fn attackable_from(kind: UnitKind, pos: Coord) -> Vec<Coord> {
+fn orthogonal_direction(origin: Coord, target: Coord) -> Option<Direction> {
+    let dx = target.x - origin.x;
+    let dy = target.y - origin.y;
+    if dx == 0 && dy == 0 {
+        return None;
+    }
+    if dx != 0 && dy != 0 {
+        return None;
+    }
+    if dx == 0 {
+        Direction::from_delta(0, dy.signum())
+    } else {
+        Direction::from_delta(dx.signum(), 0)
+    }
+}
+
+fn ray_tiles_from(pos: Coord) -> Vec<Coord> {
     let mut tiles = Vec::new();
-    match kind {
-        UnitKind::MechA | UnitKind::MechC => {
+    for direction in Direction::ALL {
+        let mut cursor = pos.step(direction);
+        while cursor.in_bounds() {
+            tiles.push(cursor);
+            cursor = cursor.step(direction);
+        }
+    }
+    tiles.sort();
+    tiles.dedup();
+    tiles
+}
+
+fn attackable_from(
+    state: &GameState,
+    weapon: WeaponKind,
+    pos: Coord,
+    actor_id: &str,
+) -> Vec<Coord> {
+    let mut tiles = Vec::new();
+    match weapon {
+        WeaponKind::Punch => {
             for direction in Direction::ALL {
                 let target = pos.step(direction);
                 if target.in_bounds() {
@@ -340,7 +371,7 @@ fn attackable_from(kind: UnitKind, pos: Coord) -> Vec<Coord> {
                 }
             }
         }
-        UnitKind::MechB => {
+        WeaponKind::Artillery => {
             for direction in Direction::ALL {
                 let (dx, dy) = direction.delta();
                 for distance in 2..=4 {
@@ -354,7 +385,38 @@ fn attackable_from(kind: UnitKind, pos: Coord) -> Vec<Coord> {
                 }
             }
         }
-        UnitKind::Enemy => {}
+        WeaponKind::Cannon | WeaponKind::Grapple | WeaponKind::Laser => {
+            tiles = ray_tiles_from(pos);
+        }
+        WeaponKind::Swap => {
+            for unit in &state.units {
+                if unit.id == actor_id || unit.pos == pos {
+                    continue;
+                }
+                if unit.hp <= 0 || unit.disabled {
+                    continue;
+                }
+                let aligned = unit.pos.x == pos.x || unit.pos.y == pos.y;
+                if aligned || pos.manhattan(unit.pos) <= 3 {
+                    tiles.push(unit.pos);
+                }
+            }
+        }
+        WeaponKind::SmokePulse => {
+            tiles.push(pos);
+            for direction in Direction::ALL {
+                let (dx, dy) = direction.delta();
+                for distance in 1..=2 {
+                    let target = Coord::new(
+                        pos.x.saturating_add(dx * distance),
+                        pos.y.saturating_add(dy * distance),
+                    );
+                    if target.in_bounds() {
+                        tiles.push(target);
+                    }
+                }
+            }
+        }
     }
     tiles.sort();
     tiles.dedup();
@@ -370,16 +432,12 @@ pub fn attackable_tiles(state: &GameState, unit_id: &str) -> Result<Vec<Coord>, 
     if !actor.is_mech() {
         return Err(CoreError::NotAMech(unit_id.to_string()));
     }
-    Ok(attackable_from(actor.kind, actor.pos))
-}
-
-fn weapon_name(kind: UnitKind) -> &'static str {
-    match kind {
-        UnitKind::MechA => "Punch",
-        UnitKind::MechB => "Artillery",
-        UnitKind::MechC => "Punch",
-        UnitKind::Enemy => "Enemy",
-    }
+    Ok(attackable_from(
+        state,
+        actor.effective_weapon(),
+        actor.pos,
+        &actor.id,
+    ))
 }
 
 fn validate_move(
@@ -526,11 +584,122 @@ fn damage_grid(state: &mut GameState) {
     state.grid_hp = state.grid_hp.saturating_sub(1).max(0);
 }
 
+fn hit_building(state: &mut GameState, pos: Coord, hits: i32) {
+    if terrain_at(state, pos) != Some(Terrain::Building) {
+        return;
+    }
+    state.grid_hp = state.grid_hp.saturating_sub(hits.max(0)).max(0);
+}
+
+fn damage_mountain(state: &mut GameState, pos: Coord, hits: i32) {
+    for _ in 0..hits.max(0) {
+        let Some(terrain) = terrain_at(state, pos) else {
+            break;
+        };
+        let next = match terrain {
+            Terrain::Mountain => Terrain::CrackedMountain,
+            Terrain::CrackedMountain => Terrain::Plain,
+            _ => break,
+        };
+        state.terrain[pos.x as usize][pos.y as usize] = next;
+    }
+}
+
+fn add_tile_status(state: &mut GameState, pos: Coord, status: TileStatus) {
+    if !pos.in_bounds() {
+        return;
+    }
+    if status == TileStatus::Fire && terrain_at(state, pos) == Some(Terrain::Water) {
+        return;
+    }
+    state
+        .tile_statuses
+        .entry(pos)
+        .or_default()
+        .insert(status);
+    if status == TileStatus::Smoke {
+        for unit in state.units.iter_mut() {
+            if unit.pos == pos && unit.is_enemy() {
+                unit.intent = None;
+            }
+        }
+    }
+}
+
+fn set_terrain(state: &mut GameState, pos: Coord, terrain: Terrain) {
+    if !pos.in_bounds() {
+        return;
+    }
+    state.terrain[pos.x as usize][pos.y as usize] = terrain;
+    if terrain == Terrain::Water {
+        let remove_entry = if let Some(statuses) = state.tile_statuses.get_mut(&pos) {
+            statuses.remove(&TileStatus::Fire);
+            statuses.is_empty()
+        } else {
+            false
+        };
+        if remove_entry {
+            state.tile_statuses.remove(&pos);
+        }
+    }
+}
+
+fn ignite_forest(state: &mut GameState, pos: Coord) {
+    if terrain_at(state, pos) != Some(Terrain::Forest) {
+        return;
+    }
+    set_terrain(state, pos, Terrain::Plain);
+    add_tile_status(state, pos, TileStatus::Fire);
+}
+
+fn collapse_cracked(state: &mut GameState, pos: Coord, attacker_id: Option<&str>) {
+    if terrain_at(state, pos) != Some(Terrain::Cracked) {
+        return;
+    }
+    set_terrain(state, pos, Terrain::Chasm);
+    let Some(occupant_id) = unit_id_at(state, pos) else {
+        return;
+    };
+    let flying = state
+        .units
+        .iter()
+        .find(|unit| unit.id == occupant_id)
+        .map(|unit| unit.is_flying())
+        .unwrap_or(false);
+    if flying {
+        return;
+    }
+    let is_enemy = state
+        .units
+        .iter()
+        .find(|unit| unit.id == occupant_id)
+        .map(|unit| unit.is_enemy())
+        .unwrap_or(false);
+    if is_enemy {
+        state.tags.insert(Tag::WaterKill);
+    }
+    kill_and_remove(state, &occupant_id, attacker_id, DamageSource::Collision);
+}
+
+fn hit_terrain_from_weapon(state: &mut GameState, pos: Coord, attacker_id: Option<&str>) {
+    match terrain_at(state, pos) {
+        Some(Terrain::Building) => hit_building(state, pos, 1),
+        Some(Terrain::Mountain | Terrain::CrackedMountain) => damage_mountain(state, pos, 1),
+        Some(Terrain::Forest) => ignite_forest(state, pos),
+        Some(Terrain::Cracked) => collapse_cracked(state, pos, attacker_id),
+        _ => {}
+    }
+}
+
 fn enter_terrain_effects(state: &mut GameState, unit_id: &str, attacker_id: Option<&str>) {
     let Some(index) = unit_index(state, unit_id) else {
         return;
     };
     if state.units[index].disabled || state.units[index].hp <= 0 {
+        let pos = state.units[index].pos;
+        if matches!(terrain_at(state, pos), Some(Terrain::Water | Terrain::Chasm)) {
+            remove_unit(state, unit_id);
+        }
         return;
     }
     let pos = state.units[index].pos;
@@ -623,6 +792,7 @@ fn push_unit(
             DamageSource::Collision,
             attacker_id,
         );
+        reconcile_webbing(state);
         return;
     }
     let Some(terrain) = terrain_at(state, destination) else {
@@ -634,13 +804,7 @@ fn push_unit(
                 return;
             };
             state.units[index].pos = destination;
-            if state.units[index].is_enemy()
-                && actor_is_mech
-                && matches!(
-                    terrain,
-                    Terrain::Plain | Terrain::Forest | Terrain::Cracked
-                )
-            {
+            if actor_is_mech {
                 if let Some(actor_id) = attacker_id {
                     state
                         .displaced_by
@@ -661,7 +825,7 @@ fn push_unit(
             );
         }
         Terrain::Building => {
-            damage_grid(state);
+            hit_building(state, destination, 1);
             apply_damage(
                 state,
                 unit_id,
@@ -671,19 +835,24 @@ fn push_unit(
             );
         }
     }
+    reconcile_webbing(state);
 }
 
 fn resolve_attack(
     state: &mut GameState,
     actor_id: &str,
-    kind: UnitKind,
+    weapon: WeaponKind,
     actor_pos: Coord,
     target: Coord,
 ) {
-    match kind {
-        UnitKind::MechA | UnitKind::MechC => resolve_punch(state, actor_id, actor_pos, target),
-        UnitKind::MechB => resolve_artillery(state, actor_id, target),
-        UnitKind::Enemy => {}
+    match weapon {
+        WeaponKind::Punch => resolve_punch(state, actor_id, actor_pos, target),
+        WeaponKind::Cannon => resolve_cannon(state, actor_id, actor_pos, target),
+        WeaponKind::Artillery => resolve_artillery(state, actor_id, target),
+        WeaponKind::Grapple => resolve_grapple(state, actor_id, actor_pos, target),
+        WeaponKind::Swap => resolve_swap(state, actor_id, target),
+        WeaponKind::Laser => resolve_laser(state, actor_id, actor_pos, target),
+        WeaponKind::SmokePulse => resolve_smoke_pulse(state, actor_id, actor_pos, target),
     }
 }
 
@@ -702,17 +871,200 @@ fn resolve_punch(state: &mut GameState, actor_id: &str, actor_pos: Coord, target
         ) {
             push_unit(state, &victim_id, direction, Some(actor_id), true);
         }
-    } else if terrain_at(state, target) == Some(Terrain::Building) {
-        damage_grid(state);
+    } else {
+        hit_terrain_from_weapon(state, target, Some(actor_id));
     }
+}
+
+fn resolve_cannon(state: &mut GameState, actor_id: &str, actor_pos: Coord, target: Coord) {
+    let Some(direction) = orthogonal_direction(actor_pos, target) else {
+        return;
+    };
+    match trace_ray(state, actor_pos, direction, false) {
+        RayHit::Unit { id, .. } => {
+            if apply_damage(state, &id, 1, DamageSource::Weapon, Some(actor_id)) {
+                push_unit(state, &id, direction, Some(actor_id), true);
+            }
+        }
+        RayHit::Building(pos) => hit_building(state, pos, 1),
+        RayHit::Mountain(pos) => damage_mountain(state, pos, 1),
+        RayHit::Clear => {}
+    }
+}
+
+fn resolve_grapple(state: &mut GameState, actor_id: &str, actor_pos: Coord, target: Coord) {
+    let Some(direction) = orthogonal_direction(actor_pos, target) else {
+        return;
+    };
+    match trace_ray(state, actor_pos, direction, false) {
+        RayHit::Unit { id, .. } => {
+            let destination = actor_pos.step(direction);
+            let Some(victim_index) = unit_index(state, &id) else {
+                return;
+            };
+            if state.units[victim_index].disabled {
+                reconcile_webbing(state);
+                return;
+            }
+            let destination_free = unit_at(state, destination).is_none();
+            if state.units[victim_index].pos != destination && destination_free {
+                state.units[victim_index].pos = destination;
+                state
+                    .displaced_by
+                    .entry(id.clone())
+                    .or_default()
+                    .insert(actor_id.to_string());
+                enter_terrain_effects(state, &id, Some(actor_id));
+            }
+            reconcile_webbing(state);
+        }
+        RayHit::Building(blocker) | RayHit::Mountain(blocker) => {
+            let (dx, dy) = direction.delta();
+            let Some(opposite) = Direction::from_delta(-dx, -dy) else {
+                return;
+            };
+            let destination = blocker.step(opposite);
+            let old_pos = actor_pos;
+            let Some(index) = unit_index(state, actor_id) else {
+                return;
+            };
+            state.units[index].pos = destination;
+            enter_terrain_effects(state, actor_id, Some(actor_id));
+            if let Some(index) = unit_index(state, actor_id) {
+                state.units[index].moved = true;
+                if state.units[index].move_origin.is_none() {
+                    state.units[index].move_origin = Some(old_pos);
+                }
+            }
+            reconcile_webbing(state);
+        }
+        RayHit::Clear => {}
+    }
+}
+
+fn resolve_swap(state: &mut GameState, actor_id: &str, target: Coord) {
+    let Some(target_id) = unit_id_at(state, target) else {
+        return;
+    };
+    if target_id == actor_id {
+        return;
+    }
+    let target_disabled = state
+        .units
+        .iter()
+        .find(|unit| unit.id == target_id)
+        .map(|unit| unit.disabled || unit.hp <= 0)
+        .unwrap_or(true);
+    if target_disabled {
+        return;
+    }
+    let Some(actor_index) = unit_index(state, actor_id) else {
+        return;
+    };
+    let Some(target_index) = unit_index(state, &target_id) else {
+        return;
+    };
+    let actor_old = state.units[actor_index].pos;
+    let target_old = state.units[target_index].pos;
+    state.units[actor_index].pos = target_old;
+    state.units[target_index].pos = actor_old;
+    state
+        .displaced_by
+        .entry(target_id.clone())
+        .or_default()
+        .insert(actor_id.to_string());
+    state.units[actor_index].moved = true;
+    if state.units[actor_index].move_origin.is_none() {
+        state.units[actor_index].move_origin = Some(actor_old);
+    }
+    state.units[actor_index].acted = true;
+    enter_terrain_effects(state, actor_id, Some(actor_id));
+    if unit_index(state, &target_id).is_some() {
+        enter_terrain_effects(state, &target_id, Some(actor_id));
+    }
+    reconcile_webbing(state);
+}
+
+fn resolve_laser(state: &mut GameState, actor_id: &str, actor_pos: Coord, target: Coord) {
+    let Some(direction) = orthogonal_direction(actor_pos, target) else {
+        return;
+    };
+    let mut cursor = actor_pos.step(direction);
+    while cursor.in_bounds() {
+        if let Some(victim_id) = unit_id_at(state, cursor) {
+            let disabled = state
+                .units
+                .iter()
+                .find(|unit| unit.id == victim_id)
+                .map(|unit| unit.disabled)
+                .unwrap_or(true);
+            if !disabled {
+                apply_damage(state, &victim_id, 2, DamageSource::Weapon, Some(actor_id));
+            }
+            cursor = cursor.step(direction);
+            continue;
+        }
+        match terrain_at(state, cursor) {
+            Some(Terrain::Building) => hit_building(state, cursor, 1),
+            Some(Terrain::Mountain | Terrain::CrackedMountain) => {
+                damage_mountain(state, cursor, 1);
+                break;
+            }
+            Some(Terrain::Forest) => ignite_forest(state, cursor),
+            Some(Terrain::Cracked) => collapse_cracked(state, cursor, Some(actor_id)),
+            _ => {}
+        }
+        cursor = cursor.step(direction);
+    }
+    reconcile_webbing(state);
+}
+
+fn resolve_smoke_pulse(state: &mut GameState, actor_id: &str, actor_pos: Coord, target: Coord) {
+    if target != actor_pos {
+        let Some(direction) = orthogonal_direction(actor_pos, target) else {
+            return;
+        };
+        add_tile_status(state, target, TileStatus::Smoke);
+        if let Some(unit_id) = unit_id_at(state, target) {
+            if unit_id != actor_id {
+                push_unit(state, &unit_id, direction, Some(actor_id), true);
+            }
+        }
+    } else {
+        add_tile_status(state, actor_pos, TileStatus::Smoke);
+        for direction in Direction::ALL {
+            let neighbor = actor_pos.step(direction);
+            if neighbor.in_bounds() {
+                add_tile_status(state, neighbor, TileStatus::Smoke);
+            }
+        }
+        let mut neighbors: Vec<(Direction, String)> = Vec::new();
+        for direction in Direction::ALL {
+            let neighbor = actor_pos.step(direction);
+            if !neighbor.in_bounds() {
+                continue;
+            }
+            if let Some(unit_id) = unit_id_at(state, neighbor) {
+                if unit_id != actor_id {
+                    neighbors.push((direction, unit_id));
+                }
+            }
+        }
+        for (direction, unit_id) in neighbors {
+            if unit_index(state, &unit_id).is_some() {
+                push_unit(state, &unit_id, direction, Some(actor_id), true);
+            }
+        }
+    }
+    reconcile_webbing(state);
 }
 
 fn resolve_artillery(state: &mut GameState, actor_id: &str, target: Coord) {
     let center_unit = unit_id_at(state, target);
     if let Some(victim_id) = center_unit.as_deref() {
         apply_damage(state, victim_id, 1, DamageSource::Weapon, Some(actor_id));
-    } else if terrain_at(state, target) == Some(Terrain::Building) {
-        damage_grid(state);
+    } else {
+        hit_terrain_from_weapon(state, target, Some(actor_id));
     }
     let mut neighbors: Vec<(Direction, String)> = Vec::new();
     for direction in Direction::ALL {
@@ -784,7 +1136,6 @@ pub fn apply_act(state: &GameState, request: &ActRequest) -> Result<StepOutcome,
     if let Some(target) = request.move_to {
         validate_move(state, actor, target, &reachable)?;
     }
-    let actor_kind = actor.kind;
     let before_threats = building_threat_count(state);
     let mut next = state.clone();
     if let Some(target) = request.move_to {
@@ -820,22 +1171,18 @@ pub fn apply_act(state: &GameState, request: &ActRequest) -> Result<StepOutcome,
                     request.unit_id
                 )));
             }
-            let attackable = attackable_from(actor_after.kind, actor_after.pos);
+            let weapon = actor_after.effective_weapon();
+            let actor_pos = actor_after.pos;
+            let attackable = attackable_from(&next, weapon, actor_pos, &request.unit_id);
             if !attackable.contains(&target) {
                 return Err(CoreError::InvalidAttack(format!(
                     "{target} is not a valid attack tile for {} ({}). Valid attack tiles: {}",
                     request.unit_id,
-                    weapon_name(actor_kind),
+                    weapon.as_str(),
                     format_coords(&attackable)
                 )));
             }
-            let actor_pos = next
-                .units
-                .iter()
-                .find(|unit| unit.id == request.unit_id)
-                .expect("actor exists")
-                .pos;
-            resolve_attack(&mut next, &request.unit_id, actor_kind, actor_pos, target);
+            resolve_attack(&mut next, &request.unit_id, weapon, actor_pos, target);
         } else if request.repair {
             let index = unit_index(&next, &request.unit_id).expect("actor exists");
             let actor_after = &next.units[index];
@@ -859,6 +1206,7 @@ pub fn apply_act(state: &GameState, request: &ActRequest) -> Result<StepOutcome,
             next.units[index].acted = true;
         }
     }
+    reconcile_webbing(&mut next);
     let after_threats = building_threat_count(&next);
     if before_threats.saturating_sub(after_threats) >= 2 {
         next.tags.insert(Tag::MultiSave);
@@ -1475,6 +1823,26 @@ fn refresh_intents_for_turn(state: &mut GameState, turn: u32) {
             state.units[index].intent = None;
             continue;
         }
+        if state.units[index].enemy_kind == Some(EnemyKind::Webber)
+            && choice.kind == AttackKind::Melee
+        {
+            let target_pos = choice.landing.step(choice.dir);
+            let target_mech = state
+                .units
+                .iter()
+                .find(|unit| unit.pos == target_pos && unit.is_active_mech())
+                .map(|unit| unit.id.clone());
+            if let Some(mech_id) = target_mech {
+                if let Some(mech_index) = unit_index(state, &mech_id) {
+                    state.units[mech_index].statuses.insert(UnitStatus::Webbed);
+                }
+                state
+                    .webbed_by
+                    .entry(mech_id)
+                    .or_default()
+                    .insert(id.clone());
+            }
+        }
         let intent = choice.into_intent(next_order);
         state.units[index].intent = Some(intent);
         next_order = next_order.saturating_add(1);
@@ -1636,6 +2004,13 @@ fn resolve_enemy_artillery(
         return;
     }
     if let Some(victim_id) = unit_id_at(state, target) {
+        let victim_is_enemy = state
+            .units
+            .iter()
+            .any(|unit| unit.id == victim_id && unit.is_enemy());
+        if victim_is_enemy {
+            state.tags.insert(Tag::FriendlyFire);
+        }
         apply_damage(
             state,
             &victim_id,
@@ -1643,8 +2018,8 @@ fn resolve_enemy_artillery(
             DamageSource::Weapon,
             None,
         );
-    } else if terrain_at(state, target) == Some(Terrain::Building) {
-        damage_grid(state);
+    } else {
+        hit_terrain_from_weapon(state, target, None);
     }
     if intent.push {
         let mut neighbors: Vec<(Direction, String)> = Vec::new();
@@ -1781,6 +2156,7 @@ pub fn apply_end(state: &GameState) -> Result<StepOutcome, CoreError> {
                 acted: false,
                 move_origin: None,
                 intent: None,
+                weapon: None,
                 move_range: spawn.move_range,
                 base_damage: spawn.base_damage,
                 enemy_kind: Some(spawn.enemy_kind),
@@ -1835,6 +2211,7 @@ pub fn apply_end(state: &GameState) -> Result<StepOutcome, CoreError> {
         next.displaced_by.clear();
         reconcile_webbing(&mut next);
     }
+    reconcile_webbing(&mut next);
     let new_tags = next.tags.difference(&state.tags).cloned().collect();
     Ok(StepOutcome {
         state: next,

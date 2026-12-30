@@ -1,4 +1,4 @@
-use crate::model::{Coord, CoreError, Level, Terrain};
+use crate::model::{Coord, CoreError, Level, Terrain, UnitKind};
 use std::collections::BTreeSet;
 
 const LEVEL_SOURCES: [(&str, &str); 5] = [
@@ -113,30 +113,87 @@ impl Level {
                 .and_then(|column| column.get(pos.y as usize))
                 .copied()
         };
-        for (label, pos) in [("mech_a", self.mech_a), ("mech_b", self.mech_b)] {
-            if !pos.in_bounds() {
-                return Err(invalid(format!("{label} position {pos} is out of bounds")));
+        if self.mechs.is_empty() {
+            for (label, pos) in [("mech_a", self.mech_a), ("mech_b", self.mech_b)] {
+                if !pos.in_bounds() {
+                    return Err(invalid(format!("{label} position {pos} is out of bounds")));
+                }
+                if terrain_at(pos) != Some(Terrain::Plain) {
+                    return Err(invalid(format!(
+                        "{label} position {pos} must be on plain terrain"
+                    )));
+                }
             }
-            if terrain_at(pos) != Some(Terrain::Plain) {
+            if self.mech_a == self.mech_b {
                 return Err(invalid(format!(
-                    "{label} position {pos} must be on plain terrain"
+                    "mech_a and mech_b positions must differ, both are {}",
+                    self.mech_a
                 )));
             }
-        }
-        if self.mech_a == self.mech_b {
-            return Err(invalid(format!(
-                "mech_a and mech_b positions must differ, both are {}",
-                self.mech_a
-            )));
+        } else {
+            if self.mechs.len() < 2 || self.mechs.len() > 3 {
+                return Err(invalid(format!(
+                    "mechs must contain 2 to 3 entries, found {}",
+                    self.mechs.len()
+                )));
+            }
+            let mut seen_ids: BTreeSet<&str> = BTreeSet::new();
+            let mut seen_positions: Vec<(Coord, &str)> = Vec::new();
+            for (index, mech) in self.mechs.iter().enumerate() {
+                if mech.id.trim().is_empty() {
+                    return Err(invalid(format!("{index} mech id must not be empty")));
+                }
+                if !seen_ids.insert(mech.id.as_str()) {
+                    return Err(invalid(format!("duplicate mech id {}", mech.id)));
+                }
+                if mech.kind == Some(UnitKind::Enemy) {
+                    return Err(invalid(format!(
+                        "mech {} kind must be a mech kind",
+                        mech.id
+                    )));
+                }
+                if !mech.pos.in_bounds() {
+                    return Err(invalid(format!(
+                        "mech {} position {} is out of bounds",
+                        mech.id, mech.pos
+                    )));
+                }
+                if terrain_at(mech.pos) != Some(Terrain::Plain) {
+                    return Err(invalid(format!(
+                        "mech {} position {} must be on plain terrain",
+                        mech.id, mech.pos
+                    )));
+                }
+                if mech.hp < 0 {
+                    return Err(invalid(format!(
+                        "mech {} hp must be at least 0, found {}",
+                        mech.id, mech.hp
+                    )));
+                }
+                if mech.move_range < 0 {
+                    return Err(invalid(format!(
+                        "mech {} move_range must be at least 0, found {}",
+                        mech.id, mech.move_range
+                    )));
+                }
+                if let Some((_, other)) = seen_positions.iter().find(|(pos, _)| *pos == mech.pos) {
+                    return Err(invalid(format!(
+                        "mech {} and {other} positions must differ, both are {}",
+                        mech.id, mech.pos
+                    )));
+                }
+                seen_positions.push((mech.pos, mech.id.as_str()));
+            }
         }
         if self.enemies.is_empty() {
             return Err(invalid("at least one enemy is required".to_string()));
         }
-        let mech_ids = ["mech_a", "mech_b"];
-        let mut occupied: Vec<(Coord, String)> = vec![
-            (self.mech_a, "mech_a".to_string()),
-            (self.mech_b, "mech_b".to_string()),
-        ];
+        let effective_mechs = self.effective_mechs();
+        let mech_ids: Vec<String> = effective_mechs.iter().map(|mech| mech.id.clone()).collect();
+        let mut occupied: Vec<(Coord, String)> = effective_mechs
+            .iter()
+            .map(|mech| (mech.pos, mech.id.clone()))
+            .collect();
         let mut ids: BTreeSet<&str> = BTreeSet::new();
         for (enemy_index, enemy) in self.enemies.iter().enumerate() {
             if enemy.id.trim().is_empty() {
@@ -262,7 +319,7 @@ impl Level {
                 }
             }
         }
-        let mut known_ids: BTreeSet<String> = mech_ids.iter().map(|id| id.to_string()).collect();
+        let mut known_ids: BTreeSet<String> = mech_ids.iter().cloned().collect();
         known_ids.extend(self.enemies.iter().map(|enemy| enemy.id.clone()));
         let mut spawn_slots: BTreeSet<(u32, Coord)> = BTreeSet::new();
         let mut spawn_ids: BTreeSet<String> = BTreeSet::new();
@@ -755,5 +812,145 @@ mod tests {
         assert!(builtin_level("99_missing")
             .expect("lookup succeeds")
             .is_none());
+    }
+
+    #[test]
+    fn validate_custom_mechs_inference_defaults_and_optional_legacy_positions() {
+        let mut level = base_level();
+        level.as_object_mut().unwrap().remove("mech_a");
+        level.as_object_mut().unwrap().remove("mech_b");
+        level["mechs"] = json!([
+            {"id": "puncher", "pos": {"x": 0, "y": 0}},
+            {"id": "tank_c", "pos": {"x": 5, "y": 5}, "traits": ["Armor"]}
+        ]);
+        let parsed = parse_level(&level.to_string()).expect("two custom mechs valid");
+        let effective = parsed.effective_mechs();
+        assert_eq!(effective.len(), 2);
+        assert_eq!(effective[0].effective_kind(), crate::model::UnitKind::MechA);
+        assert_eq!(effective[0].effective_weapon(), crate::model::WeaponKind::Punch);
+        assert_eq!((effective[0].effective_hp(), effective[0].effective_move_range()), (3, 3));
+        assert_eq!(effective[1].effective_kind(), crate::model::UnitKind::MechC);
+        assert_eq!(effective[1].effective_weapon(), crate::model::WeaponKind::Cannon);
+        assert_eq!((effective[1].effective_hp(), effective[1].effective_move_range()), (3, 3));
+        assert!(effective[1].traits.contains(&crate::model::UnitTrait::Armor));
+
+        level["mechs"] = json!([
+            {"id": "puncher", "pos": {"x": 0, "y": 0}, "weapon": "Laser"},
+            {"id": "tank_c", "pos": {"x": 5, "y": 5}},
+            {"id": "guard_b", "pos": {"x": 4, "y": 5}, "traits": ["Flying"]}
+        ]);
+        let parsed = parse_level(&level.to_string()).expect("three custom mechs valid");
+        let effective = parsed.effective_mechs();
+        assert_eq!(effective.len(), 3);
+        assert_eq!(effective[0].effective_weapon(), crate::model::WeaponKind::Laser);
+        assert_eq!(effective[2].effective_kind(), crate::model::UnitKind::MechB);
+        assert_eq!(effective[2].effective_weapon(), crate::model::WeaponKind::Artillery);
+        assert_eq!((effective[2].effective_hp(), effective[2].effective_move_range()), (2, 2));
+        assert!(effective[2].traits.contains(&crate::model::UnitTrait::Flying));
+    }
+
+    #[test]
+    fn validate_rejects_bad_custom_mechs() {
+        let two = json!([
+            {"id": "puncher", "pos": {"x": 0, "y": 0}},
+            {"id": "tank_c", "pos": {"x": 5, "y": 5}}
+        ]);
+        let mut level = base_level();
+        level["mechs"] = json!([{"id": "alone", "pos": {"x": 0, "y": 0}}]);
+        expect_invalid(&level, "2 to 3 entries");
+        let mut level = base_level();
+        level["mechs"] = json!([
+            {"id": "a", "pos": {"x": 0, "y": 0}},
+            {"id": "b", "pos": {"x": 5, "y": 5}},
+            {"id": "c", "pos": {"x": 4, "y": 5}},
+            {"id": "d", "pos": {"x": 3, "y": 5}}
+        ]);
+        expect_invalid(&level, "2 to 3 entries");
+        let mut level = base_level();
+        level["mechs"] = json!([
+            {"id": " ", "pos": {"x": 0, "y": 0}},
+            {"id": "tank_c", "pos": {"x": 5, "y": 5}}
+        ]);
+        expect_invalid(&level, "id must not be empty");
+        let mut level = base_level();
+        level["mechs"] = json!([
+            {"id": "dup", "pos": {"x": 0, "y": 0}},
+            {"id": "dup", "pos": {"x": 5, "y": 5}}
+        ]);
+        expect_invalid(&level, "duplicate mech id dup");
+        let mut level = base_level();
+        level["mechs"] = json!([
+            {"id": "puncher", "pos": {"x": 0, "y": 0}, "kind": "enemy"},
+            {"id": "tank_c", "pos": {"x": 5, "y": 5}}
+        ]);
+        expect_invalid(&level, "kind must be a mech kind");
+        let mut level = base_level();
+        level["mechs"] = json!([
+            {"id": "puncher", "pos": {"x": 6, "y": 0}},
+            {"id": "tank_c", "pos": {"x": 5, "y": 5}}
+        ]);
+        expect_invalid(&level, "out of bounds");
+        let mut level = base_level();
+        level["terrain"][0] = json!("W.....");
+        level["mechs"] = two.clone();
+        expect_invalid(&level, "must be on plain terrain");
+        let mut level = base_level();
+        level["mechs"] = json!([
+            {"id": "puncher", "pos": {"x": 0, "y": 0}},
+            {"id": "tank_c", "pos": {"x": 0, "y": 0}}
+        ]);
+        expect_invalid(&level, "must differ");
+        let mut level = base_level();
+        level["mechs"] = json!([
+            {"id": "bug_1", "pos": {"x": 0, "y": 0}},
+            {"id": "tank_c", "pos": {"x": 5, "y": 5}}
+        ]);
+        expect_invalid(&level, "reserved for a mech");
+        let mut level = base_level();
+        level["mechs"] = json!([
+            {"id": "puncher", "pos": {"x": 0, "y": 0}, "hp": -1},
+            {"id": "tank_c", "pos": {"x": 5, "y": 5}}
+        ]);
+        expect_invalid(&level, "hp must be at least 0");
+        let mut level = base_level();
+        level["mechs"] = json!([
+            {"id": "puncher", "pos": {"x": 0, "y": 0}, "move_range": -1},
+            {"id": "tank_c", "pos": {"x": 5, "y": 5}}
+        ]);
+        expect_invalid(&level, "move_range must be at least 0");
+    }
+
+    #[test]
+    fn validate_custom_mech_deploy_zone_and_spawn_conflicts() {
+        let three = json!([
+            {"id": "puncher", "pos": {"x": 0, "y": 0}},
+            {"id": "tank_c", "pos": {"x": 5, "y": 5}},
+            {"id": "guard_b", "pos": {"x": 4, "y": 5}}
+        ]);
+        let mut level = base_level();
+        level["mechs"] = three.clone();
+        level["deploy_zone"] = json!([{"x": 1, "y": 0}, {"x": 2, "y": 0}]);
+        expect_invalid(&level, "at least 3 positions");
+        let mut level = base_level();
+        level["mechs"] = three;
+        level["deploy_zone"] = json!([
+            {"x": 1, "y": 0},
+            {"x": 2, "y": 0},
+            {"x": 3, "y": 0}
+        ]);
+        let parsed = parse_level(&level.to_string()).expect("three mech deploy zone valid");
+        assert_eq!(parsed.deploy_zone.as_ref().map(Vec::len), Some(3));
+
+        let mut level = ai_base_level();
+        level["mechs"] = json!([
+            {"id": "puncher", "pos": {"x": 0, "y": 0}},
+            {"id": "tank_c", "pos": {"x": 5, "y": 5}}
+        ]);
+        level["spawn_schedule"] = json!([{
+            "turn": 2,
+            "pos": {"x": 3, "y": 1},
+            "id": "puncher"
+        }]);
+        expect_invalid(&level, "conflicts with an existing unit");
     }
 }

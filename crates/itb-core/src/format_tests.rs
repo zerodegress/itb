@@ -201,3 +201,30 @@ fn format_compact_state_marks_moved_only_and_acted_mechs() {
     let text = format_compact_state(&state, 3);
     assert!(text.contains("- mech_a (Punch, HP=3, Move=3) at (2,2) [ACTED]"));
 }
+
+#[test]
+fn format_compact_state_uses_effective_weapon_names_for_custom_mechs() {
+    let mut level = level_value(
+        empty_rows(),
+        (0, 0),
+        (5, 5),
+        vec![enemy(
+            "bug_1",
+            2,
+            (4, 4),
+            json!([intent(1, "melee", 1, "north")]),
+        )],
+        1,
+        5,
+    );
+    level["mechs"] = json!([
+        {"id": "tank_c", "pos": {"x": 0, "y": 0}},
+        {"id": "puncher", "pos": {"x": 3, "y": 3}, "weapon": "laser"}
+    ]);
+    let state = game_from_level(level);
+    let text = format_compact_state(&state, 5);
+    assert!(text.contains("- puncher (Laser, HP=3, Move=3) at (3,3) [READY]"));
+    assert!(text.contains("- tank_c (Cannon, HP=3, Move=3) at (0,0) [READY]"));
+    assert!(text.find("puncher").unwrap() < text.find("tank_c").unwrap());
+    assert!(text.ends_with("[event_seq=5]"));
+}

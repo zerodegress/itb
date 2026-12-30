@@ -86,6 +86,41 @@ pub(crate) fn game(
     game_full(terrain, mech_a, mech_b, enemies, 1, 5)
 }
 
+pub(crate) fn custom_game_full(
+    terrain: [&str; 6],
+    mechs: Vec<Value>,
+    enemies: Vec<Value>,
+    max_turns: u32,
+    grid_hp: i32,
+) -> GameState {
+    let level = json!({
+        "id": "test_level",
+        "name": "Test Level",
+        "max_turns": max_turns,
+        "grid_hp": grid_hp,
+        "terrain": terrain,
+        "mechs": mechs,
+        "enemies": enemies,
+    });
+    game_from_level(level)
+}
+
+pub(crate) fn custom_game(
+    terrain: [&str; 6],
+    mechs: Vec<Value>,
+    enemies: Vec<Value>,
+) -> GameState {
+    custom_game_full(terrain, mechs, enemies, 1, 5)
+}
+
+pub(crate) fn mech_json(id: &str, pos: (i32, i32), weapon: &str) -> Value {
+    json!({
+        "id": id,
+        "pos": {"x": pos.0, "y": pos.1},
+        "weapon": weapon,
+    })
+}
+
 pub(crate) fn find_unit<'a>(state: &'a GameState, id: &str) -> &'a Unit {
     state
         .units

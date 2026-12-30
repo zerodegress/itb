@@ -356,6 +356,54 @@ impl UnitTrait {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WeaponKind {
+    #[serde(alias = "Punch")]
+    Punch,
+    #[serde(alias = "Cannon")]
+    Cannon,
+    #[serde(alias = "Artillery")]
+    Artillery,
+    #[serde(alias = "Grapple")]
+    Grapple,
+    #[serde(alias = "Swap")]
+    Swap,
+    #[serde(alias = "Laser")]
+    Laser,
+    #[serde(alias = "SmokePulse")]
+    SmokePulse,
+}
+
+impl WeaponKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            WeaponKind::Punch => "Punch",
+            WeaponKind::Cannon => "Cannon",
+            WeaponKind::Artillery => "Artillery",
+            WeaponKind::Grapple => "Grapple",
+            WeaponKind::Swap => "Swap",
+            WeaponKind::Laser => "Laser",
+            WeaponKind::SmokePulse => "SmokePulse",
+        }
+    }
+
+    pub fn default_for_kind(kind: UnitKind) -> WeaponKind {
+        match kind {
+            UnitKind::MechA => WeaponKind::Punch,
+            UnitKind::MechB => WeaponKind::Artillery,
+            UnitKind::MechC => WeaponKind::Cannon,
+            UnitKind::Enemy => WeaponKind::Punch,
+        }
+    }
+}
+
+impl fmt::Display for WeaponKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EnemyKind {
@@ -412,6 +460,8 @@ pub struct Unit {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub move_origin: Option<Coord>,
     pub intent: Option<Intent>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weapon: Option<WeaponKind>,
     #[serde(default)]
     pub move_range: i32,
     #[serde(default)]
@@ -439,6 +489,11 @@ impl Unit {
 
     pub fn move_range(&self) -> i32 {
         self.move_range
+    }
+
+    pub fn effective_weapon(&self) -> WeaponKind {
+        self.weapon
+            .unwrap_or_else(|| WeaponKind::default_for_kind(self.kind))
     }
 
     pub fn is_active_mech(&self) -> bool {
@@ -600,6 +655,8 @@ pub struct Level {
     pub mech_b: Coord,
     pub enemies: Vec<EnemyConfig>,
     #[serde(default)]
+    pub mechs: Vec<MechConfig>,
+    #[serde(default)]
     pub deploy_zone: Option<Vec<Coord>>,
     #[serde(default)]
     pub spawn_schedule: Vec<SpawnConfig>,
@@ -609,6 +666,95 @@ pub struct Level {
     pub submerged_mechs: bool,
     #[serde(default)]
     pub disabled_mechs: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MechConfig {
+    pub id: String,
+    #[serde(default)]
+    pub kind: Option<UnitKind>,
+    #[serde(default)]
+    pub weapon: Option<WeaponKind>,
+    #[serde(default)]
+    pub hp: i32,
+    #[serde(default)]
+    pub move_range: i32,
+    #[serde(default)]
+    pub traits: BTreeSet<UnitTrait>,
+    pub pos: Coord,
+}
+
+impl MechConfig {
+    pub fn effective_kind(&self) -> UnitKind {
+        if let Some(kind) = self.kind {
+            kind
+        } else if self.id.ends_with("_b") {
+            UnitKind::MechB
+        } else if self.id.ends_with("_c") {
+            UnitKind::MechC
+        } else {
+            UnitKind::MechA
+        }
+    }
+
+    pub fn effective_weapon(&self) -> WeaponKind {
+        self.weapon
+            .unwrap_or_else(|| WeaponKind::default_for_kind(self.effective_kind()))
+    }
+
+    pub fn effective_hp(&self) -> i32 {
+        if self.hp != 0 {
+            self.hp
+        } else {
+            match self.effective_kind() {
+                UnitKind::MechA => 3,
+                UnitKind::MechB => 2,
+                UnitKind::MechC => 3,
+                UnitKind::Enemy => 0,
+            }
+        }
+    }
+
+    pub fn effective_move_range(&self) -> i32 {
+        if self.move_range != 0 {
+            self.move_range
+        } else {
+            match self.effective_kind() {
+                UnitKind::MechA => 3,
+                UnitKind::MechB => 2,
+                UnitKind::MechC => 3,
+                UnitKind::Enemy => 0,
+            }
+        }
+    }
+}
+
+impl Level {
+    pub fn effective_mechs(&self) -> Vec<MechConfig> {
+        if !self.mechs.is_empty() {
+            return self.mechs.clone();
+        }
+        vec![
+            MechConfig {
+                id: "mech_a".to_string(),
+                kind: Some(UnitKind::MechA),
+                weapon: None,
+                hp: 0,
+                move_range: 0,
+                traits: BTreeSet::new(),
+                pos: self.mech_a,
+            },
+            MechConfig {
+                id: "mech_b".to_string(),
+                kind: Some(UnitKind::MechB),
+                weapon: None,
+                hp: 0,
+                move_range: 0,
+                traits: BTreeSet::new(),
+                pos: self.mech_b,
+            },
+        ]
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -886,6 +1032,7 @@ mod tests {
             acted: false,
             move_origin: None,
             intent: None,
+            weapon: None,
             move_range: 3,
             base_damage: 0,
             enemy_kind: None,
@@ -905,6 +1052,7 @@ mod tests {
             acted: false,
             move_origin: None,
             intent: None,
+            weapon: None,
             move_range: 2,
             base_damage: 0,
             enemy_kind: None,
@@ -924,6 +1072,7 @@ mod tests {
             acted: false,
             move_origin: None,
             intent: None,
+            weapon: None,
             move_range: 0,
             base_damage: 1,
             enemy_kind: Some(EnemyKind::MeleeBug),
@@ -942,6 +1091,8 @@ mod tests {
         assert_eq!(mech_a.move_range(), 3);
         assert_eq!(mech_b.move_range(), 2);
         assert_eq!(bug.move_range(), 0);
+        assert_eq!(mech_a.effective_weapon(), WeaponKind::Punch);
+        assert_eq!(mech_b.effective_weapon(), WeaponKind::Artillery);
         let request: ActRequest = serde_json::from_value(json!({
             "unit_id": "mech_a",
             "move": {"x": 1, "y": 2},
@@ -1036,6 +1187,7 @@ mod tests {
         assert_eq!(level.mech_b, Coord::new(0, 0));
         assert_eq!(level.deploy_zone, None);
         assert!(level.spawn_schedule.is_empty());
+        assert!(level.mechs.is_empty());
         assert!(!level.submerged_mechs);
         assert!(!level.disabled_mechs);
         let enemy = &level.enemies[0];
@@ -1043,6 +1195,143 @@ mod tests {
         assert_eq!(enemy.enemy_kind, None);
         assert_eq!(enemy.base_damage, 0);
         assert_eq!(enemy.move_range, 0);
+    }
+
+    #[test]
+    fn weapon_kind_serde_names_aliases_and_defaults() {
+        for (weapon, name, label) in [
+            (WeaponKind::Punch, "punch", "Punch"),
+            (WeaponKind::Cannon, "cannon", "Cannon"),
+            (WeaponKind::Artillery, "artillery", "Artillery"),
+            (WeaponKind::Grapple, "grapple", "Grapple"),
+            (WeaponKind::Swap, "swap", "Swap"),
+            (WeaponKind::Laser, "laser", "Laser"),
+            (WeaponKind::SmokePulse, "smoke_pulse", "SmokePulse"),
+        ] {
+            assert_eq!(weapon.as_str(), label);
+            assert_eq!(weapon.to_string(), label);
+            assert_eq!(serde_json::to_value(weapon).unwrap(), json!(name));
+            let lower: WeaponKind = serde_json::from_value(json!(name)).unwrap();
+            assert_eq!(lower, weapon);
+            let pascal: WeaponKind = serde_json::from_value(json!(label)).unwrap();
+            assert_eq!(pascal, weapon);
+        }
+        assert_eq!(WeaponKind::default_for_kind(UnitKind::MechA), WeaponKind::Punch);
+        assert_eq!(WeaponKind::default_for_kind(UnitKind::MechB), WeaponKind::Artillery);
+        assert_eq!(WeaponKind::default_for_kind(UnitKind::MechC), WeaponKind::Cannon);
+    }
+
+    #[test]
+    fn unit_effective_weapon_prefers_explicit_weapon_and_legacy_json_omits_it() {
+        let legacy: Unit = serde_json::from_value(json!({
+            "id": "mech_a",
+            "side": "mech",
+            "kind": "mech_a",
+            "hp": 3,
+            "max_hp": 3,
+            "pos": {"x": 0, "y": 0},
+            "acted": false,
+            "intent": null
+        }))
+        .unwrap();
+        assert_eq!(legacy.weapon, None);
+        assert_eq!(legacy.effective_weapon(), WeaponKind::Punch);
+        assert!(serde_json::to_value(&legacy).unwrap().get("weapon").is_none());
+        let mut unit = legacy.clone();
+        unit.kind = UnitKind::MechC;
+        assert_eq!(unit.effective_weapon(), WeaponKind::Cannon);
+        unit.weapon = Some(WeaponKind::Laser);
+        assert_eq!(unit.effective_weapon(), WeaponKind::Laser);
+        let serialized = serde_json::to_value(&unit).unwrap();
+        assert_eq!(serialized["weapon"], json!("laser"));
+        let parsed: Unit = serde_json::from_value(serialized).unwrap();
+        assert_eq!(parsed, unit);
+    }
+
+    #[test]
+    fn mech_config_defaults_inference_and_level_effective_mechs() {
+        let left_b: MechConfig = serde_json::from_value(json!({
+            "id": "left_b",
+            "pos": {"x": 1, "y": 1}
+        }))
+        .unwrap();
+        assert_eq!(left_b.effective_kind(), UnitKind::MechB);
+        assert_eq!(left_b.effective_weapon(), WeaponKind::Artillery);
+        assert_eq!(left_b.effective_hp(), 2);
+        assert_eq!(left_b.effective_move_range(), 2);
+        let cannon_c: MechConfig = serde_json::from_value(json!({
+            "id": "cannon_c",
+            "pos": {"x": 2, "y": 2}
+        }))
+        .unwrap();
+        assert_eq!(cannon_c.effective_kind(), UnitKind::MechC);
+        assert_eq!(cannon_c.effective_weapon(), WeaponKind::Cannon);
+        assert_eq!(cannon_c.effective_hp(), 3);
+        assert_eq!(cannon_c.effective_move_range(), 3);
+        let punch: MechConfig = serde_json::from_value(json!({
+            "id": "puncher",
+            "pos": {"x": 3, "y": 3}
+        }))
+        .unwrap();
+        assert_eq!(punch.effective_kind(), UnitKind::MechA);
+        assert_eq!(punch.effective_weapon(), WeaponKind::Punch);
+        assert_eq!(punch.effective_hp(), 3);
+        assert_eq!(punch.effective_move_range(), 3);
+        let custom: MechConfig = serde_json::from_value(json!({
+            "id": "custom",
+            "kind": "mech_c",
+            "weapon": "laser",
+            "hp": 5,
+            "move_range": 4,
+            "traits": ["flying"],
+            "pos": {"x": 4, "y": 4}
+        }))
+        .unwrap();
+        assert_eq!(custom.effective_kind(), UnitKind::MechC);
+        assert_eq!(custom.effective_weapon(), WeaponKind::Laser);
+        assert_eq!(custom.effective_hp(), 5);
+        assert_eq!(custom.effective_move_range(), 4);
+        assert!(custom.traits.contains(&UnitTrait::Flying));
+
+        let legacy_level: Level = serde_json::from_value(json!({
+            "id": "l",
+            "name": "L",
+            "max_turns": 1,
+            "grid_hp": 1,
+            "terrain": ["......", "......", "......", "......", "......", "......"],
+            "mech_a": {"x": 0, "y": 0},
+            "mech_b": {"x": 5, "y": 5},
+            "enemies": []
+        }))
+        .unwrap();
+        let legacy_mechs = legacy_level.effective_mechs();
+        assert_eq!(legacy_mechs.len(), 2);
+        assert_eq!(legacy_mechs[0].id, "mech_a");
+        assert_eq!(legacy_mechs[0].effective_weapon(), WeaponKind::Punch);
+        assert_eq!(legacy_mechs[0].pos, Coord::new(0, 0));
+        assert_eq!(legacy_mechs[1].id, "mech_b");
+        assert_eq!(legacy_mechs[1].effective_weapon(), WeaponKind::Artillery);
+        assert_eq!(legacy_mechs[1].pos, Coord::new(5, 5));
+
+        let custom_level: Level = serde_json::from_value(json!({
+            "id": "l",
+            "name": "L",
+            "max_turns": 1,
+            "grid_hp": 1,
+            "terrain": ["......", "......", "......", "......", "......", "......"],
+            "mechs": [
+                {"id": "puncher", "pos": {"x": 0, "y": 0}},
+                {"id": "cannon_c", "pos": {"x": 1, "y": 0}}
+            ],
+            "enemies": []
+        }))
+        .unwrap();
+        assert_eq!(custom_level.mech_a, Coord::new(0, 0));
+        assert_eq!(custom_level.mech_b, Coord::new(0, 0));
+        let custom_mechs = custom_level.effective_mechs();
+        assert_eq!(custom_mechs.len(), 2);
+        assert_eq!(custom_mechs[0].id, "puncher");
+        assert_eq!(custom_mechs[1].effective_weapon(), WeaponKind::Cannon);
     }
 
     #[test]
