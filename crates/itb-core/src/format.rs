@@ -24,7 +24,8 @@ fn mech_rank(kind: UnitKind) -> u8 {
     match kind {
         UnitKind::MechA => 0,
         UnitKind::MechB => 1,
-        UnitKind::Enemy => 2,
+        UnitKind::MechC => 2,
+        UnitKind::Enemy => 3,
     }
 }
 
@@ -32,6 +33,7 @@ fn mech_weapon(kind: UnitKind) -> &'static str {
     match kind {
         UnitKind::MechA => "Punch",
         UnitKind::MechB => "Artillery",
+        UnitKind::MechC => "Punch",
         UnitKind::Enemy => "Unknown",
     }
 }
@@ -119,6 +121,32 @@ fn describe_intent(state: &GameState, unit: &Unit, intent: &Intent) -> (String, 
             ),
             RayHit::Clear => (format!("{} (clear)", direction.as_str()), "SAFE"),
         },
+        AttackKind::Artillery => {
+            let target = intent.target.unwrap_or_else(|| unit.pos.step(direction));
+            if !target.in_bounds() {
+                return ("Artillery target (off-board)".to_string(), "SAFE");
+            }
+            let mut description = format!("Artillery target {target}");
+            if intent.push {
+                description.push_str(" (push)");
+            }
+            if let Some(other) = state.units.iter().find(|other| other.pos == target) {
+                let label = if other.is_mech() {
+                    "THREAT: MECH!"
+                } else {
+                    "THREAT: FRIENDLY!"
+                };
+                return (description, label);
+            }
+            let label = if state.terrain[target.x as usize][target.y as usize]
+                == Terrain::Building
+            {
+                "THREAT: BUILDING!"
+            } else {
+                "SAFE"
+            };
+            (description, label)
+        }
     }
 }
 
@@ -168,7 +196,13 @@ pub fn format_compact_state(state: &GameState, event_seq: u64) -> String {
         lines.push("- none".to_string());
     } else {
         for (_, _, unit) in mechs {
-            let marker = if unit.acted { "ACTED" } else { "READY" };
+            let marker = if unit.acted {
+                "ACTED"
+            } else if unit.moved {
+                "MOVED"
+            } else {
+                "READY"
+            };
             lines.push(format!(
                 "- {} ({}, {}, Move={}) at {} [{}]",
                 unit.id,

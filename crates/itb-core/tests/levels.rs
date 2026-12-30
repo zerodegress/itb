@@ -1,7 +1,8 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use itb_core::{
-    apply_act, apply_end, builtin_level, builtin_levels, new_game, ActRequest, Coord, GameState,
+    apply_act, apply_deploy, apply_end, apply_undo_move, builtin_level, builtin_levels, new_game,
+    parse_level, ActRequest, AttackKind, BattlePhase, Coord, CoreError, Direction, GameState,
     GameStatus, Tag,
 };
 
@@ -10,6 +11,7 @@ fn act(unit_id: &str, move_to: Option<Coord>, attack: Option<Coord>) -> ActReque
         unit_id: unit_id.to_string(),
         move_to,
         attack,
+        repair: false,
     }
 }
 
@@ -215,4 +217,116 @@ fn test_builtin_levels_validate() {
             .expect("builtin level present");
         assert_eq!(loaded.id, level.id, "builtin_level returns the same level");
     }
+}
+
+#[test]
+fn test_phase_one_public_api_deploy_undo_and_spawn_preview() {
+    let json = r#"{
+        "id": "phase_one_test",
+        "name": "Phase One Test",
+        "max_turns": 2,
+        "grid_hp": 3,
+        "terrain": ["......", "......", "......", "......", "......", "......"],
+        "mech_a": {"x": 4, "y": 4},
+        "mech_b": {"x": 5, "y": 5},
+        "deploy_zone": [{"x": 0, "y": 0}, {"x": 1, "y": 0}],
+        "enemies": [{
+            "id": "bug_ai",
+            "hp": 2,
+            "pos": {"x": 2, "y": 2},
+            "enemy_kind": "melee_bug",
+            "base_damage": 1,
+            "move_range": 0
+        }],
+        "spawn_schedule": [{"turn": 2, "pos": {"x": 0, "y": 5}, "move_range": 0}]
+    }"#;
+    let level = parse_level(json).expect("phase one level parses");
+    let deploying = new_game(&level).expect("new game succeeds");
+    assert_eq!(deploying.phase, BattlePhase::Deploying);
+    assert_eq!(deploying.turn, 0);
+    assert_eq!(deploying.active_spawns.len(), 1);
+    assert_eq!(deploying.active_spawns[0].id, "spawn_t2_0_5");
+    assert_eq!(deploying.deploy_zone.as_ref().map(Vec::len), Some(2));
+    assert_eq!(
+        deploying
+            .units
+            .iter()
+            .find(|unit| unit.id == "bug_ai")
+            .and_then(|unit| unit.intent.as_ref()),
+        None
+    );
+    let unsupported_act = ActRequest {
+        unit_id: "mech_a".to_string(),
+        move_to: None,
+        attack: Some(Coord::new(0, 4)),
+        repair: false,
+    };
+    assert!(matches!(
+        apply_act(&deploying, &unsupported_act),
+        Err(CoreError::DeploymentRequired)
+    ));
+    assert!(matches!(
+        apply_end(&deploying),
+        Err(CoreError::DeploymentRequired)
+    ));
+    assert!(matches!(
+        apply_undo_move(&deploying, "mech_a"),
+        Err(CoreError::DeploymentRequired)
+    ));
+    let mut placements = BTreeMap::new();
+    placements.insert("mech_a".to_string(), Coord::new(0, 0));
+    placements.insert("mech_b".to_string(), Coord::new(1, 0));
+    let deployed = apply_deploy(&deploying, &placements).expect("deploy succeeds");
+    assert_eq!(deployed.state.phase, BattlePhase::Combat);
+    assert_eq!(deployed.state.turn, 1);
+    assert_eq!(deployed.state.active_spawns.len(), 1);
+    let bug = deployed
+        .state
+        .units
+        .iter()
+        .find(|unit| unit.id == "bug_ai")
+        .expect("bug_ai present");
+    assert_eq!(
+        bug.intent.as_ref().map(|intent| (intent.order, intent.kind, intent.dir)),
+        Some((1, AttackKind::Melee, Direction::North))
+    );
+    let moved = apply_act(
+        &deployed.state,
+        &ActRequest {
+            unit_id: "mech_a".to_string(),
+            move_to: Some(Coord::new(0, 1)),
+            attack: None,
+            repair: false,
+        },
+    )
+    .expect("move-only succeeds");
+    let mech = moved
+        .state
+        .units
+        .iter()
+        .find(|unit| unit.id == "mech_a")
+        .expect("mech_a present");
+    assert!(mech.moved);
+    assert!(!mech.acted);
+    assert_eq!(mech.move_origin, Some(Coord::new(0, 0)));
+    let undone = apply_undo_move(&moved.state, "mech_a").expect("undo succeeds");
+    let mech = undone
+        .state
+        .units
+        .iter()
+        .find(|unit| unit.id == "mech_a")
+        .expect("mech_a present");
+    assert_eq!(mech.pos, Coord::new(0, 0));
+    assert!(!mech.moved);
+    assert!(!mech.acted);
+    assert_eq!(mech.move_origin, None);
+    let ended = apply_end(&undone.state).expect("end succeeds");
+    assert_eq!(ended.state.status, GameStatus::Playing);
+    assert_eq!(ended.state.turn, 2);
+    assert!(ended
+        .state
+        .units
+        .iter()
+        .any(|unit| unit.id == "spawn_t2_0_5"));
+    assert!(ended.state.active_spawns.is_empty());
 }

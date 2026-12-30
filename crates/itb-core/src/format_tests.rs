@@ -170,3 +170,34 @@ fn format_compact_state_renders_each_terminal_status() {
         assert!(text.ends_with("[event_seq=1]"));
     }
 }
+
+#[test]
+fn format_compact_state_marks_moved_only_and_acted_mechs() {
+    let mut state = game(
+        empty_rows(),
+        (2, 2),
+        (5, 5),
+        vec![enemy(
+            "bug_1",
+            2,
+            (0, 0),
+            json!([intent(1, "melee", 1, "north")]),
+        )],
+    );
+    find_unit_mut(&mut state, "mech_a").moved = true;
+    let text = format_compact_state(&state, 3);
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines[0], "[TURN 1/1 | GRID_HP: 5/5 | STATUS: PLAYING]");
+    assert_eq!(
+        lines[3],
+        "- mech_a (Punch, HP=3, Move=3) at (2,2) [MOVED]"
+    );
+    assert_eq!(
+        lines[4],
+        "- mech_b (Artillery, HP=2, Move=2) at (5,5) [READY]"
+    );
+    assert!(text.ends_with("[event_seq=3]"));
+    find_unit_mut(&mut state, "mech_a").acted = true;
+    let text = format_compact_state(&state, 3);
+    assert!(text.contains("- mech_a (Punch, HP=3, Move=3) at (2,2) [ACTED]"));
+}

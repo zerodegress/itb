@@ -132,6 +132,7 @@ impl Level {
         if self.enemies.is_empty() {
             return Err(invalid("at least one enemy is required".to_string()));
         }
+        let mech_ids = ["mech_a", "mech_b"];
         let mut occupied: Vec<(Coord, String)> = vec![
             (self.mech_a, "mech_a".to_string()),
             (self.mech_b, "mech_b".to_string()),
@@ -141,7 +142,7 @@ impl Level {
             if enemy.id.trim().is_empty() {
                 return Err(invalid(format!("enemy #{enemy_index} id must not be empty")));
             }
-            if enemy.id == "mech_a" || enemy.id == "mech_b" {
+            if mech_ids.iter().any(|mech_id| *mech_id == enemy.id) {
                 return Err(invalid(format!(
                     "enemy id {} is reserved for a mech",
                     enemy.id
@@ -175,7 +176,14 @@ impl Level {
                 )));
             }
             occupied.push((enemy.pos, enemy.id.clone()));
-            if enemy.intents.len() != self.max_turns as usize {
+            if enemy.intents.is_empty() {
+                if enemy.enemy_kind.is_none() || enemy.base_damage < 1 || enemy.move_range < 0 {
+                    return Err(invalid(format!(
+                        "enemy {} must define {} intents or AI behavior (enemy_kind, base_damage >= 1, move_range >= 0)",
+                        enemy.id, self.max_turns
+                    )));
+                }
+            } else if enemy.intents.len() != self.max_turns as usize {
                 return Err(invalid(format!(
                     "enemy {} must define exactly {} intents, found {}",
                     enemy.id,
@@ -218,9 +226,139 @@ impl Level {
                 }
             }
         }
+        if let Some(zone) = &self.deploy_zone {
+            if zone.is_empty() {
+                return Err(invalid("deploy_zone must not be empty".to_string()));
+            }
+            if zone.len() < mech_ids.len() {
+                return Err(invalid(format!(
+                    "deploy_zone must contain at least {} positions, found {}",
+                    mech_ids.len(),
+                    zone.len()
+                )));
+            }
+            let mut zone_seen: BTreeSet<Coord> = BTreeSet::new();
+            for &pos in zone {
+                if !pos.in_bounds() {
+                    return Err(invalid(format!(
+                        "deploy_zone position {pos} is out of bounds"
+                    )));
+                }
+                if terrain_at(pos) != Some(Terrain::Plain) {
+                    return Err(invalid(format!(
+                        "deploy_zone position {pos} must be on plain terrain"
+                    )));
+                }
+                if !zone_seen.insert(pos) {
+                    return Err(invalid(format!(
+                        "duplicate deploy_zone position {pos}"
+                    )));
+                }
+                if let Some(enemy) = self.enemies.iter().find(|enemy| enemy.pos == pos) {
+                    return Err(invalid(format!(
+                        "deploy_zone position {pos} overlaps enemy {}",
+                        enemy.id
+                    )));
+                }
+            }
+        }
+        let mut known_ids: BTreeSet<String> = mech_ids.iter().map(|id| id.to_string()).collect();
+        known_ids.extend(self.enemies.iter().map(|enemy| enemy.id.clone()));
+        let mut spawn_slots: BTreeSet<(u32, Coord)> = BTreeSet::new();
+        let mut spawn_ids: BTreeSet<String> = BTreeSet::new();
+        for spawn in &self.spawn_schedule {
+            let effective_id = spawn.effective_id();
+            if !spawn.id.is_empty() && spawn.id.trim().is_empty() {
+                return Err(invalid(format!(
+                    "spawn {effective_id} id must not be empty"
+                )));
+            }
+            if spawn.turn < 2 || spawn.turn > self.max_turns {
+                return Err(invalid(format!(
+                    "spawn {effective_id} turn {} must be between 2 and {}",
+                    spawn.turn, self.max_turns
+                )));
+            }
+            if !spawn.pos.in_bounds() {
+                return Err(invalid(format!(
+                    "spawn {effective_id} position {} is out of bounds",
+                    spawn.pos
+                )));
+            }
+            if !terrain_at(spawn.pos).map(Terrain::is_standable).unwrap_or(false) {
+                return Err(invalid(format!(
+                    "spawn {effective_id} position {} must be on standable terrain (plain, forest, or cracked)",
+                    spawn.pos
+                )));
+            }
+            if !spawn_slots.insert((spawn.turn, spawn.pos)) {
+                return Err(invalid(format!(
+                    "duplicate spawn position {} on turn {}",
+                    spawn.pos, spawn.turn
+                )));
+            }
+            if spawn.hp < 1 {
+                return Err(invalid(format!(
+                    "spawn {effective_id} hp must be at least 1, found {}",
+                    spawn.hp
+                )));
+            }
+            if spawn.base_damage < 1 {
+                return Err(invalid(format!(
+                    "spawn {effective_id} base_damage must be at least 1, found {}",
+                    spawn.base_damage
+                )));
+            }
+            if spawn.move_range < 0 {
+                return Err(invalid(format!(
+                    "spawn {effective_id} move_range must be at least 0, found {}",
+                    spawn.move_range
+                )));
+            }
+            if known_ids.contains(&effective_id) {
+                return Err(invalid(format!(
+                    "spawn id {effective_id} conflicts with an existing unit"
+                )));
+            }
+            if !spawn_ids.insert(effective_id.clone()) {
+                return Err(invalid(format!("duplicate spawn id {effective_id}")));
+            }
+        }
+        let mut tile_status_positions: BTreeSet<Coord> = BTreeSet::new();
+        for config in &self.tile_statuses {
+            if !config.pos.in_bounds() {
+                return Err(invalid(format!(
+                    "tile statuses position {} is out of bounds",
+                    config.pos
+                )));
+            }
+            if !tile_status_positions.insert(config.pos) {
+                return Err(invalid(format!(
+                    "duplicate tile statuses position {}",
+                    config.pos
+                )));
+            }
+            if config.statuses.is_empty() {
+                return Err(invalid(format!(
+                    "tile statuses at {} must not be empty",
+                    config.pos
+                )));
+            }
+            if config
+                .statuses
+                .contains(&crate::model::TileStatus::Fire)
+                && terrain_at(config.pos) == Some(Terrain::Water)
+            {
+                return Err(invalid(format!(
+                    "tile statuses at {} cannot contain Fire on Water",
+                    config.pos
+                )));
+            }
+        }
         Ok(())
     }
 }
+
 #[cfg(test)]
 mod tests {
     use super::{builtin_level, builtin_level_ids, builtin_levels, parse_level};
@@ -243,6 +381,16 @@ mod tests {
                 "intents": [{"order": 1, "kind": "melee", "damage": 1, "dir": "north"}]
             }]
         })
+    }
+
+    fn ai_base_level() -> Value {
+        let mut level = base_level();
+        level["max_turns"] = json!(2);
+        level["enemies"][0]["intents"] = json!([]);
+        level["enemies"][0]["enemy_kind"] = json!("melee_bug");
+        level["enemies"][0]["base_damage"] = json!(1);
+        level["enemies"][0]["move_range"] = json!(1);
+        level
     }
 
     fn expect_invalid(level: &Value, needle: &str) {
@@ -272,6 +420,8 @@ mod tests {
         assert_eq!(level.enemies[0].hp, 2);
         assert_eq!(level.enemies[0].intents.len(), 1);
         assert_eq!(level.enemies[0].intents[0].order, 1);
+        assert!(level.deploy_zone.is_none());
+        assert!(level.spawn_schedule.is_empty());
     }
 
     #[test]
@@ -402,6 +552,26 @@ mod tests {
     }
 
     #[test]
+    fn validate_ai_enemies_require_behavior_fields() {
+        let mut level = base_level();
+        level["enemies"][0]["intents"] = json!([]);
+        expect_invalid(&level, "intents or AI behavior");
+        let mut level = base_level();
+        level["enemies"][0]["intents"] = json!([]);
+        level["enemies"][0]["enemy_kind"] = json!("melee_bug");
+        expect_invalid(&level, "intents or AI behavior");
+        let mut level = base_level();
+        level["enemies"][0]["intents"] = json!([]);
+        level["enemies"][0]["enemy_kind"] = json!("melee_bug");
+        level["enemies"][0]["base_damage"] = json!(1);
+        level["enemies"][0]["move_range"] = json!(-1);
+        expect_invalid(&level, "intents or AI behavior");
+        let parsed = parse_level(&ai_base_level().to_string()).expect("AI enemy valid");
+        assert!(parsed.enemies[0].intents.is_empty());
+        assert_eq!(parsed.enemies[0].enemy_kind, Some(crate::model::EnemyKind::MeleeBug));
+    }
+
+    #[test]
     fn validate_allows_orders_to_change_between_turns() {
         let level = json!({
             "id": "test",
@@ -436,6 +606,129 @@ mod tests {
             parse_level(&level.to_string()).expect("orders may swap between turns");
         assert_eq!(parsed.enemies.len(), 2);
         assert_eq!(parsed.max_turns, 2);
+    }
+
+    #[test]
+    fn validate_deploy_zone_rules() {
+        let mut level = base_level();
+        level["deploy_zone"] = json!([]);
+        expect_invalid(&level, "deploy_zone must not be empty");
+        let mut level = base_level();
+        level["deploy_zone"] = json!([{"x": 1, "y": 1}]);
+        expect_invalid(&level, "at least 2 positions");
+        let mut level = base_level();
+        level["deploy_zone"] = json!([{"x": 1, "y": 1}, {"x": 6, "y": 1}]);
+        expect_invalid(&level, "out of bounds");
+        let mut level = base_level();
+        level["terrain"][1] = json!(".W....");
+        level["deploy_zone"] = json!([{"x": 1, "y": 1}, {"x": 2, "y": 1}]);
+        expect_invalid(&level, "must be on plain terrain");
+        let mut level = base_level();
+        level["deploy_zone"] = json!([{"x": 1, "y": 1}, {"x": 1, "y": 1}]);
+        expect_invalid(&level, "duplicate deploy_zone position");
+        let mut level = base_level();
+        level["deploy_zone"] = json!([{"x": 1, "y": 1}, {"x": 2, "y": 2}]);
+        expect_invalid(&level, "overlaps enemy bug_1");
+        let mut level = base_level();
+        level["deploy_zone"] = json!([
+            {"x": 1, "y": 1},
+            {"x": 2, "y": 1},
+            {"x": 3, "y": 1}
+        ]);
+        let parsed = parse_level(&level.to_string()).expect("deploy zone valid");
+        assert_eq!(parsed.deploy_zone.as_ref().map(Vec::len), Some(3));
+    }
+
+    #[test]
+    fn validate_spawn_schedule_rules() {
+        let mut level = ai_base_level();
+        level["spawn_schedule"] = json!([{
+            "turn": 2,
+            "pos": {"x": 3, "y": 1}
+        }]);
+        let parsed = parse_level(&level.to_string()).expect("default spawn valid");
+        assert_eq!(parsed.spawn_schedule.len(), 1);
+        assert_eq!(parsed.spawn_schedule[0].effective_id(), "spawn_t2_3_1");
+        let mut level = ai_base_level();
+        level["spawn_schedule"] = json!([{"turn": 1, "pos": {"x": 3, "y": 1}}]);
+        expect_invalid(&level, "turn 1 must be between 2 and 2");
+        let mut level = ai_base_level();
+        level["spawn_schedule"] = json!([{"turn": 3, "pos": {"x": 3, "y": 1}}]);
+        expect_invalid(&level, "turn 3 must be between 2 and 2");
+        let mut level = ai_base_level();
+        level["spawn_schedule"] = json!([{"turn": 2, "pos": {"x": 6, "y": 1}}]);
+        expect_invalid(&level, "out of bounds");
+        let mut level = ai_base_level();
+        level["spawn_schedule"] = json!([{"turn": 2, "pos": {"x": 3, "y": 1}}]);
+        level["terrain"][1] = json!("...W..");
+        expect_invalid(&level, "standable terrain");
+        let mut level = ai_base_level();
+        level["spawn_schedule"] = json!([
+            {"turn": 2, "pos": {"x": 3, "y": 1}},
+            {"turn": 2, "pos": {"x": 3, "y": 1}}
+        ]);
+        expect_invalid(&level, "duplicate spawn position");
+        let mut level = ai_base_level();
+        level["spawn_schedule"] = json!([
+            {"turn": 2, "pos": {"x": 3, "y": 1}, "id": "dup"},
+            {"turn": 2, "pos": {"x": 4, "y": 1}, "id": "dup"}
+        ]);
+        expect_invalid(&level, "duplicate spawn id dup");
+        let mut level = ai_base_level();
+        level["spawn_schedule"] = json!([{"turn": 2, "pos": {"x": 3, "y": 1}, "id": "mech_a"}]);
+        expect_invalid(&level, "conflicts with an existing unit");
+        let mut level = ai_base_level();
+        level["spawn_schedule"] = json!([{"turn": 2, "pos": {"x": 3, "y": 1}, "id": "bug_1"}]);
+        expect_invalid(&level, "conflicts with an existing unit");
+        let mut level = ai_base_level();
+        level["spawn_schedule"] = json!([{"turn": 2, "pos": {"x": 3, "y": 1}, "id": " "}]);
+        expect_invalid(&level, "id must not be empty");
+        let mut level = ai_base_level();
+        level["spawn_schedule"] = json!([{"turn": 2, "pos": {"x": 3, "y": 1}, "hp": 0}]);
+        expect_invalid(&level, "hp must be at least 1");
+        let mut level = ai_base_level();
+        level["spawn_schedule"] = json!([{"turn": 2, "pos": {"x": 3, "y": 1}, "base_damage": 0}]);
+        expect_invalid(&level, "base_damage must be at least 1");
+        let mut level = ai_base_level();
+        level["spawn_schedule"] = json!([{"turn": 2, "pos": {"x": 3, "y": 1}, "move_range": -1}]);
+        expect_invalid(&level, "move_range must be at least 0");
+        let mut level = ai_base_level();
+        level["terrain"][1] = json!("...F..");
+        level["spawn_schedule"] = json!([{"turn": 2, "pos": {"x": 3, "y": 1}}]);
+        let forest = parse_level(&level.to_string()).expect("forest spawn valid");
+        assert_eq!(forest.spawn_schedule.len(), 1);
+        let mut level = ai_base_level();
+        level["terrain"][1] = json!("...R..");
+        level["spawn_schedule"] = json!([{"turn": 2, "pos": {"x": 3, "y": 1}}]);
+        let cracked = parse_level(&level.to_string()).expect("cracked spawn valid");
+        assert_eq!(cracked.spawn_schedule.len(), 1);
+    }
+
+    #[test]
+    fn validate_tile_statuses_rules() {
+        let mut level = base_level();
+        level["tile_statuses"] = json!([{
+            "pos": {"x": 1, "y": 1},
+            "statuses": ["Smoke", "smoke"]
+        }]);
+        let parsed = parse_level(&level.to_string()).expect("smoke tile valid");
+        assert_eq!(parsed.tile_statuses.len(), 1);
+        let mut level = base_level();
+        level["tile_statuses"] = json!([{"pos": {"x": 1, "y": 1}, "statuses": []}]);
+        expect_invalid(&level, "must not be empty");
+        let mut level = base_level();
+        level["tile_statuses"] = json!([
+            {"pos": {"x": 1, "y": 1}, "statuses": ["Smoke"]},
+            {"pos": {"x": 1, "y": 1}, "statuses": ["Acid"]}
+        ]);
+        expect_invalid(&level, "duplicate tile statuses position");
+        let mut level = base_level();
+        level["tile_statuses"] = json!([{"pos": {"x": -1, "y": 1}, "statuses": ["Smoke"]}]);
+        expect_invalid(&level, "out of bounds");
+        let mut level = base_level();
+        level["terrain"][1] = json!(".W....");
+        level["tile_statuses"] = json!([{"pos": {"x": 1, "y": 1}, "statuses": ["Fire"]}]);
+        expect_invalid(&level, "cannot contain Fire on Water");
     }
 
     #[test]

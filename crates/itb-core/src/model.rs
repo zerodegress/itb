@@ -4,7 +4,7 @@ use std::fmt;
 
 pub const BOARD_SIZE: i32 = 6;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default, Serialize, Deserialize)]
 pub struct Coord {
     pub x: i32,
     pub y: i32,
@@ -50,9 +50,10 @@ impl fmt::Display for Coord {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Direction {
+    #[default]
     North,
     East,
     South,
@@ -113,12 +114,16 @@ impl fmt::Display for Direction {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "snake_case")]
 pub enum Terrain {
     Plain,
     Building,
     Water,
     Mountain,
+    CrackedMountain,
+    Forest,
+    Cracked,
+    Chasm,
 }
 
 impl Terrain {
@@ -128,6 +133,10 @@ impl Terrain {
             'B' => Some(Terrain::Building),
             'W' => Some(Terrain::Water),
             'M' => Some(Terrain::Mountain),
+            'C' => Some(Terrain::CrackedMountain),
+            'F' => Some(Terrain::Forest),
+            'R' => Some(Terrain::Cracked),
+            'H' => Some(Terrain::Chasm),
             _ => None,
         }
     }
@@ -138,7 +147,18 @@ impl Terrain {
             Terrain::Building => 'B',
             Terrain::Water => 'W',
             Terrain::Mountain => 'M',
+            Terrain::CrackedMountain => 'C',
+            Terrain::Forest => 'F',
+            Terrain::Cracked => 'R',
+            Terrain::Chasm => 'H',
         }
+    }
+
+    pub fn is_standable(self) -> bool {
+        matches!(
+            self,
+            Terrain::Plain | Terrain::Forest | Terrain::Cracked
+        )
     }
 }
 
@@ -154,14 +174,17 @@ pub enum Side {
 pub enum UnitKind {
     MechA,
     MechB,
+    MechC,
     Enemy,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AttackKind {
     Melee,
     Projectile,
+    #[serde(alias = "Artillery")]
+    Artillery,
 }
 
 impl AttackKind {
@@ -169,6 +192,7 @@ impl AttackKind {
         match self {
             AttackKind::Melee => "Melee",
             AttackKind::Projectile => "Projectile",
+            AttackKind::Artillery => "Artillery",
         }
     }
 }
@@ -209,6 +233,31 @@ impl fmt::Display for GameStatus {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum BattlePhase {
+    #[serde(alias = "deploying", alias = "Deploying")]
+    Deploying,
+    #[default]
+    #[serde(alias = "combat", alias = "Combat")]
+    Combat,
+}
+
+impl BattlePhase {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            BattlePhase::Deploying => "DEPLOYING",
+            BattlePhase::Combat => "COMBAT",
+        }
+    }
+}
+
+impl fmt::Display for BattlePhase {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum Tag {
@@ -218,6 +267,7 @@ pub enum Tag {
     BodyBlock,
     ChainCombo,
     CleanHands,
+    SpawnBlock,
 }
 
 impl Tag {
@@ -229,6 +279,7 @@ impl Tag {
             Tag::BodyBlock => "BODY_BLOCK",
             Tag::ChainCombo => "CHAIN_COMBO",
             Tag::CleanHands => "CLEAN_HANDS",
+            Tag::SpawnBlock => "SPAWN_BLOCK",
         }
     }
 }
@@ -239,12 +290,112 @@ impl fmt::Display for Tag {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum TileStatus {
+    #[serde(alias = "Smoke", alias = "smoke")]
+    Smoke,
+    #[serde(alias = "Fire", alias = "fire")]
+    Fire,
+    #[serde(alias = "Acid", alias = "acid")]
+    Acid,
+}
+
+impl TileStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TileStatus::Smoke => "SMOKE",
+            TileStatus::Fire => "FIRE",
+            TileStatus::Acid => "ACID",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum UnitStatus {
+    #[serde(alias = "Shield", alias = "shield")]
+    Shield,
+    #[serde(alias = "Frozen", alias = "frozen")]
+    Frozen,
+    #[serde(alias = "OnFire", alias = "on_fire", alias = "onfire")]
+    OnFire,
+    #[serde(alias = "Acid", alias = "acid")]
+    Acid,
+    #[serde(alias = "Webbed", alias = "webbed")]
+    Webbed,
+}
+
+impl UnitStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            UnitStatus::Shield => "SHIELD",
+            UnitStatus::Frozen => "FROZEN",
+            UnitStatus::OnFire => "ON_FIRE",
+            UnitStatus::Acid => "ACID",
+            UnitStatus::Webbed => "WEBBED",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnitTrait {
+    #[serde(alias = "Flying")]
+    Flying,
+    #[serde(alias = "Armor")]
+    Armor,
+}
+
+impl UnitTrait {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            UnitTrait::Flying => "Flying",
+            UnitTrait::Armor => "Armor",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EnemyKind {
+    #[default]
+    #[serde(alias = "MeleeBug")]
+    MeleeBug,
+    #[serde(alias = "Spitter")]
+    Spitter,
+    #[serde(alias = "ArtilleryBug")]
+    ArtilleryBug,
+    #[serde(alias = "Webber")]
+    Webber,
+}
+
+impl EnemyKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            EnemyKind::MeleeBug => "MeleeBug",
+            EnemyKind::Spitter => "Spitter",
+            EnemyKind::ArtilleryBug => "ArtilleryBug",
+            EnemyKind::Webber => "Webber",
+        }
+    }
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Intent {
     pub order: u32,
     pub kind: AttackKind,
     pub damage: i32,
+    #[serde(default)]
     pub dir: Direction,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<Coord>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub push: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -255,8 +406,26 @@ pub struct Unit {
     pub hp: i32,
     pub max_hp: i32,
     pub pos: Coord,
+    #[serde(default)]
+    pub moved: bool,
     pub acted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub move_origin: Option<Coord>,
     pub intent: Option<Intent>,
+    #[serde(default)]
+    pub move_range: i32,
+    #[serde(default)]
+    pub base_damage: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enemy_kind: Option<EnemyKind>,
+    #[serde(default)]
+    pub traits: BTreeSet<UnitTrait>,
+    #[serde(default)]
+    pub statuses: BTreeSet<UnitStatus>,
+    #[serde(default)]
+    pub submerged: bool,
+    #[serde(default)]
+    pub disabled: bool,
 }
 
 impl Unit {
@@ -269,11 +438,23 @@ impl Unit {
     }
 
     pub fn move_range(&self) -> i32 {
-        match self.kind {
-            UnitKind::MechA => 3,
-            UnitKind::MechB => 2,
-            UnitKind::Enemy => 0,
-        }
+        self.move_range
+    }
+
+    pub fn is_active_mech(&self) -> bool {
+        self.is_mech() && self.hp > 0 && !self.disabled
+    }
+
+    pub fn is_active_enemy(&self) -> bool {
+        self.is_enemy() && self.hp > 0 && !self.disabled
+    }
+
+    pub fn is_flying(&self) -> bool {
+        self.traits.contains(&UnitTrait::Flying)
+    }
+
+    pub fn has_status(&self, status: UnitStatus) -> bool {
+        self.statuses.contains(&status)
     }
 }
 
@@ -292,6 +473,22 @@ pub struct GameState {
     pub illegal_commands: u32,
     pub displaced_by: BTreeMap<String, BTreeSet<String>>,
     pub intent_schedule: BTreeMap<String, Vec<Intent>>,
+    #[serde(default)]
+    pub phase: BattlePhase,
+    #[serde(default)]
+    pub tile_statuses: BTreeMap<Coord, BTreeSet<TileStatus>>,
+    #[serde(default)]
+    pub active_spawns: Vec<PendingSpawn>,
+    #[serde(default)]
+    pub spawn_schedule: Vec<SpawnConfig>,
+    #[serde(default)]
+    pub webbed_by: BTreeMap<String, BTreeSet<String>>,
+    #[serde(default)]
+    pub deploy_zone: Option<Vec<Coord>>,
+    #[serde(default)]
+    pub submerged_mechs: bool,
+    #[serde(default)]
+    pub disabled_mechs: bool,
 }
 
 impl GameState {
@@ -305,7 +502,89 @@ pub struct EnemyConfig {
     pub id: String,
     pub hp: i32,
     pub pos: Coord,
+    #[serde(default)]
     pub intents: Vec<Intent>,
+    #[serde(default)]
+    pub move_range: i32,
+    #[serde(default)]
+    pub enemy_kind: Option<EnemyKind>,
+    #[serde(default)]
+    pub base_damage: i32,
+    #[serde(default)]
+    pub traits: BTreeSet<UnitTrait>,
+    #[serde(default)]
+    pub statuses: BTreeSet<UnitStatus>,
+}
+
+fn default_spawn_hp() -> i32 {
+    1
+}
+
+fn default_spawn_move_range() -> i32 {
+    1
+}
+
+fn default_spawn_base_damage() -> i32 {
+    1
+}
+
+fn default_enemy_kind() -> EnemyKind {
+    EnemyKind::MeleeBug
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpawnConfig {
+    pub turn: u32,
+    pub pos: Coord,
+    #[serde(default)]
+    pub id: String,
+    #[serde(default = "default_spawn_hp")]
+    pub hp: i32,
+    #[serde(default = "default_spawn_move_range")]
+    pub move_range: i32,
+    #[serde(default = "default_enemy_kind")]
+    pub enemy_kind: EnemyKind,
+    #[serde(default = "default_spawn_base_damage")]
+    pub base_damage: i32,
+    #[serde(default)]
+    pub traits: BTreeSet<UnitTrait>,
+}
+
+impl SpawnConfig {
+    pub fn effective_id(&self) -> String {
+        if self.id.is_empty() {
+            format!("spawn_t{}_{}_{}", self.turn, self.pos.x, self.pos.y)
+        } else {
+            self.id.clone()
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingSpawn {
+    #[serde(default)]
+    pub turn: u32,
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub pos: Coord,
+    #[serde(default = "default_spawn_hp")]
+    pub hp: i32,
+    #[serde(default = "default_spawn_move_range")]
+    pub move_range: i32,
+    #[serde(default = "default_enemy_kind")]
+    pub enemy_kind: EnemyKind,
+    #[serde(default = "default_spawn_base_damage")]
+    pub base_damage: i32,
+    #[serde(default)]
+    pub traits: BTreeSet<UnitTrait>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TileStatusConfig {
+    pub pos: Coord,
+    #[serde(default)]
+    pub statuses: BTreeSet<TileStatus>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -315,9 +594,21 @@ pub struct Level {
     pub max_turns: u32,
     pub grid_hp: i32,
     pub terrain: Vec<String>,
+    #[serde(default)]
     pub mech_a: Coord,
+    #[serde(default)]
     pub mech_b: Coord,
     pub enemies: Vec<EnemyConfig>,
+    #[serde(default)]
+    pub deploy_zone: Option<Vec<Coord>>,
+    #[serde(default)]
+    pub spawn_schedule: Vec<SpawnConfig>,
+    #[serde(default)]
+    pub tile_statuses: Vec<TileStatusConfig>,
+    #[serde(default)]
+    pub submerged_mechs: bool,
+    #[serde(default)]
+    pub disabled_mechs: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -327,6 +618,8 @@ pub struct ActRequest {
     pub move_to: Option<Coord>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attack: Option<Coord>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub repair: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -355,7 +648,22 @@ pub enum CoreError {
     InvalidMove(String),
     #[error("{0}")]
     InvalidAttack(String),
+    #[error("deployment is required before this action")]
+    DeploymentRequired,
+    #[error("game is not in the deploying phase")]
+    NotDeploying,
+    #[error("{0}")]
+    InvalidDeployment(String),
+    #[error("unit {0} has already moved this turn")]
+    AlreadyMoved(String),
+    #[error("unit {0} is disabled")]
+    DisabledUnit(String),
+    #[error("{0}")]
+    InvalidUndo(String),
+    #[error("{0}")]
+    InvalidRepair(String),
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -375,6 +683,7 @@ mod tests {
         assert_eq!(Coord::parse(""), None);
         assert_eq!(Coord::parse("99999999999,0"), None);
         assert_eq!(Coord::new(1, 2).to_string(), "(1,2)");
+        assert_eq!(Coord::default(), Coord::new(0, 0));
         assert!(Coord::new(0, 0).in_bounds());
         assert!(Coord::new(5, 5).in_bounds());
         assert!(!Coord::new(-1, 0).in_bounds());
@@ -401,6 +710,7 @@ mod tests {
             assert_eq!(dir.as_str(), text);
             assert_eq!(dir.to_string(), text);
         }
+        assert_eq!(Direction::default(), Direction::North);
         assert_eq!(Direction::from_code("north"), Some(Direction::North));
         assert_eq!(Direction::from_code("WeSt"), Some(Direction::West));
         assert_eq!(Direction::from_code("northwest"), None);
@@ -431,6 +741,22 @@ mod tests {
     }
 
     #[test]
+    fn new_terrain_serialization_and_chars() {
+        for (ch, terrain, name) in [
+            ('C', Terrain::CrackedMountain, "cracked_mountain"),
+            ('F', Terrain::Forest, "forest"),
+            ('R', Terrain::Cracked, "cracked"),
+            ('H', Terrain::Chasm, "chasm"),
+        ] {
+            assert_eq!(Terrain::from_char(ch), Some(terrain));
+            assert_eq!(terrain.as_char(), ch);
+            assert_eq!(serde_json::to_value(terrain).unwrap(), json!(name));
+        }
+        assert_eq!(Terrain::from_char('c'), None);
+        assert_eq!(Terrain::from_char('X'), None);
+    }
+
+    #[test]
     fn status_and_tag_serialization_and_order() {
         assert_eq!(GameStatus::Playing.as_str(), "PLAYING");
         assert_eq!(GameStatus::CircuitBroken.as_str(), "CIRCUIT_BROKEN");
@@ -449,6 +775,7 @@ mod tests {
             Tag::BodyBlock,
             Tag::ChainCombo,
             Tag::CleanHands,
+            Tag::SpawnBlock,
         ];
         let names = [
             "WATER_KILL",
@@ -457,6 +784,7 @@ mod tests {
             "BODY_BLOCK",
             "CHAIN_COMBO",
             "CLEAN_HANDS",
+            "SPAWN_BLOCK",
         ];
         for (tag, name) in tags.into_iter().zip(names) {
             assert_eq!(tag.as_str(), name);
@@ -464,6 +792,7 @@ mod tests {
             assert_eq!(serde_json::to_value(tag).unwrap(), json!(name));
         }
         let mut sorted = vec![
+            Tag::SpawnBlock,
             Tag::CleanHands,
             Tag::WaterKill,
             Tag::ChainCombo,
@@ -476,6 +805,75 @@ mod tests {
     }
 
     #[test]
+    fn new_enum_serde_aliases() {
+        assert_eq!(BattlePhase::default(), BattlePhase::Combat);
+        assert_eq!(BattlePhase::Deploying.as_str(), "DEPLOYING");
+        assert_eq!(BattlePhase::Combat.as_str(), "COMBAT");
+        assert_eq!(serde_json::to_value(BattlePhase::Deploying).unwrap(), json!("DEPLOYING"));
+        assert_eq!(serde_json::to_value(BattlePhase::Combat).unwrap(), json!("COMBAT"));
+        for text in ["DEPLOYING", "deploying", "Deploying"] {
+            let parsed: BattlePhase = serde_json::from_value(json!(text)).unwrap();
+            assert_eq!(parsed, BattlePhase::Deploying);
+        }
+        for text in ["COMBAT", "combat", "Combat"] {
+            let parsed: BattlePhase = serde_json::from_value(json!(text)).unwrap();
+            assert_eq!(parsed, BattlePhase::Combat);
+        }
+        for (value, name) in [
+            (TileStatus::Smoke, "SMOKE"),
+            (TileStatus::Fire, "FIRE"),
+            (TileStatus::Acid, "ACID"),
+        ] {
+            assert_eq!(value.as_str(), name);
+            assert_eq!(serde_json::to_value(value).unwrap(), json!(name));
+        }
+        let smoke: TileStatus = serde_json::from_value(json!("Smoke")).unwrap();
+        assert_eq!(smoke, TileStatus::Smoke);
+        let fire: TileStatus = serde_json::from_value(json!("fire")).unwrap();
+        assert_eq!(fire, TileStatus::Fire);
+        for (value, name, aliases) in [
+            (UnitStatus::Shield, "SHIELD", vec!["Shield", "shield", "SHIELD"]),
+            (UnitStatus::Frozen, "FROZEN", vec!["Frozen", "frozen", "FROZEN"]),
+            (UnitStatus::OnFire, "ON_FIRE", vec!["OnFire", "on_fire", "onfire", "ON_FIRE"]),
+            (UnitStatus::Acid, "ACID", vec!["Acid", "acid", "ACID"]),
+            (UnitStatus::Webbed, "WEBBED", vec!["Webbed", "webbed", "WEBBED"]),
+        ] {
+            assert_eq!(value.as_str(), name);
+            assert_eq!(serde_json::to_value(value).unwrap(), json!(name));
+            for alias in aliases {
+                let parsed: UnitStatus = serde_json::from_value(json!(alias)).unwrap();
+                assert_eq!(parsed, value);
+            }
+        }
+        for (value, text) in [
+            (UnitTrait::Flying, "flying"),
+            (UnitTrait::Armor, "armor"),
+        ] {
+            assert_eq!(serde_json::to_value(value).unwrap(), json!(text));
+        }
+        let flying: UnitTrait = serde_json::from_value(json!("Flying")).unwrap();
+        assert_eq!(flying, UnitTrait::Flying);
+        assert_eq!(UnitTrait::Flying.as_str(), "Flying");
+        for (value, text, label) in [
+            (EnemyKind::MeleeBug, "melee_bug", "MeleeBug"),
+            (EnemyKind::Spitter, "spitter", "Spitter"),
+            (EnemyKind::ArtilleryBug, "artillery_bug", "ArtilleryBug"),
+            (EnemyKind::Webber, "webber", "Webber"),
+        ] {
+            assert_eq!(serde_json::to_value(value).unwrap(), json!(text));
+            let parsed: EnemyKind = serde_json::from_value(json!(label)).unwrap();
+            assert_eq!(parsed, value);
+            assert_eq!(value.as_str(), label);
+        }
+        assert_eq!(EnemyKind::default(), EnemyKind::MeleeBug);
+        assert_eq!(AttackKind::Artillery.as_str(), "Artillery");
+        assert_eq!(serde_json::to_value(AttackKind::Artillery).unwrap(), json!("artillery"));
+        let artillery: AttackKind = serde_json::from_value(json!("Artillery")).unwrap();
+        assert_eq!(artillery, AttackKind::Artillery);
+        assert_eq!(serde_json::to_value(UnitKind::MechC).unwrap(), json!("mech_c"));
+    }
+
+    #[test]
     fn unit_helpers_and_act_request_json() {
         let mech_a = Unit {
             id: "mech_a".into(),
@@ -484,8 +882,17 @@ mod tests {
             hp: 3,
             max_hp: 3,
             pos: Coord::new(0, 0),
+            moved: false,
             acted: false,
+            move_origin: None,
             intent: None,
+            move_range: 3,
+            base_damage: 0,
+            enemy_kind: None,
+            traits: BTreeSet::new(),
+            statuses: BTreeSet::new(),
+            submerged: false,
+            disabled: false,
         };
         let mech_b = Unit {
             id: "mech_b".into(),
@@ -494,8 +901,17 @@ mod tests {
             hp: 2,
             max_hp: 2,
             pos: Coord::new(5, 5),
+            moved: false,
             acted: false,
+            move_origin: None,
             intent: None,
+            move_range: 2,
+            base_damage: 0,
+            enemy_kind: None,
+            traits: BTreeSet::new(),
+            statuses: BTreeSet::new(),
+            submerged: false,
+            disabled: false,
         };
         let bug = Unit {
             id: "bug".into(),
@@ -504,13 +920,25 @@ mod tests {
             hp: 1,
             max_hp: 1,
             pos: Coord::new(2, 2),
+            moved: false,
             acted: false,
+            move_origin: None,
             intent: None,
+            move_range: 0,
+            base_damage: 1,
+            enemy_kind: Some(EnemyKind::MeleeBug),
+            traits: BTreeSet::from([UnitTrait::Flying]),
+            statuses: BTreeSet::new(),
+            submerged: false,
+            disabled: false,
         };
         assert!(mech_a.is_mech());
         assert!(!mech_a.is_enemy());
         assert!(bug.is_enemy());
         assert!(!bug.is_mech());
+        assert!(mech_a.is_active_mech());
+        assert!(bug.is_active_enemy());
+        assert!(bug.is_flying());
         assert_eq!(mech_a.move_range(), 3);
         assert_eq!(mech_b.move_range(), 2);
         assert_eq!(bug.move_range(), 0);
@@ -523,17 +951,98 @@ mod tests {
         assert_eq!(request.unit_id, "mech_a");
         assert_eq!(request.move_to, Some(Coord::new(1, 2)));
         assert_eq!(request.attack, Some(Coord::new(2, 2)));
+        assert!(!request.repair);
         let move_only: ActRequest =
             serde_json::from_value(json!({"unit_id": "mech_b"})).unwrap();
         assert_eq!(move_only.move_to, None);
         assert_eq!(move_only.attack, None);
+        assert_eq!(move_only.repair, false);
         assert_eq!(
             serde_json::to_value(&move_only).unwrap(),
             json!({"unit_id": "mech_b"})
         );
+        let repaired: ActRequest =
+            serde_json::from_value(json!({"unit_id": "mech_b", "repair": true})).unwrap();
+        assert!(repaired.repair);
+        assert_eq!(
+            serde_json::to_value(&repaired).unwrap(),
+            json!({"unit_id": "mech_b", "repair": true})
+        );
         let with_move = serde_json::to_value(&request).unwrap();
         assert_eq!(with_move["move"], json!({"x": 1, "y": 2}));
         assert_eq!(with_move["attack"], json!({"x": 2, "y": 2}));
+        assert!(with_move.get("repair").is_none());
+    }
+
+    #[test]
+    fn intent_new_fields_keep_legacy_json_shape() {
+        let legacy: Intent = serde_json::from_value(json!({
+            "order": 1,
+            "kind": "melee",
+            "damage": 2,
+            "dir": "north"
+        }))
+        .unwrap();
+        assert_eq!(legacy.dir, Direction::North);
+        assert_eq!(legacy.target, None);
+        assert!(!legacy.push);
+        assert_eq!(
+            serde_json::to_value(&legacy).unwrap(),
+            json!({"order": 1, "kind": "melee", "damage": 2, "dir": "north"})
+        );
+        let artillery = Intent {
+            order: 2,
+            kind: AttackKind::Artillery,
+            damage: 1,
+            dir: Direction::East,
+            target: Some(Coord::new(3, 4)),
+            push: true,
+        };
+        let text = serde_json::to_value(&artillery).unwrap();
+        assert_eq!(text["target"], json!({"x": 3, "y": 4}));
+        assert_eq!(text["push"], json!(true));
+        assert_eq!(serde_json::from_value::<Intent>(text).unwrap(), artillery);
+    }
+
+    #[test]
+    fn spawn_and_level_defaults_parse() {
+        let spawn: SpawnConfig = serde_json::from_value(json!({
+            "turn": 2,
+            "pos": {"x": 1, "y": 3}
+        }))
+        .unwrap();
+        assert_eq!(spawn.id, "");
+        assert_eq!(spawn.effective_id(), "spawn_t2_1_3");
+        assert_eq!(spawn.hp, 1);
+        assert_eq!(spawn.move_range, 1);
+        assert_eq!(spawn.enemy_kind, EnemyKind::MeleeBug);
+        assert_eq!(spawn.base_damage, 1);
+        assert!(spawn.traits.is_empty());
+        let level: Level = serde_json::from_value(json!({
+            "id": "l",
+            "name": "L",
+            "max_turns": 1,
+            "grid_hp": 1,
+            "terrain": ["......", "......", "......", "......", "......", "......"],
+            "enemies": [{
+                "id": "bug",
+                "hp": 1,
+                "pos": {"x": 1, "y": 1},
+                "intents": []
+            }]
+        }))
+        .unwrap();
+        assert_eq!(level.mech_a, Coord::new(0, 0));
+        assert_eq!(level.mech_b, Coord::new(0, 0));
+        assert_eq!(level.deploy_zone, None);
+        assert!(level.spawn_schedule.is_empty());
+        assert!(!level.submerged_mechs);
+        assert!(!level.disabled_mechs);
+        let enemy = &level.enemies[0];
+        assert!(enemy.intents.is_empty());
+        assert_eq!(enemy.enemy_kind, None);
+        assert_eq!(enemy.base_damage, 0);
+        assert_eq!(enemy.move_range, 0);
     }
 
     #[test]
@@ -552,6 +1061,14 @@ mod tests {
             illegal_commands: 0,
             displaced_by: BTreeMap::new(),
             intent_schedule: BTreeMap::new(),
+            phase: BattlePhase::Combat,
+            tile_statuses: BTreeMap::new(),
+            active_spawns: Vec::new(),
+            spawn_schedule: Vec::new(),
+            webbed_by: BTreeMap::new(),
+            deploy_zone: None,
+            submerged_mechs: false,
+            disabled_mechs: false,
         };
         state.record_illegal();
         state.record_illegal();

@@ -7,12 +7,13 @@ pub mod model;
 mod test_support;
 
 pub use engine::{
-    apply_act, apply_end, attackable_tiles, building_threat_count, building_threat_ids, new_game,
-    reachable_tiles,
+    apply_act, apply_deploy, apply_end, apply_undo_move, attackable_tiles, building_threat_count,
+    building_threat_ids, new_game, reachable_tiles,
 };
 pub use format::{format_compact_state, format_coords};
 pub use levels::{builtin_level, builtin_level_ids, builtin_levels, parse_level};
 pub use model::{
-    ActRequest, AttackKind, Coord, CoreError, Direction, EnemyConfig, GameState, GameStatus, Intent,
-    Level, Side, StepOutcome, Tag, Terrain, Unit, UnitKind, BOARD_SIZE,
+    ActRequest, AttackKind, BattlePhase, Coord, CoreError, Direction, EnemyConfig, EnemyKind,
+    GameState, GameStatus, Intent, Level, PendingSpawn, Side, SpawnConfig, StepOutcome, Tag,
+    Terrain, TileStatus, TileStatusConfig, Unit, UnitKind, UnitStatus, UnitTrait, BOARD_SIZE,
 };

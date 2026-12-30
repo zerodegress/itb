@@ -1,4 +1,4 @@
-use crate::model::{AttackKind, Coord, Direction, GameStatus, Intent, Tag};
+use crate::model::{AttackKind, Coord, Direction, GameStatus, Intent, Tag, UnitStatus, UnitTrait};
 use crate::test_support::*;
 use serde_json::json;
 use std::collections::BTreeSet;
@@ -226,6 +226,8 @@ fn end_turn_advances_resets_and_refreshes_intents() {
             kind: AttackKind::Projectile,
             damage: 2,
             dir: Direction::South,
+            target: None,
+            push: false,
         })
     );
     assert_eq!(next.tags, BTreeSet::from([Tag::WaterKill]));
@@ -775,4 +777,825 @@ fn end_continues_after_grid_hp_reaches_zero() {
     assert_eq!(outcome.state.status, GameStatus::Lose);
     assert!(outcome.state.tags.is_empty());
     assert!(outcome.new_tags.is_empty());
+}
+
+#[test]
+fn new_game_runs_ai_melee_bug_move_and_attack() {
+    let state = game_full(
+        empty_rows(),
+        (2, 2),
+        (5, 5),
+        vec![ai_enemy("bug_1", 3, (4, 2), "melee_bug", 2, 2)],
+        1,
+        5,
+    );
+    let bug = find_unit(&state, "bug_1");
+    assert_eq!(bug.pos, Coord::new(3, 2));
+    assert_eq!(
+        bug.intent,
+        Some(Intent {
+            order: 1,
+            kind: AttackKind::Melee,
+            damage: 2,
+            dir: Direction::West,
+            target: None,
+            push: false,
+        })
+    );
+    assert_eq!(state.turn, 1);
+}
+
+#[test]
+fn new_game_ai_pure_order_ties_and_spitter_los() {
+    let state = game_full(
+        empty_rows(),
+        (0, 1),
+        (4, 4),
+        vec![
+            ai_enemy("bug_b", 2, (5, 5), "melee_bug", 1, 0),
+            ai_enemy("bug_a", 2, (0, 0), "spitter", 2, 0),
+        ],
+        1,
+        5,
+    );
+    let bug_b = find_unit(&state, "bug_b");
+    assert_eq!(bug_b.pos, Coord::new(5, 5));
+    assert_eq!(
+        bug_b.intent,
+        Some(Intent {
+            order: 1,
+            kind: AttackKind::Melee,
+            damage: 1,
+            dir: Direction::North,
+            target: None,
+            push: false,
+        })
+    );
+    let bug_a = find_unit(&state, "bug_a");
+    assert_eq!(bug_a.pos, Coord::new(0, 0));
+    assert_eq!(
+        bug_a.intent,
+        Some(Intent {
+            order: 2,
+            kind: AttackKind::Projectile,
+            damage: 2,
+            dir: Direction::South,
+            target: None,
+            push: false,
+        })
+    );
+}
+
+#[test]
+fn new_game_ai_tie_breaks_landing_by_y_then_x_and_direction_north() {
+    let state = game_full(
+        empty_rows(),
+        (2, 2),
+        (5, 5),
+        vec![ai_enemy("bug", 2, (0, 0), "melee_bug", 1, 2)],
+        1,
+        5,
+    );
+    let bug = find_unit(&state, "bug");
+    assert_eq!(bug.pos, Coord::new(2, 0));
+    assert_eq!(
+        bug.intent,
+        Some(Intent {
+            order: 1,
+            kind: AttackKind::Melee,
+            damage: 1,
+            dir: Direction::North,
+            target: None,
+            push: false,
+        })
+    );
+}
+
+#[test]
+fn new_game_ai_prefers_building_over_mech_and_friendly_fire_fallback() {
+    let building_state = game_full(
+        [".B....", "......", "......", "......", "......", "......"],
+        (0, 1),
+        (5, 5),
+        vec![ai_enemy("bug_build", 2, (0, 0), "melee_bug", 1, 0)],
+        1,
+        5,
+    );
+    let bug = find_unit(&building_state, "bug_build");
+    assert_eq!(bug.pos, Coord::new(0, 0));
+    assert_eq!(bug.intent.as_ref().map(|intent| intent.dir), Some(Direction::East));
+    assert_eq!(
+        bug.intent.as_ref().map(|intent| intent.damage),
+        Some(1)
+    );
+
+    let friendly_state = game_full(
+        empty_rows(),
+        (4, 4),
+        (5, 5),
+        vec![
+            ai_enemy("bug_main", 2, (0, 0), "melee_bug", 1, 0),
+            ai_enemy("bug_other", 2, (1, 0), "melee_bug", 1, 0),
+        ],
+        1,
+        5,
+    );
+    let main = find_unit(&friendly_state, "bug_main");
+    assert_eq!(
+        main.intent,
+        Some(Intent {
+            order: 1,
+            kind: AttackKind::Melee,
+            damage: 1,
+            dir: Direction::East,
+            target: None,
+            push: false,
+        })
+    );
+    let other = find_unit(&friendly_state, "bug_other");
+    assert_eq!(other.intent.as_ref().map(|intent| intent.dir), Some(Direction::West));
+    assert_eq!(other.intent.as_ref().map(|intent| intent.order), Some(2));
+}
+
+#[test]
+fn new_game_ai_artillery_bug_targets_sorted_with_push_and_direction() {
+    let state = game_full(
+        empty_rows(),
+        (0, 0),
+        (5, 5),
+        vec![ai_enemy("bug_art", 2, (5, 0), "artillery_bug", 2, 0)],
+        1,
+        5,
+    );
+    let bug = find_unit(&state, "bug_art");
+    assert_eq!(bug.pos, Coord::new(5, 0));
+    assert_eq!(
+        bug.intent,
+        Some(Intent {
+            order: 1,
+            kind: AttackKind::Artillery,
+            damage: 2,
+            dir: Direction::West,
+            target: Some(Coord::new(0, 0)),
+            push: true,
+        })
+    );
+}
+
+#[test]
+fn new_game_ai_webber_uses_melee_without_applying_web_in_phase_one() {
+    let state = game_full(
+        empty_rows(),
+        (0, 1),
+        (5, 5),
+        vec![ai_enemy("bug_web", 2, (0, 0), "webber", 2, 0)],
+        1,
+        5,
+    );
+    let bug = find_unit(&state, "bug_web");
+    assert_eq!(
+        bug.intent,
+        Some(Intent {
+            order: 1,
+            kind: AttackKind::Melee,
+            damage: 2,
+            dir: Direction::South,
+            target: None,
+            push: false,
+        })
+    );
+    assert!(state.webbed_by.is_empty());
+    assert!(!find_unit(&state, "mech_a").statuses.contains(&UnitStatus::Webbed));
+}
+
+#[test]
+fn ai_bfs_respects_range_terrain_units_and_flying() {
+    let mut state = game_full(
+        ["..W...", "M.....", "......", "......", "......", "......"],
+        (5, 5),
+        (4, 5),
+        vec![ai_enemy("bug", 2, (0, 0), "melee_bug", 1, 3)],
+        1,
+        5,
+    );
+    find_unit_mut(&mut state, "bug").pos = Coord::new(0, 0);
+    let bug = find_unit(&state, "bug");
+    assert_eq!(
+        super::enemy_move_tiles(&state, bug),
+        vec![
+            Coord::new(0, 0),
+            Coord::new(1, 0),
+            Coord::new(1, 1),
+            Coord::new(2, 1),
+            Coord::new(1, 2),
+        ]
+    );
+
+    let mut blocked = game_full(
+        empty_rows(),
+        (1, 0),
+        (5, 5),
+        vec![ai_enemy("bug", 2, (0, 0), "melee_bug", 1, 2)],
+        1,
+        5,
+    );
+    find_unit_mut(&mut blocked, "bug").pos = Coord::new(0, 0);
+    let bug = find_unit(&blocked, "bug");
+    assert_eq!(
+        super::enemy_move_tiles(&blocked, bug),
+        vec![
+            Coord::new(0, 0),
+            Coord::new(0, 1),
+            Coord::new(1, 1),
+            Coord::new(0, 2),
+        ]
+    );
+
+    let mut flying_level = level_value(
+        empty_rows(),
+        (1, 0),
+        (5, 5),
+        vec![ai_enemy("bug", 2, (0, 0), "melee_bug", 1, 2)],
+        1,
+        5,
+    );
+    flying_level["enemies"][0]["traits"] = json!(["flying"]);
+    let mut flying = game_from_level(flying_level);
+    find_unit_mut(&mut flying, "bug").pos = Coord::new(0, 0);
+    let bug = find_unit(&flying, "bug");
+    let tiles = super::enemy_move_tiles(&flying, bug);
+    assert!(tiles.contains(&Coord::new(2, 0)));
+    assert!(!tiles.contains(&Coord::new(1, 0)));
+}
+
+#[test]
+fn legacy_static_preset_priority_and_mixed_ai_order_across_turns() {
+    let mut static_enemy = enemy(
+        "bug_static",
+        2,
+        (5, 0),
+        json!([
+            intent(5, "melee", 1, "north"),
+            intent(1, "melee", 1, "north")
+        ]),
+    );
+    static_enemy["enemy_kind"] = json!("spitter");
+    static_enemy["base_damage"] = json!(9);
+    static_enemy["move_range"] = json!(3);
+    let state = game_full(
+        empty_rows(),
+        (0, 0),
+        (5, 5),
+        vec![static_enemy, ai_enemy("bug_ai", 2, (1, 0), "melee_bug", 2, 0)],
+        2,
+        5,
+    );
+    let static_unit = find_unit(&state, "bug_static");
+    assert_eq!(static_unit.pos, Coord::new(5, 0));
+    assert_eq!(
+        static_unit.intent,
+        Some(Intent {
+            order: 5,
+            kind: AttackKind::Melee,
+            damage: 1,
+            dir: Direction::North,
+            target: None,
+            push: false,
+        })
+    );
+    let ai_unit = find_unit(&state, "bug_ai");
+    assert_eq!(
+        ai_unit.intent,
+        Some(Intent {
+            order: 6,
+            kind: AttackKind::Melee,
+            damage: 2,
+            dir: Direction::West,
+            target: None,
+            push: false,
+        })
+    );
+    let ended = end_ok(&state).state;
+    assert_eq!(ended.turn, 2);
+    assert_eq!(find_unit(&ended, "mech_a").hp, 1);
+    assert_eq!(
+        find_unit(&ended, "bug_static").intent,
+        Some(Intent {
+            order: 1,
+            kind: AttackKind::Melee,
+            damage: 1,
+            dir: Direction::North,
+            target: None,
+            push: false,
+        })
+    );
+    assert_eq!(
+        find_unit(&ended, "bug_ai").intent,
+        Some(Intent {
+            order: 2,
+            kind: AttackKind::Melee,
+            damage: 2,
+            dir: Direction::West,
+            target: None,
+            push: false,
+        })
+    );
+}
+
+#[test]
+fn frozen_and_smoke_static_enemies_are_skipped_and_clear_their_intent() {
+    let mut level = level_value(
+        empty_rows(),
+        (1, 1),
+        (5, 5),
+        vec![
+            {
+                let mut frozen = enemy(
+                    "bug_frozen",
+                    2,
+                    (0, 1),
+                    json!([
+                        intent(1, "melee", 1, "east"),
+                        intent(1, "melee", 1, "east")
+                    ]),
+                );
+                frozen["statuses"] = json!(["Frozen"]);
+                frozen
+            },
+            enemy(
+                "bug_smoke",
+                2,
+                (2, 1),
+                json!([
+                    intent(2, "melee", 1, "west"),
+                    intent(2, "melee", 1, "west")
+                ]),
+            ),
+            enemy(
+                "bug_ok",
+                2,
+                (1, 0),
+                json!([
+                    intent(3, "melee", 1, "south"),
+                    intent(3, "melee", 1, "south")
+                ]),
+            ),
+        ],
+        2,
+        5,
+    );
+    level["tile_statuses"] = json!([{"pos": {"x": 2, "y": 1}, "statuses": ["Smoke"]}]);
+    let state = game_from_level(level);
+    assert_eq!(find_unit(&state, "bug_frozen").intent, None);
+    assert_eq!(find_unit(&state, "bug_smoke").intent, None);
+    assert_eq!(
+        find_unit(&state, "bug_ok").intent.as_ref().map(|intent| intent.order),
+        Some(3)
+    );
+    let outcome = end_ok(&state);
+    assert_eq!(outcome.state.status, GameStatus::Playing);
+    assert_eq!(outcome.state.turn, 2);
+    assert_eq!(find_unit(&outcome.state, "mech_a").hp, 2);
+    assert_eq!(find_unit(&outcome.state, "mech_b").hp, 2);
+    assert_eq!(find_unit(&outcome.state, "bug_frozen").intent, None);
+    assert_eq!(find_unit(&outcome.state, "bug_smoke").intent, None);
+    assert_eq!(
+        find_unit(&outcome.state, "bug_ok").intent.as_ref().map(|intent| intent.order),
+        Some(3)
+    );
+    assert!(outcome.state.tags.is_empty());
+    assert!(outcome.new_tags.is_empty());
+}
+
+#[test]
+fn spawn_block_damages_mech_tags_without_armor_or_acid_modifiers() {
+    let mut level = level_value(
+        empty_rows(),
+        (2, 2),
+        (5, 5),
+        vec![enemy(
+            "bug_far",
+            2,
+            (0, 0),
+            json!([
+                intent(1, "melee", 1, "north"),
+                intent(1, "melee", 1, "north")
+            ]),
+        )],
+        2,
+        5,
+    );
+    level["spawn_schedule"] = json!([{"turn": 2, "pos": {"x": 2, "y": 2}}]);
+    let mut state = game_from_level(level);
+    assert_eq!(state.active_spawns.len(), 1);
+    assert_eq!(state.active_spawns[0].id, "spawn_t2_2_2");
+    {
+        let mech = find_unit_mut(&mut state, "mech_a");
+        mech.traits.insert(UnitTrait::Armor);
+        mech.statuses.insert(UnitStatus::Acid);
+    }
+    let outcome = end_ok(&state);
+    assert_eq!(outcome.state.status, GameStatus::Playing);
+    assert_eq!(outcome.state.turn, 2);
+    let mech = find_unit(&outcome.state, "mech_a");
+    assert_eq!(mech.pos, Coord::new(2, 2));
+    assert_eq!(mech.hp, 2);
+    assert!(mech.traits.contains(&UnitTrait::Armor));
+    assert!(mech.statuses.contains(&UnitStatus::Acid));
+    assert!(!has_unit(&outcome.state, "spawn_t2_2_2"));
+    assert!(outcome.state.tags.contains(&Tag::SpawnBlock));
+    assert_eq!(outcome.new_tags, vec![Tag::SpawnBlock]);
+    assert!(outcome.state.active_spawns.is_empty());
+    assert!(has_unit(&outcome.state, "bug_far"));
+
+    let shielded_state = {
+        let mut level = level_value(
+            empty_rows(),
+            (2, 2),
+            (5, 5),
+            vec![enemy(
+                "bug_far",
+                2,
+                (0, 0),
+                json!([
+                    intent(1, "melee", 1, "north"),
+                    intent(1, "melee", 1, "north")
+                ]),
+            )],
+            2,
+            5,
+        );
+        level["spawn_schedule"] = json!([{"turn": 2, "pos": {"x": 2, "y": 2}}]);
+        game_from_level(level)
+    };
+    let mut shielded = shielded_state;
+    find_unit_mut(&mut shielded, "mech_a").statuses.insert(UnitStatus::Shield);
+    let outcome = end_ok(&shielded);
+    let mech = find_unit(&outcome.state, "mech_a");
+    assert_eq!(mech.hp, 3);
+    assert!(!mech.statuses.contains(&UnitStatus::Shield));
+    assert!(outcome.state.tags.contains(&Tag::SpawnBlock));
+}
+
+#[test]
+fn spawn_block_on_enemy_occupant_damages_but_does_not_tag_spawn_block() {
+    let mut level = level_value(
+        empty_rows(),
+        (0, 0),
+        (5, 5),
+        vec![enemy(
+            "bug_guard",
+            2,
+            (2, 2),
+            json!([
+                intent(1, "melee", 1, "north"),
+                intent(1, "melee", 1, "north")
+            ]),
+        )],
+        2,
+        5,
+    );
+    level["spawn_schedule"] = json!([{"turn": 2, "pos": {"x": 2, "y": 2}}]);
+    let state = game_from_level(level);
+    let outcome = end_ok(&state);
+    assert_eq!(outcome.state.status, GameStatus::Playing);
+    assert_eq!(outcome.state.turn, 2);
+    assert_eq!(find_unit(&outcome.state, "bug_guard").hp, 1);
+    assert!(!has_unit(&outcome.state, "spawn_t2_2_2"));
+    assert!(!outcome.state.tags.contains(&Tag::SpawnBlock));
+    assert!(outcome.new_tags.is_empty());
+}
+
+#[test]
+fn spawn_emerges_with_fields_gets_ai_intent_and_previews_next_batch() {
+    let mut level = level_value(
+        empty_rows(),
+        (0, 0),
+        (5, 5),
+        vec![enemy(
+            "bug_far",
+            2,
+            (0, 5),
+            json!([
+                intent(1, "melee", 1, "north"),
+                intent(1, "melee", 1, "north"),
+                intent(1, "melee", 1, "north")
+            ]),
+        )],
+        3,
+        5,
+    );
+    level["spawn_schedule"] = json!([
+        {
+            "turn": 2,
+            "pos": {"x": 2, "y": 2},
+            "hp": 3,
+            "move_range": 0,
+            "enemy_kind": "spitter",
+            "base_damage": 2,
+            "traits": ["flying"]
+        },
+        {"turn": 3, "pos": {"x": 3, "y": 3}}
+    ]);
+    let state = game_from_level(level);
+    assert_eq!(state.turn, 1);
+    assert_eq!(state.active_spawns.len(), 1);
+    assert_eq!(state.active_spawns[0].id, "spawn_t2_2_2");
+    let first_end = end_ok(&state);
+    assert_eq!(first_end.state.status, GameStatus::Playing);
+    assert_eq!(first_end.state.turn, 2);
+    let spawned = find_unit(&first_end.state, "spawn_t2_2_2");
+    assert_eq!(spawned.side, crate::model::Side::Enemy);
+    assert_eq!(spawned.kind, crate::model::UnitKind::Enemy);
+    assert_eq!((spawned.hp, spawned.max_hp), (3, 3));
+    assert_eq!(spawned.pos, Coord::new(2, 2));
+    assert_eq!(spawned.move_range, 0);
+    assert_eq!(spawned.base_damage, 2);
+    assert_eq!(spawned.enemy_kind, Some(crate::model::EnemyKind::Spitter));
+    assert!(spawned.traits.contains(&UnitTrait::Flying));
+    assert!(spawned.statuses.is_empty());
+    assert!(!spawned.moved);
+    assert!(!spawned.acted);
+    assert_eq!(spawned.move_origin, None);
+    assert!(!spawned.submerged);
+    assert!(!spawned.disabled);
+    assert_eq!(
+        spawned.intent,
+        Some(Intent {
+            order: 2,
+            kind: AttackKind::Projectile,
+            damage: 2,
+            dir: Direction::North,
+            target: None,
+            push: false,
+        })
+    );
+    assert_eq!(first_end.state.active_spawns.len(), 1);
+    assert_eq!(first_end.state.active_spawns[0].id, "spawn_t3_3_3");
+    assert_eq!(first_end.state.active_spawns[0].pos, Coord::new(3, 3));
+
+    let second_end = end_ok(&first_end.state);
+    assert_eq!(second_end.state.status, GameStatus::Playing);
+    assert_eq!(second_end.state.turn, 3);
+    assert!(has_unit(&second_end.state, "spawn_t3_3_3"));
+    let new_spawn = find_unit(&second_end.state, "spawn_t3_3_3");
+    assert_eq!(new_spawn.enemy_kind, Some(crate::model::EnemyKind::MeleeBug));
+    assert_eq!(new_spawn.base_damage, 1);
+    assert_eq!(new_spawn.hp, 1);
+    assert_eq!(new_spawn.intent.as_ref().map(|intent| intent.order), Some(3));
+    assert_eq!(
+        new_spawn.intent.as_ref().map(|intent| intent.kind),
+        Some(AttackKind::Melee)
+    );
+    assert!(second_end.state.active_spawns.is_empty());
+}
+
+#[test]
+fn future_spawn_prevents_win_until_emergence_and_turn_limit() {
+    let mut level = level_value(
+        empty_rows(),
+        (0, 0),
+        (5, 5),
+        vec![enemy(
+            "bug_1",
+            1,
+            (0, 1),
+            json!([
+                intent(1, "melee", 1, "north"),
+                intent(1, "melee", 1, "north"),
+                intent(1, "melee", 1, "north")
+            ]),
+        )],
+        3,
+        5,
+    );
+    level["spawn_schedule"] = json!([{
+        "turn": 3,
+        "pos": {"x": 4, "y": 4},
+        "move_range": 0
+    }]);
+    let state = game_from_level(level);
+    assert!(state.active_spawns.is_empty());
+    let killed = act_ok(&state, "mech_a", None, Some(Coord::new(0, 1)));
+    assert!(!has_unit(&killed.state, "bug_1"));
+    let turn1 = end_ok(&killed.state);
+    assert_eq!(turn1.state.status, GameStatus::Playing);
+    assert_eq!(turn1.state.turn, 2);
+    assert_eq!(turn1.state.active_spawns.len(), 1);
+    assert_eq!(turn1.state.active_spawns[0].id, "spawn_t3_4_4");
+    assert_eq!(turn1.new_tags, Vec::<Tag>::new());
+    let turn2 = end_ok(&turn1.state);
+    assert_eq!(turn2.state.status, GameStatus::Playing);
+    assert_eq!(turn2.state.turn, 3);
+    assert!(has_unit(&turn2.state, "spawn_t3_4_4"));
+    let spawned = find_unit(&turn2.state, "spawn_t3_4_4");
+    assert_eq!(spawned.pos, Coord::new(4, 4));
+    assert_eq!(spawned.intent.as_ref().map(|intent| intent.order), Some(1));
+    assert!(turn2.state.active_spawns.is_empty());
+    let turn3 = end_ok(&turn2.state);
+    assert_eq!(turn3.state.status, GameStatus::Win);
+    assert_eq!(turn3.state.turn, 3);
+    assert_eq!(turn3.new_tags, vec![Tag::CleanHands]);
+}
+
+#[test]
+fn lose_skips_turn_advance_emergence_onfire_and_ai_refresh() {
+    let mut level = level_value(
+        ["B.....", "......", "......", "......", "......", "......"],
+        (2, 0),
+        (5, 5),
+        vec![enemy(
+            "bug_breaker",
+            2,
+            (1, 0),
+            json!([
+                intent(1, "melee", 1, "west"),
+                intent(1, "melee", 1, "west")
+            ]),
+        )],
+        2,
+        1,
+    );
+    level["spawn_schedule"] = json!([{"turn": 2, "pos": {"x": 4, "y": 4}}]);
+    level["tile_statuses"] = json!([{"pos": {"x": 2, "y": 0}, "statuses": ["Fire"]}]);
+    let state = game_from_level(level);
+    assert_eq!(state.active_spawns.len(), 1);
+    let outcome = end_ok(&state);
+    assert_eq!(outcome.state.status, GameStatus::Lose);
+    assert_eq!(outcome.state.turn, 1);
+    assert_eq!(outcome.state.grid_hp, 0);
+    assert!(has_unit(&outcome.state, "bug_breaker"));
+    assert!(!has_unit(&outcome.state, "spawn_t2_4_4"));
+    assert_eq!(outcome.state.active_spawns.len(), 1);
+    let mech = find_unit(&outcome.state, "mech_a");
+    assert_eq!(mech.hp, 3);
+    assert!(!mech.statuses.contains(&UnitStatus::OnFire));
+    assert!(outcome.state.tags.is_empty());
+    assert!(outcome.new_tags.is_empty());
+}
+
+#[test]
+fn end_resets_mech_action_state_displaced_and_invalid_webbing() {
+    let state = game_full(
+        empty_rows(),
+        (2, 2),
+        (5, 5),
+        vec![
+            enemy(
+                "bug_far",
+                2,
+                (0, 0),
+                json!([
+                    intent(1, "melee", 1, "north"),
+                    intent(1, "melee", 1, "north")
+                ]),
+            ),
+            enemy(
+                "bug_adj",
+                2,
+                (5, 4),
+                json!([
+                    intent(2, "melee", 1, "north"),
+                    intent(2, "melee", 1, "north")
+                ]),
+            ),
+        ],
+        2,
+        5,
+    );
+    let moved_a = act_ok(&state, "mech_a", Some(Coord::new(3, 2)), None).state;
+    let attacked_b = act_ok(&moved_a, "mech_b", None, Some(Coord::new(3, 5))).state;
+    let mut prepared = attacked_b;
+    {
+        let mech_b = find_unit_mut(&mut prepared, "mech_b");
+        mech_b.moved = true;
+        mech_b.move_origin = Some(Coord::new(5, 5));
+    }
+    prepared
+        .displaced_by
+        .entry("mech_a".to_string())
+        .or_default()
+        .insert("pusher".to_string());
+    find_unit_mut(&mut prepared, "mech_a")
+        .statuses
+        .insert(UnitStatus::Webbed);
+    find_unit_mut(&mut prepared, "mech_b")
+        .statuses
+        .insert(UnitStatus::Webbed);
+    prepared
+        .webbed_by
+        .entry("mech_a".to_string())
+        .or_default()
+        .insert("bug_far".to_string());
+    prepared
+        .webbed_by
+        .entry("mech_b".to_string())
+        .or_default()
+        .insert("bug_adj".to_string());
+    let outcome = end_ok(&prepared);
+    assert_eq!(outcome.state.status, GameStatus::Playing);
+    assert_eq!(outcome.state.turn, 2);
+    for id in ["mech_a", "mech_b"] {
+        let unit = find_unit(&outcome.state, id);
+        assert!(!unit.moved);
+        assert!(!unit.acted);
+        assert_eq!(unit.move_origin, None);
+    }
+    assert!(outcome.state.displaced_by.is_empty());
+    assert!(!find_unit(&outcome.state, "mech_a")
+        .statuses
+        .contains(&UnitStatus::Webbed));
+    assert!(!outcome.state.webbed_by.contains_key("mech_a"));
+    assert!(find_unit(&outcome.state, "mech_b")
+        .statuses
+        .contains(&UnitStatus::Webbed));
+    assert!(outcome
+        .state
+        .webbed_by
+        .get("mech_b")
+        .map(|webbers| webbers.contains("bug_adj"))
+        .unwrap_or(false));
+    assert!(outcome.new_tags.is_empty());
+}
+
+#[test]
+fn turn_start_onfire_ticks_and_respects_shield_flying_armor_and_acid() {
+    let base = || {
+        let mut level = level_value(
+            empty_rows(),
+            (2, 2),
+            (5, 5),
+            vec![enemy(
+                "bug_far",
+                2,
+                (0, 0),
+                json!([
+                    intent(1, "melee", 1, "north"),
+                    intent(1, "melee", 1, "north"),
+                    intent(1, "melee", 1, "north")
+                ]),
+            )],
+            3,
+            5,
+        );
+        level["tile_statuses"] = json!([{"pos": {"x": 2, "y": 2}, "statuses": ["Fire"]}]);
+        game_from_level(level)
+    };
+    let state = base();
+    let outcome = end_ok(&state);
+    assert_eq!(outcome.state.status, GameStatus::Playing);
+    assert_eq!(outcome.state.turn, 2);
+    let mech = find_unit(&outcome.state, "mech_a");
+    assert_eq!(mech.hp, 2);
+    assert!(mech.statuses.contains(&UnitStatus::OnFire));
+    assert_eq!(find_unit(&outcome.state, "mech_b").hp, 2);
+    assert!(outcome.new_tags.is_empty());
+
+    let mut armored = base();
+    {
+        let mech = find_unit_mut(&mut armored, "mech_a");
+        mech.traits.insert(UnitTrait::Armor);
+        mech.statuses.insert(UnitStatus::Acid);
+    }
+    let outcome = end_ok(&armored);
+    let mech = find_unit(&outcome.state, "mech_a");
+    assert_eq!(mech.hp, 2);
+    assert!(mech.statuses.contains(&UnitStatus::OnFire));
+    assert!(mech.statuses.contains(&UnitStatus::Acid));
+
+    let mut shielded = base();
+    find_unit_mut(&mut shielded, "mech_a")
+        .statuses
+        .insert(UnitStatus::Shield);
+    let outcome = end_ok(&shielded);
+    let mech = find_unit(&outcome.state, "mech_a");
+    assert_eq!(mech.hp, 3);
+    assert!(!mech.statuses.contains(&UnitStatus::Shield));
+    assert!(mech.statuses.contains(&UnitStatus::OnFire));
+
+    let mut flying = base();
+    find_unit_mut(&mut flying, "mech_a")
+        .traits
+        .insert(UnitTrait::Flying);
+    let outcome = end_ok(&flying);
+    let mech = find_unit(&outcome.state, "mech_a");
+    assert_eq!(mech.hp, 3);
+    assert!(!mech.statuses.contains(&UnitStatus::OnFire));
+}
+
+#[test]
+fn ai_frozen_enemy_does_not_move_or_get_intent() {
+    let mut level = level_value(
+        empty_rows(),
+        (0, 0),
+        (5, 5),
+        vec![ai_enemy("bug_ai", 2, (1, 0), "melee_bug", 2, 2)],
+        1,
+        5,
+    );
+    level["enemies"][0]["statuses"] = json!(["Frozen"]);
+    let state = game_from_level(level);
+    let bug = find_unit(&state, "bug_ai");
+    assert_eq!(bug.pos, Coord::new(1, 0));
+    assert_eq!(bug.intent, None);
 }
