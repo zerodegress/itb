@@ -14,7 +14,26 @@ from typing import Any
 SCRIPT_DIR = Path(__file__).resolve().parent
 SKILL_DIR = SCRIPT_DIR.parent
 DEFAULT_TEMPLATE = SKILL_DIR / "templates" / "replay_player.html"
-PLACEHOLDER_RE = re.compile(r"__(ITB_REPLAY_TITLE|ITB_REPLAY_DATA|ITB_REPLAY_CSS|ITB_REPLAY_JS)__")
+DEFAULT_ASSETS = SKILL_DIR / "assets" / "json" / "all_assets.json"
+DEFAULT_DEMOS = SKILL_DIR / "templates" / "demo_replays.json"
+DEFAULT_THREE = SKILL_DIR / "templates" / "vendor" / "three.min.js"
+PLACEHOLDER_RE = re.compile(
+    r"__(ITB_REPLAY_TITLE|ITB_REPLAY_DATA|ITB_REPLAY_CSS|ITB_REPLAY_JS|ITB_REPLAY_DEMOS|ITB_REPLAY_ASSETS|ITB_REPLAY_THREE)__"
+)
+REQUIRED_VOXEL_ASSETS = (
+    "mech_a",
+    "mech_b",
+    "enemy_melee",
+    "enemy_projectile",
+    "tile_plain",
+    "tile_water",
+    "tile_building",
+    "tile_mountain",
+    "vfx_melee_intent",
+    "vfx_projectile_intent",
+    "vfx_impact_burst",
+    "vfx_water_splash",
+)
 COMPACT_HEADER_RE = re.compile(
     r"^\[TURN (\d+)/(\d+) \| GRID_HP: (\d+)/(\d+) \| STATUS: ([A-Z_]+)\]$"
 )
@@ -569,7 +588,7 @@ def build_player_payload(records: list[dict[str, Any]], *, title: str | None = N
     }
 
 
-def _json_for_script(payload: dict[str, Any]) -> str:
+def _json_for_script(payload: Any) -> str:
     try:
         text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
     except (TypeError, ValueError) as exc:
@@ -583,7 +602,76 @@ def _json_for_script(payload: dict[str, Any]) -> str:
     )
 
 
-def render_player_html(payload: dict[str, Any], *, template_path: Path | None = None) -> str:
+def _load_json_asset(path: Path, label: str) -> Any:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"), parse_constant=_reject_json_constant)
+    except OSError as exc:
+        raise ReplayRenderError(f"{label} not found: {path}: {exc}") from exc
+    except (TypeError, ValueError) as exc:
+        raise ReplayRenderError(f"{label} is not valid JSON: {path}: {exc}") from exc
+
+
+def _validate_voxel_assets(assets: Any) -> dict[str, Any]:
+    if not isinstance(assets, dict):
+        raise ReplayRenderError("voxel assets must be a JSON object")
+    missing = [key for key in REQUIRED_VOXEL_ASSETS if key not in assets]
+    if missing:
+        raise ReplayRenderError(f"voxel assets are missing models: {', '.join(missing)}")
+    for key, data in assets.items():
+        if not isinstance(data, dict):
+            raise ReplayRenderError(f"voxel asset {key} must be an object")
+        size = data.get("size")
+        voxels = data.get("voxels")
+        if not (isinstance(size, list) and len(size) == 3 and all(_is_int(value) for value in size)):
+            raise ReplayRenderError(f"voxel asset {key} has an invalid size")
+        if not isinstance(voxels, list) or not voxels:
+            raise ReplayRenderError(f"voxel asset {key} has no voxels")
+    return assets
+
+
+def _load_voxel_assets(path: Path) -> dict[str, Any]:
+    return _validate_voxel_assets(_load_json_asset(path, "voxel assets"))
+
+
+def _validate_demo_bundle(bundle: Any) -> dict[str, Any]:
+    if not isinstance(bundle, dict):
+        raise ReplayRenderError("demo replays must be a JSON object")
+    scenarios = bundle.get("scenarios")
+    if not isinstance(scenarios, list) or not scenarios:
+        raise ReplayRenderError("demo replays are missing scenarios")
+    for entry in scenarios:
+        if not isinstance(entry, dict) or not _text(entry.get("id")) or not _text(entry.get("title")):
+            raise ReplayRenderError("demo scenario entries need id and title")
+        payload = entry.get("payload")
+        if not isinstance(payload, dict) or not isinstance(payload.get("frames"), list) or not payload["frames"]:
+            raise ReplayRenderError(f"demo scenario {entry.get('id')} has no playable frames")
+    return bundle
+
+
+def _load_demo_bundle(path: Path) -> dict[str, Any]:
+    return _validate_demo_bundle(_load_json_asset(path, "demo replays"))
+
+
+def _load_three_source(path: Path) -> str:
+    try:
+        source = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise ReplayRenderError(f"three.js bundle not found: {path}: {exc}") from exc
+    if not source.strip() or "THREE" not in source:
+        raise ReplayRenderError(f"three.js bundle is empty or invalid: {path}")
+    if "</script" in source.lower():
+        raise ReplayRenderError(f"three.js bundle contains a closing script tag: {path}")
+    return source
+
+
+def render_player_html(
+    payload: dict[str, Any],
+    *,
+    template_path: Path | None = None,
+    assets_path: Path | None = None,
+    demos_path: Path | None = None,
+    three_path: Path | None = None,
+) -> str:
     template_file = Path(template_path) if template_path is not None else DEFAULT_TEMPLATE
     try:
         template = template_file.read_text(encoding="utf-8")
@@ -601,6 +689,16 @@ def render_player_html(payload: dict[str, Any], *, template_path: Path | None = 
         "ITB_REPLAY_CSS": css_text,
         "ITB_REPLAY_JS": js_text,
     }
+    if "__ITB_REPLAY_ASSETS__" in template:
+        assets = _load_voxel_assets(Path(assets_path) if assets_path is not None else DEFAULT_ASSETS)
+        replacements["ITB_REPLAY_ASSETS"] = _json_for_script(assets)
+    if "__ITB_REPLAY_DEMOS__" in template:
+        demos = _load_demo_bundle(Path(demos_path) if demos_path is not None else DEFAULT_DEMOS)
+        replacements["ITB_REPLAY_DEMOS"] = _json_for_script(demos)
+    if "__ITB_REPLAY_THREE__" in template:
+        replacements["ITB_REPLAY_THREE"] = _load_three_source(
+            Path(three_path) if three_path is not None else DEFAULT_THREE
+        )
     def replace(match: re.Match[str]) -> str:
         return replacements[match.group(1)]
     rendered = PLACEHOLDER_RE.sub(replace, template)
@@ -613,9 +711,18 @@ def write_player_html(
     *,
     title: str | None = None,
     template_path: Path | None = None,
+    assets_path: Path | None = None,
+    demos_path: Path | None = None,
+    three_path: Path | None = None,
 ) -> dict[str, Any]:
     payload = build_player_payload(records, title=title)
-    rendered = render_player_html(payload, template_path=template_path)
+    rendered = render_player_html(
+        payload,
+        template_path=template_path,
+        assets_path=assets_path,
+        demos_path=demos_path,
+        three_path=three_path,
+    )
     output = Path(output_path)
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(rendered, encoding="utf-8")
