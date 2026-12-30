@@ -14,8 +14,8 @@ use clap::Parser;
 use diff::compute_diff;
 use events::{append_events, build_event};
 use itb_core::{
-    apply_act, apply_deploy, apply_end, apply_undo_move, builtin_level, builtin_level_ids,
-    format_compact_state, new_game, ActRequest, Coord, GameState, GameStatus,
+    apply_act, apply_deploy, apply_end, apply_undo_move, builtin_levels, format_compact_state,
+    new_game, parse_level, ActRequest, Coord, GameState, GameStatus, Level,
 };
 use score::score_json;
 use serde::Deserialize;
@@ -37,10 +37,13 @@ struct Cli {
     bind: String,
     #[arg(long, default_value = "./itb-data")]
     data_dir: PathBuf,
+    #[arg(long)]
+    levels_dir: Option<PathBuf>,
 }
 
 struct AppState {
     data_dir: PathBuf,
+    levels: BTreeMap<String, Level>,
     sessions: Mutex<HashMap<String, Arc<Mutex<Session>>>>,
 }
 
@@ -48,6 +51,7 @@ struct Session {
     session_id: String,
     token: String,
     level_id: String,
+    mechs_total: u32,
     model_name: String,
     seed: i64,
     state: GameState,
@@ -129,6 +133,62 @@ struct EndBody {
     thought: Option<String>,
 }
 
+fn external_level_paths(dir: &std::path::Path) -> Result<Vec<PathBuf>> {
+    let metadata = std::fs::metadata(dir)
+        .with_context(|| format!("failed to read levels directory {}", dir.display()))?;
+    if !metadata.is_dir() {
+        anyhow::bail!("levels path {} is not a directory", dir.display());
+    }
+    let entries = std::fs::read_dir(dir)
+        .with_context(|| format!("failed to read levels directory {}", dir.display()))?;
+    let mut paths = Vec::new();
+    for entry in entries {
+        let entry = entry
+            .with_context(|| format!("failed to read entry in levels directory {}", dir.display()))?;
+        let file_type = entry
+            .file_type()
+            .with_context(|| format!("failed to inspect entry in levels directory {}", dir.display()))?;
+        if !file_type.is_file() {
+            continue;
+        }
+        let path = entry.path();
+        if path.extension().and_then(|extension| extension.to_str()) != Some("json") {
+            continue;
+        }
+        paths.push(path);
+    }
+    paths.sort_by(|left, right| left.file_name().cmp(&right.file_name()));
+    Ok(paths)
+}
+
+fn load_level_catalog(levels_dir: Option<&std::path::Path>) -> Result<BTreeMap<String, Level>> {
+    let mut catalog = BTreeMap::new();
+    for level in builtin_levels().context("failed to load builtin levels")? {
+        let level_id = level.id.clone();
+        if catalog.insert(level_id.clone(), level).is_some() {
+            anyhow::bail!("duplicate level id {level_id} among builtin levels");
+        }
+    }
+    let Some(dir) = levels_dir else {
+        return Ok(catalog);
+    };
+    for path in external_level_paths(dir)? {
+        let source = std::fs::read_to_string(&path)
+            .with_context(|| format!("failed to read level file {}", path.display()))?;
+        let level = parse_level(&source)
+            .with_context(|| format!("failed to load level file {}", path.display()))?;
+        let level_id = level.id.clone();
+        if catalog.contains_key(&level_id) {
+            anyhow::bail!(
+                "duplicate level id {level_id} in level file {}: a level with this id is already loaded",
+                path.display()
+            );
+        }
+        catalog.insert(level_id, level);
+    }
+    Ok(catalog)
+}
+
 #[tokio::main]
 async fn main() -> std::process::ExitCode {
     let cli = Cli::parse();
@@ -142,6 +202,7 @@ async fn main() -> std::process::ExitCode {
 }
 
 async fn run(cli: Cli) -> Result<()> {
+    let catalog = load_level_catalog(cli.levels_dir.as_deref())?;
     std::fs::create_dir_all(&cli.data_dir)
         .with_context(|| format!("failed to create data directory {}", cli.data_dir.display()))?;
     let listener = tokio::net::TcpListener::bind(&cli.bind)
@@ -152,6 +213,7 @@ async fn run(cli: Cli) -> Result<()> {
         .context("failed to read listening address")?;
     let state = Arc::new(AppState {
         data_dir: cli.data_dir.clone(),
+        levels: catalog,
         sessions: Mutex::new(HashMap::new()),
     });
     let app = build_router(state);
@@ -332,23 +394,19 @@ fn handle_create_session(state: &AppState, body: &[u8]) -> Response {
     if request.model_name.trim().is_empty() {
         return bad_request("model_name must not be empty", 0);
     }
-    let level = match builtin_level(&request.level_id) {
-        Ok(Some(level)) => level,
-        Ok(None) => {
-            return bad_request(
-                &format!(
-                    "unknown level: {} (available: {})",
-                    request.level_id,
-                    builtin_level_ids().join(", ")
-                ),
-                0,
-            );
-        }
-        Err(error) => {
-            return internal_error(&format!("failed to load builtin level: {error}"), 0);
-        }
+    let Some(level) = state.levels.get(&request.level_id) else {
+        let available: Vec<String> = state.levels.keys().cloned().collect();
+        return bad_request(
+            &format!(
+                "unknown level: {} (available: {})",
+                request.level_id,
+                available.join(", ")
+            ),
+            0,
+        );
     };
-    let game_state = match new_game(&level) {
+    let mechs_total = level.effective_mechs().len() as u32;
+    let game_state = match new_game(level) {
         Ok(game_state) => game_state,
         Err(error) => {
             return internal_error(&format!("failed to start level: {error}"), 0);
@@ -368,6 +426,7 @@ fn handle_create_session(state: &AppState, body: &[u8]) -> Response {
         session_id: session_id.clone(),
         token: token.clone(),
         level_id: request.level_id.clone(),
+        mechs_total,
         model_name: request.model_name.clone(),
         seed: request.seed,
         state: game_state,
@@ -457,6 +516,7 @@ fn handle_score(state: &AppState, session_id: &str) -> Response {
         &session.model_name,
         session.seed,
         &session.state,
+        session.mechs_total,
         session.event_seq,
         session.sim_calls,
         session.illegal_calls,

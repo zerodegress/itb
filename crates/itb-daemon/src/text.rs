@@ -1,5 +1,7 @@
 use crate::diff::Diff;
-use itb_core::{format_compact_state, Coord, GameState, GameStatus, Side};
+use itb_core::{
+    format_compact_state, Coord, GameState, GameStatus, Side, Terrain, TileStatus, UnitStatus,
+};
 use std::collections::BTreeMap;
 
 fn side_label(side: Side) -> &'static str {
@@ -15,6 +17,26 @@ fn list_or_none(items: &[String]) -> String {
     } else {
         items.join(", ")
     }
+}
+
+fn terrain_label(terrain: Terrain) -> String {
+    match serde_json::to_value(terrain) {
+        Ok(serde_json::Value::String(label)) => label,
+        _ => terrain.as_char().to_string(),
+    }
+}
+
+fn bracket_labels(labels: impl Iterator<Item = &'static str>) -> String {
+    let items: Vec<&'static str> = labels.collect();
+    format!("[{}]", items.join(","))
+}
+
+fn unit_status_labels(statuses: &[UnitStatus]) -> String {
+    bracket_labels(statuses.iter().map(|status| status.as_str()))
+}
+
+fn tile_status_labels(statuses: &[TileStatus]) -> String {
+    bracket_labels(statuses.iter().map(|status| status.as_str()))
 }
 
 pub fn format_action(
@@ -116,6 +138,66 @@ pub fn format_diff_lines(diff: &Diff) -> Vec<String> {
             list_or_none(&diff.threat_ids_before),
             list_or_none(&diff.threat_ids_after)
         ));
+    }
+    if !diff.terrain_changes.is_empty() {
+        let entries: Vec<String> = diff
+            .terrain_changes
+            .iter()
+            .map(|change| {
+                format!(
+                    "{}:{}->{}",
+                    change.pos,
+                    terrain_label(change.before),
+                    terrain_label(change.after)
+                )
+            })
+            .collect();
+        lines.push(format!("TERRAIN_CHANGES: {}", entries.join("; ")));
+    }
+    if !diff.unit_status_changes.is_empty() {
+        let entries: Vec<String> = diff
+            .unit_status_changes
+            .iter()
+            .map(|change| {
+                format!(
+                    "{}:{}->{}",
+                    change.unit_id,
+                    unit_status_labels(&change.before),
+                    unit_status_labels(&change.after)
+                )
+            })
+            .collect();
+        lines.push(format!("UNIT_STATUS_CHANGES: {}", entries.join("; ")));
+    }
+    if !diff.tile_status_changes.is_empty() {
+        let entries: Vec<String> = diff
+            .tile_status_changes
+            .iter()
+            .map(|change| {
+                format!(
+                    "{}:{}->{}",
+                    change.pos,
+                    tile_status_labels(&change.before),
+                    tile_status_labels(&change.after)
+                )
+            })
+            .collect();
+        lines.push(format!("TILE_STATUS_CHANGES: {}", entries.join("; ")));
+    }
+    if !diff.spawned_units.is_empty() {
+        let entries: Vec<String> = diff
+            .spawned_units
+            .iter()
+            .map(|entry| {
+                format!(
+                    "{}({}) at {}",
+                    entry.unit_id,
+                    side_label(entry.side),
+                    entry.pos
+                )
+            })
+            .collect();
+        lines.push(format!("SPAWNED: {}", entries.join("; ")));
     }
     lines
 }
@@ -226,8 +308,9 @@ mod tests {
     use crate::diff::compute_diff;
     use itb_core::{
         apply_act, apply_deploy, apply_end, apply_undo_move, builtin_level, new_game, parse_level,
-        ActRequest,
+        ActRequest, EnemyKind,
     };
+    use std::collections::BTreeSet;
 
     const DEPLOY_LEVEL_FOR_TEXT: &str = r#"{
       "id": "test_deploy_text",
@@ -403,5 +486,73 @@ mod tests {
         assert!(text.contains("STATUS: PLAYING"));
         assert!(text.ends_with("[event_seq=3]"));
         assert!(!text.ends_with('\n'));
+    }
+
+    #[test]
+    fn diff_lines_include_new_changes_after_legacy_lines() {
+        let level = water_kill_level();
+        let before = new_game(&level).expect("state builds");
+        let mut after = before.clone();
+        after.terrain[2][0] = Terrain::Forest;
+        let mech = after
+            .units
+            .iter_mut()
+            .find(|unit| unit.id == "mech_a")
+            .expect("mech_a present");
+        mech.statuses.insert(UnitStatus::OnFire);
+        after
+            .tile_statuses
+            .insert(Coord::new(2, 0), BTreeSet::from([TileStatus::Smoke]));
+        let mut spawned = after
+            .units
+            .iter()
+            .find(|unit| unit.id == "bug_1")
+            .expect("bug_1 present")
+            .clone();
+        spawned.id = "spawn_a".to_string();
+        spawned.intent = None;
+        spawned.enemy_kind = Some(EnemyKind::Webber);
+        after.units.push(spawned);
+        let diff = compute_diff(&before, &after, &[]);
+        let lines = format_diff_lines(&diff);
+        assert_eq!(
+            lines,
+            vec![
+                "TERRAIN_CHANGES: (2,0):plain->forest".to_string(),
+                "UNIT_STATUS_CHANGES: mech_a:[]->[ON_FIRE]".to_string(),
+                "TILE_STATUS_CHANGES: (2,0):[]->[SMOKE]".to_string(),
+                "SPAWNED: spawn_a(enemy) at (2,2)".to_string(),
+            ]
+        );
+        let text = build_act_text("mech_a", None, None, true, &diff, &after, 7);
+        assert!(text.contains("\nTERRAIN_CHANGES: (2,0):plain->forest"));
+        assert!(text.contains("\nUNIT_STATUS_CHANGES: mech_a:[]->[ON_FIRE]"));
+        assert!(text.contains("\nTILE_STATUS_CHANGES: (2,0):[]->[SMOKE]"));
+        assert!(text.contains("\nSPAWNED: spawn_a(enemy) at (2,2)"));
+        assert!(text.ends_with("[event_seq=7]"));
+    }
+
+    #[test]
+    fn legacy_diff_lines_do_not_gain_new_change_lines() {
+        let (before, after, tags) = water_kill_states();
+        let diff = compute_diff(&before, &after, &tags);
+        let lines = format_diff_lines(&diff);
+        assert_eq!(
+            lines,
+            vec![
+                "DAMAGE: bug_1 (enemy) HP 3->0 (-3, KILLED)".to_string(),
+                "DEATHS: bug_1 (enemy) at (2,2)".to_string(),
+                "DISPLACEMENTS: mech_a (mech) (2,0)->(2,1)".to_string(),
+                "BUILDING_THREATS: 1 -> 0 (ids: bug_1 -> none)".to_string(),
+            ]
+        );
+        for prefix in [
+            "TERRAIN_CHANGES",
+            "UNIT_STATUS_CHANGES",
+            "TILE_STATUS_CHANGES",
+            "SPAWNED",
+        ] {
+            assert!(!lines.iter().any(|line| line.starts_with(prefix)));
+        }
     }
 }

@@ -8,6 +8,7 @@ fn test_state() -> (Arc<AppState>, tempfile::TempDir) {
     let directory = tempfile::tempdir().expect("temp dir");
     let state = Arc::new(AppState {
         data_dir: directory.path().to_path_buf(),
+        levels: load_level_catalog(None).expect("builtin levels load"),
         sessions: Mutex::new(HashMap::new()),
     });
     (state, directory)
@@ -77,6 +78,7 @@ fn make_session(directory: &tempfile::TempDir, max_turns: u32) -> Session {
         .expect("level exists");
     let mut state = new_game(&level).expect("state builds");
     state.max_turns = max_turns;
+    let mechs_total = state.units.iter().filter(|unit| unit.is_mech()).count() as u32;
     let session_id = "sess_test_reset".to_string();
     let session_dir = directory.path().join(&session_id);
     std::fs::create_dir_all(&session_dir).expect("session dir");
@@ -86,6 +88,7 @@ fn make_session(directory: &tempfile::TempDir, max_turns: u32) -> Session {
         session_id,
         token: "a".repeat(64),
         level_id: "01_water_kill".to_string(),
+        mechs_total,
         model_name: "test-model".to_string(),
         seed: 3,
         state,
@@ -921,10 +924,12 @@ fn session_from_state(
     std::fs::create_dir_all(&session_dir).expect("session dir");
     let log_path = session_dir.join("engine_events.jsonl");
     std::fs::File::create(&log_path).expect("log file");
+    let mechs_total = state.units.iter().filter(|unit| unit.is_mech()).count() as u32;
     Session {
         session_id: session_id.to_string(),
         token: "b".repeat(64),
         level_id: level_id.to_string(),
+        mechs_total,
         model_name: "test-model".to_string(),
         seed: 7,
         state,
@@ -1474,8 +1479,20 @@ async fn act_repair_heals_clears_statuses_and_rejects_attack_plus_repair() {
     let text = value["text"].as_str().expect("text");
     assert!(text.starts_with("ACT: mech_a repair"));
     assert!(text.contains("TAGS: none"));
+    assert!(text.contains("UNIT_STATUS_CHANGES: mech_a:[FROZEN,ON_FIRE,ACID]->[]"));
     assert!(text.ends_with("[event_seq=2]"));
     assert_eq!(session_counters(&state, &session_id), (2, 0, 1, 0, 0));
+    assert_eq!(
+        value["diff"]["unit_status_changes"],
+        json!([{
+            "unit_id": "mech_a",
+            "before": ["FROZEN", "ON_FIRE", "ACID"],
+            "after": []
+        }])
+    );
+    assert!(value["diff"].get("terrain_changes").is_none());
+    assert!(value["diff"].get("tile_status_changes").is_none());
+    assert!(value["diff"].get("spawned_units").is_none());
 
     let events = read_events(&directory, &session_id);
     assert_eq!(events.len(), 2);
@@ -1494,6 +1511,10 @@ async fn act_repair_heals_clears_statuses_and_rejects_attack_plus_repair() {
     assert_eq!(events[1]["payload"]["thought"], json!("patch up"));
     assert_eq!(events[1]["payload"]["new_tags"], json!([]));
     assert_eq!(events[1]["payload"]["attack"], Value::Null);
+    assert_eq!(
+        events[1]["payload"]["diff"]["unit_status_changes"],
+        value["diff"]["unit_status_changes"]
+    );
     assert_eq!(events[1]["board_snapshot"], value["state"]);
 }
 
@@ -1811,4 +1832,254 @@ async fn undo_and_deploy_persist_before_memory_on_log_failure() {
         ),
         (1, 0, 4, 4)
     );
+}
+
+fn external_level_value(id: &str) -> Value {
+    json!({
+        "id": id,
+        "name": id,
+        "max_turns": 1,
+        "grid_hp": 3,
+        "terrain": ["......", "......", "......", "......", "......", "......"],
+        "mech_a": {"x": 0, "y": 0},
+        "mech_b": {"x": 1, "y": 0},
+        "enemies": [
+            {
+                "id": "bug_1",
+                "hp": 2,
+                "pos": {"x": 4, "y": 4},
+                "intents": [
+                    {"order": 1, "kind": "melee", "damage": 1, "dir": "west"}
+                ]
+            }
+        ]
+    })
+}
+
+fn three_mech_level_value(id: &str) -> Value {
+    json!({
+        "id": id,
+        "name": id,
+        "max_turns": 1,
+        "grid_hp": 3,
+        "terrain": ["......", "......", "......", "......", "......", "......"],
+        "mechs": [
+            {"id": "mech_a", "kind": "mech_a", "pos": {"x": 0, "y": 0}},
+            {"id": "mech_b", "kind": "mech_b", "pos": {"x": 1, "y": 0}},
+            {"id": "mech_c", "kind": "mech_c", "pos": {"x": 2, "y": 0}}
+        ],
+        "enemies": [
+            {
+                "id": "bug_1",
+                "hp": 2,
+                "pos": {"x": 4, "y": 4},
+                "intents": [
+                    {"order": 1, "kind": "melee", "damage": 1, "dir": "west"}
+                ]
+            }
+        ]
+    })
+}
+
+fn write_level_file(dir: &std::path::Path, file_name: &str, level: &Value) {
+    std::fs::write(dir.join(file_name), level.to_string()).expect("write level file");
+}
+
+#[test]
+fn cli_accepts_levels_dir_flag() {
+    let cli = Cli::try_parse_from(["itb-daemon", "--levels-dir", "/tmp/itb-levels"])
+        .expect("cli parses");
+    assert_eq!(cli.levels_dir, Some(PathBuf::from("/tmp/itb-levels")));
+    assert_eq!(cli.bind, "127.0.0.1:8765");
+    assert_eq!(cli.data_dir, PathBuf::from("./itb-data"));
+    let cli = Cli::try_parse_from(["itb-daemon"]).expect("cli parses");
+    assert!(cli.levels_dir.is_none());
+}
+
+#[test]
+fn load_level_catalog_without_dir_keeps_builtins() {
+    let catalog = load_level_catalog(None).expect("builtin catalog loads");
+    let builtin = itb_core::builtin_levels().expect("builtin levels load");
+    assert_eq!(catalog.len(), builtin.len());
+    for level in &builtin {
+        let loaded = catalog.get(&level.id).expect("builtin level present");
+        assert_eq!(loaded, level);
+    }
+    let mut expected_ids: Vec<String> = builtin.iter().map(|level| level.id.clone()).collect();
+    expected_ids.sort();
+    let actual_ids: Vec<String> = catalog.keys().cloned().collect();
+    assert_eq!(actual_ids, expected_ids);
+}
+
+#[test]
+fn load_level_catalog_merges_external_json_files_sorted() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    write_level_file(dir.path(), "zeta.json", &external_level_value("ext_zeta"));
+    write_level_file(dir.path(), "alpha.json", &external_level_value("ext_alpha"));
+    std::fs::write(dir.path().join("notes.txt"), "ignored").expect("write txt");
+    std::fs::create_dir(dir.path().join("nested.json")).expect("write nested dir");
+    let paths = external_level_paths(dir.path()).expect("paths");
+    let names: Vec<String> = paths
+        .iter()
+        .map(|path| {
+            path.file_name()
+                .expect("file name")
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    assert_eq!(
+        names,
+        vec!["alpha.json".to_string(), "zeta.json".to_string()]
+    );
+    let builtin_count = load_level_catalog(None).expect("builtin catalog").len();
+    let catalog = load_level_catalog(Some(dir.path())).expect("catalog loads");
+    assert_eq!(catalog.len(), builtin_count + 2);
+    assert_eq!(catalog["ext_alpha"].id, "ext_alpha");
+    assert_eq!(catalog["ext_zeta"].name, "ext_zeta");
+}
+
+#[test]
+fn load_level_catalog_rejects_bad_paths_json_and_validation() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let missing = dir.path().join("missing_levels");
+    let error = load_level_catalog(Some(&missing)).expect_err("missing dir rejected");
+    let message = format!("{error:#}");
+    assert!(message.contains("failed to read levels directory"));
+    assert!(message.contains("missing_levels"));
+
+    let file = dir.path().join("levels.json");
+    std::fs::write(&file, "{}").expect("write file");
+    let error = load_level_catalog(Some(&file)).expect_err("file rejected");
+    let message = format!("{error:#}");
+    assert!(message.contains("not a directory"));
+    assert!(message.contains("levels.json"));
+
+    let json_dir = tempfile::tempdir().expect("temp dir");
+    std::fs::write(json_dir.path().join("broken.json"), "{").expect("write broken");
+    let error = load_level_catalog(Some(json_dir.path())).expect_err("bad json rejected");
+    let message = format!("{error:#}");
+    assert!(message.contains("broken.json"));
+    assert!(message.contains("failed to load level file"));
+    assert!(message.contains("failed to parse level JSON"));
+
+    let invalid_dir = tempfile::tempdir().expect("temp dir");
+    let mut invalid = external_level_value("invalid_level");
+    invalid["enemies"] = json!([]);
+    write_level_file(invalid_dir.path(), "invalid.json", &invalid);
+    let error = load_level_catalog(Some(invalid_dir.path())).expect_err("invalid level rejected");
+    let message = format!("{error:#}");
+    assert!(message.contains("invalid.json"));
+    assert!(message.contains("failed to load level file"));
+    assert!(message.contains("invalid level"));
+    assert!(message.contains("at least one enemy"));
+}
+
+#[test]
+fn load_level_catalog_rejects_duplicate_level_ids() {
+    let builtin_id = itb_core::builtin_level_ids()[0];
+    let dir = tempfile::tempdir().expect("temp dir");
+    write_level_file(
+        dir.path(),
+        "dup_builtin.json",
+        &external_level_value(builtin_id),
+    );
+    let error = load_level_catalog(Some(dir.path())).expect_err("builtin duplicate rejected");
+    let message = format!("{error:#}");
+    assert!(message.contains(&format!("duplicate level id {builtin_id}")));
+    assert!(message.contains("dup_builtin.json"));
+
+    let dir = tempfile::tempdir().expect("temp dir");
+    write_level_file(
+        dir.path(),
+        "a_first.json",
+        &external_level_value("dup_external"),
+    );
+    write_level_file(
+        dir.path(),
+        "b_second.json",
+        &external_level_value("dup_external"),
+    );
+    let error = load_level_catalog(Some(dir.path())).expect_err("external duplicate rejected");
+    let message = format!("{error:#}");
+    assert!(message.contains("duplicate level id dup_external"));
+    assert!(message.contains("b_second.json"));
+}
+
+#[tokio::test]
+async fn create_session_uses_level_catalog_and_sorted_available_ids() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    write_level_file(dir.path(), "zeta.json", &external_level_value("ext_zeta"));
+    write_level_file(dir.path(), "alpha.json", &external_level_value("ext_alpha"));
+    write_level_file(
+        dir.path(),
+        "three.json",
+        &three_mech_level_value("ext_three"),
+    );
+    let catalog = load_level_catalog(Some(dir.path())).expect("catalog loads");
+    let mut expected_available: Vec<String> = catalog.keys().cloned().collect();
+    expected_available.sort();
+    let state = Arc::new(AppState {
+        data_dir: dir.path().to_path_buf(),
+        levels: catalog,
+        sessions: Mutex::new(HashMap::new()),
+    });
+    let router = build_router(state);
+
+    let body = json!({"level_id": "missing_level", "model_name": "m", "seed": 1}).to_string();
+    let (status, value) = send(&router, Method::POST, "/api/v1/sessions", &[], &body).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(value["ok"], json!(false));
+    assert_eq!(value["event_seq"], json!(0));
+    assert_eq!(
+        value["error"],
+        json!(format!(
+            "unknown level: missing_level (available: {}) [event_seq=0]",
+            expected_available.join(", ")
+        ))
+    );
+
+    let body = json!({"level_id": "ext_alpha", "model_name": "m", "seed": 5}).to_string();
+    let (status, value) = send(&router, Method::POST, "/api/v1/sessions", &[], &body).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(value["ok"], json!(true));
+    assert_eq!(value["level_id"], json!("ext_alpha"));
+    assert_eq!(value["state"]["level_id"], json!("ext_alpha"));
+    let session_id = value["session_id"]
+        .as_str()
+        .expect("session id")
+        .to_string();
+    let (_, score) = send(
+        &router,
+        Method::GET,
+        &format!("/api/v1/sessions/{session_id}/score"),
+        &[],
+        "",
+    )
+    .await;
+    assert_eq!(score["level_id"], json!("ext_alpha"));
+    assert_eq!(score["mechs_alive"], json!(2));
+    assert_eq!(score["mechs_total"], json!(2));
+    assert_eq!(score["total_score"], json!(40));
+    assert_eq!(score["event_seq"], json!(0));
+
+    let body = json!({"level_id": "ext_three", "model_name": "m", "seed": 6}).to_string();
+    let (status, value) = send(&router, Method::POST, "/api/v1/sessions", &[], &body).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(value["level_id"], json!("ext_three"));
+    let session_id = value["session_id"]
+        .as_str()
+        .expect("session id")
+        .to_string();
+    let (_, score) = send(
+        &router,
+        Method::GET,
+        &format!("/api/v1/sessions/{session_id}/score"),
+        &[],
+        "",
+    )
+    .await;
+    assert_eq!(score["mechs_alive"], json!(3));
+    assert_eq!(score["mechs_total"], json!(3));
+    assert_eq!(score["total_score"], json!(45));
 }

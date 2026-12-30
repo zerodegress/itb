@@ -7,6 +7,7 @@ pub fn score_json(
     model_name: &str,
     seed: i64,
     state: &GameState,
+    mechs_total: u32,
     event_seq: u64,
     sim_calls: u32,
     illegal_calls: u32,
@@ -19,7 +20,11 @@ pub fn score_json(
         .flatten()
         .filter(|tile| **tile == Terrain::Building)
         .count() as u32;
-    let mechs_alive = state.units.iter().filter(|unit| unit.is_mech()).count() as u32;
+    let mechs_alive = state
+        .units
+        .iter()
+        .filter(|unit| unit.is_active_mech())
+        .count() as u32;
     let enemies_alive = state.units.iter().filter(|unit| unit.is_enemy()).count() as u32;
     let tags: Vec<String> = state
         .tags
@@ -51,7 +56,7 @@ pub fn score_json(
         "buildings_remaining": buildings,
         "buildings_total": buildings,
         "mechs_alive": mechs_alive,
-        "mechs_total": 2u32,
+        "mechs_total": mechs_total,
         "enemies_alive": enemies_alive,
         "tags": tags,
         "illegal_calls": illegal_calls,
@@ -75,7 +80,32 @@ pub fn score_json(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use itb_core::{apply_act, apply_end, builtin_level, new_game, ActRequest, Coord};
+    use itb_core::{
+        apply_act, apply_end, builtin_level, new_game, parse_level, ActRequest, Coord,
+    };
+
+    const THREE_MECH_LEVEL: &str = r#"{
+      "id": "test_three_mech",
+      "name": "Three Mech",
+      "max_turns": 1,
+      "grid_hp": 3,
+      "terrain": ["......", "......", "......", "......", "......", "......"],
+      "mechs": [
+        {"id": "mech_a", "kind": "mech_a", "pos": {"x": 0, "y": 0}},
+        {"id": "mech_b", "kind": "mech_b", "pos": {"x": 1, "y": 0}},
+        {"id": "mech_c", "kind": "mech_c", "pos": {"x": 2, "y": 0}}
+      ],
+      "enemies": [
+        {
+          "id": "bug_1",
+          "hp": 2,
+          "pos": {"x": 4, "y": 4},
+          "intents": [
+            {"order": 1, "kind": "melee", "damage": 1, "dir": "west"}
+          ]
+        }
+      ]
+    }"#;
 
     fn level() -> itb_core::Level {
         builtin_level("01_water_kill")
@@ -86,7 +116,7 @@ mod tests {
     #[test]
     fn score_for_playing_state_uses_formula_and_counters() {
         let state = new_game(&level()).expect("state builds");
-        let score = score_json("sess_x", "01_water_kill", "model", 42, &state, 7, 3, 2);
+        let score = score_json("sess_x", "01_water_kill", "model", 42, &state, 2, 7, 3, 2);
         assert_eq!(score["session_id"], json!("sess_x"));
         assert_eq!(score["level_id"], json!("01_water_kill"));
         assert_eq!(score["model_name"], json!("model"));
@@ -125,7 +155,7 @@ mod tests {
         };
         let after_act = apply_act(&state, &request).expect("act succeeds").state;
         let after_end = apply_end(&after_act).expect("end succeeds").state;
-        let score = score_json("sess_y", "01_water_kill", "model", 42, &after_end, 2, 0, 0);
+        let score = score_json("sess_y", "01_water_kill", "model", 42, &after_end, 2, 2, 0, 0);
         assert_eq!(score["status"], json!("WIN"));
         assert_eq!(score["win"], json!(true));
         assert_eq!(score["grid_hp"], json!(3));
@@ -142,9 +172,69 @@ mod tests {
     #[test]
     fn score_clamps_penalties_at_zero() {
         let state = new_game(&level()).expect("state builds");
-        let score = score_json("sess_z", "01_water_kill", "model", 1, &state, 9, 5, 20);
+        let score = score_json("sess_z", "01_water_kill", "model", 1, &state, 2, 9, 5, 20);
         assert_eq!(score["total_score"], json!(0));
         assert_eq!(score["score_breakdown"]["sim_penalty"], json!(10));
         assert_eq!(score["score_breakdown"]["illegal_penalty"], json!(100));
+    }
+
+    #[test]
+    fn score_counts_active_mechs_and_uses_actual_total() {
+        let level = parse_level(THREE_MECH_LEVEL).expect("level parses");
+        assert_eq!(level.effective_mechs().len(), 3);
+        let mut state = new_game(&level).expect("state builds");
+        assert_eq!(
+            state.units.iter().filter(|unit| unit.is_mech()).count(),
+            3
+        );
+        let score = score_json("sess_three", "test_three_mech", "model", 9, &state, 3, 1, 0, 0);
+        assert_eq!(score["mechs_alive"], json!(3));
+        assert_eq!(score["mechs_total"], json!(3));
+        assert_eq!(score["enemies_alive"], json!(1));
+        assert_eq!(score["total_score"], json!(45));
+        assert_eq!(
+            score["score_breakdown"],
+            json!({
+                "win_bonus": 0,
+                "grid_bonus": 30,
+                "mech_bonus": 15,
+                "tag_bonus": 0,
+                "sim_penalty": 0,
+                "illegal_penalty": 0
+            })
+        );
+
+        let mech_c = state
+            .units
+            .iter_mut()
+            .find(|unit| unit.id == "mech_c")
+            .expect("mech_c present");
+        mech_c.hp = 0;
+        mech_c.disabled = true;
+        let mech_b = state
+            .units
+            .iter_mut()
+            .find(|unit| unit.id == "mech_b")
+            .expect("mech_b present");
+        mech_b.hp = 0;
+        let score = score_json("sess_three", "test_three_mech", "model", 9, &state, 3, 2, 1, 1);
+        assert_eq!(score["mechs_alive"], json!(1));
+        assert_eq!(score["mechs_total"], json!(3));
+        assert_eq!(score["total_score"], json!(28));
+        assert_eq!(
+            score["score_breakdown"],
+            json!({
+                "win_bonus": 0,
+                "grid_bonus": 30,
+                "mech_bonus": 5,
+                "tag_bonus": 0,
+                "sim_penalty": 2,
+                "illegal_penalty": 5
+            })
+        );
+        assert_eq!(
+            score["score_breakdown"].as_object().expect("breakdown").len(),
+            6
+        );
     }
 }
