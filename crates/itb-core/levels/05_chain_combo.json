@@ -1,0 +1,40 @@
+{
+  "id": "05_chain_combo",
+  "name": "Chain Combo",
+  "max_turns": 1,
+  "grid_hp": 3,
+  "terrain": [
+    "......",
+    "......",
+    "......",
+    "......",
+    ".BW...",
+    "......"
+  ],
+  "mech_a": {
+    "x": 0,
+    "y": 3
+  },
+  "mech_b": {
+    "x": 2,
+    "y": 5
+  },
+  "enemies": [
+    {
+      "id": "bug_1",
+      "hp": 3,
+      "pos": {
+        "x": 1,
+        "y": 3
+      },
+      "intents": [
+        {
+          "order": 1,
+          "kind": "melee",
+          "damage": 1,
+          "dir": "south"
+        }
+      ]
+    }
+  ]
+}

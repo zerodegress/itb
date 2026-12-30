@@ -1,0 +1,40 @@
+{
+  "id": "04_body_block",
+  "name": "Body Block",
+  "max_turns": 1,
+  "grid_hp": 3,
+  "terrain": [
+    "......",
+    "B.....",
+    "B....M",
+    "B.....",
+    "......",
+    "......"
+  ],
+  "mech_a": {
+    "x": 1,
+    "y": 4
+  },
+  "mech_b": {
+    "x": 4,
+    "y": 5
+  },
+  "enemies": [
+    {
+      "id": "bug_1",
+      "hp": 5,
+      "pos": {
+        "x": 4,
+        "y": 2
+      },
+      "intents": [
+        {
+          "order": 1,
+          "kind": "projectile",
+          "damage": 2,
+          "dir": "west"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,40 @@
+{
+  "id": "01_water_kill",
+  "name": "Water Kill",
+  "max_turns": 1,
+  "grid_hp": 3,
+  "terrain": [
+    "......",
+    "......",
+    ".B....",
+    "..W...",
+    "......",
+    "......"
+  ],
+  "mech_a": {
+    "x": 2,
+    "y": 0
+  },
+  "mech_b": {
+    "x": 5,
+    "y": 5
+  },
+  "enemies": [
+    {
+      "id": "bug_1",
+      "hp": 3,
+      "pos": {
+        "x": 2,
+        "y": 2
+      },
+      "intents": [
+        {
+          "order": 1,
+          "kind": "melee",
+          "damage": 1,
+          "dir": "west"
+        }
+      ]
+    }
+  ]
+}
