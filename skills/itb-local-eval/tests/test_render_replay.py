@@ -31,6 +31,9 @@ PLACEHOLDER_TOKENS = (
     "__ITB_REPLAY_DATA__",
     "__ITB_REPLAY_CSS__",
     "__ITB_REPLAY_JS__",
+    "__ITB_REPLAY_DEMOS__",
+    "__ITB_REPLAY_ASSETS__",
+    "__ITB_REPLAY_THREE__",
 )
 
 COMPACT_STATUS_LEVEL_02 = """[TURN 1/1 | GRID_HP: 3/3 | STATUS: PLAYING]
@@ -218,6 +221,17 @@ def extract_title(html_text):
     if not match:
         raise AssertionError("title element not found")
     return match.group(1)
+
+
+def extract_json_script(html_text, script_id):
+    pattern = re.compile(
+        r'<script id="' + re.escape(script_id) + r'" type="application/json">(.*?)</script>',
+        re.DOTALL,
+    )
+    match = pattern.search(html_text)
+    if not match:
+        raise AssertionError(f"embedded {script_id} script not found")
+    return json.loads(match.group(1), parse_constant=reject_json_constant)
 
 
 def run_cli(argv):
@@ -714,16 +728,17 @@ class RenderHtmlTests(unittest.TestCase):
         self.assertIn('<script id="replay-data" type="application/json">', self.html)
         self.assertIsNone(EXTERNAL_ASSET_RE.search(self.html))
         self.assertNotIn("<link", self.html)
-        self.assertNotIn("fetch(", self.html)
         for suffix in ("replay_player.html", "replay_player.css", "replay_player.js"):
             asset_text = (render_replay.DEFAULT_TEMPLATE.parent / suffix).read_text(encoding="utf-8")
             self.assertNotIn("http://", asset_text)
             self.assertNotIn("https://", asset_text)
+            self.assertNotIn("fetch(", asset_text)
+            self.assertNotIn("XMLHttpRequest", asset_text)
 
     def test_embedded_payload_round_trips(self):
         self.assertEqual(extract_embedded_payload(self.html), self.payload)
         self.assertEqual(extract_title(self.html), "01_water_kill · demo-local-model")
-        self.assertEqual(self.html.count("</script>"), 2)
+        self.assertEqual(self.html.count("</script>"), 5)
 
     def test_title_is_html_escaped(self):
         malicious_title = '<script>alert("x") & "quoted"</script>'
@@ -735,7 +750,7 @@ class RenderHtmlTests(unittest.TestCase):
             "&lt;script&gt;alert(&quot;x&quot;) &amp; &quot;quoted&quot;&lt;/script&gt;",
         )
         self.assertEqual(extract_embedded_payload(html_text)["title"], malicious_title)
-        self.assertEqual(html_text.count("</script>"), 2)
+        self.assertEqual(html_text.count("</script>"), 5)
 
     def test_embedded_json_cannot_break_out_of_script(self):
         record = make_record(
@@ -745,7 +760,7 @@ class RenderHtmlTests(unittest.TestCase):
         )
         payload = render_replay.build_player_payload([record], title="</script><script>alert(1)</script>")
         html_text = render_replay.render_player_html(payload)
-        self.assertEqual(html_text.count("</script>"), 2)
+        self.assertEqual(html_text.count("</script>"), 5)
         self.assertNotIn("<script>window.__pwned", html_text)
         self.assertNotIn("\u2028", html_text)
         self.assertIn("\\u2028", html_text)
@@ -784,6 +799,100 @@ class RenderHtmlTests(unittest.TestCase):
             with self.assertRaises(render_replay.ReplayRenderError):
                 render_replay.render_player_html(self.payload, template_path=template)
 
+    def test_embedded_offline_runtime_assets_and_demos(self):
+        assets = extract_json_script(self.html, "voxel-assets")
+        self.assertEqual(set(assets), set(render_replay.REQUIRED_VOXEL_ASSETS))
+        for key, model in assets.items():
+            self.assertIsInstance(model["size"], list, key)
+            self.assertEqual(len(model["size"]), 3, key)
+            self.assertTrue(model["voxels"], key)
+            self.assertTrue(all(isinstance(voxel, list) and len(voxel) >= 4 for voxel in model["voxels"]), key)
+        demos = extract_json_script(self.html, "demo-data")
+        self.assertEqual(demos["schema_version"], 1)
+        self.assertEqual(
+            [scenario["id"] for scenario in demos["scenarios"]],
+            [
+                "01_water_kill",
+                "02_friendly_fire",
+                "03_artillery_split",
+                "04_body_block",
+                "05_chain_combo",
+            ],
+        )
+        for scenario in demos["scenarios"]:
+            payload = scenario["payload"]
+            self.assertTrue(scenario["title"].endswith("· 演示回放"))
+            self.assertGreaterEqual(len(payload["frames"]), 3)
+            self.assertGreaterEqual(len(payload["boards"]), 3)
+            self.assertEqual(payload["overview"]["level_id"], scenario["id"])
+            self.assertEqual(payload["overview"]["status"], "WIN")
+        self.assertIn("Copyright 2010-2021 Three.js Authors", self.html)
+        self.assertIn("THREE.InstancedMesh", self.html)
+
+    def test_single_file_contains_five_inline_script_blocks(self):
+        script_ids = re.findall(r'<script(?: id="([^"]+)")?[^>]*>', self.html)
+        self.assertEqual(len(script_ids), 5)
+        self.assertEqual(script_ids[:4], ["replay-data", "demo-data", "voxel-assets", ""])
+        self.assertEqual(self.html.count("</script>"), 5)
+
+    def test_invalid_offline_assets_demos_and_three_are_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            bad_assets = tmp_path / "bad_assets.json"
+            bad_assets.write_text('{"mech_a": {"size": [1, 1, 1], "voxels": [[0, 0, 0, 1]]}}', encoding="utf-8")
+            with self.assertRaisesRegex(render_replay.ReplayRenderError, "missing models"):
+                render_replay.render_player_html(self.payload, assets_path=bad_assets)
+            with self.assertRaisesRegex(render_replay.ReplayRenderError, "not found"):
+                render_replay.render_player_html(self.payload, assets_path=tmp_path / "absent.json")
+            malformed_assets = tmp_path / "malformed_assets.json"
+            malformed_assets.write_text("{", encoding="utf-8")
+            with self.assertRaisesRegex(render_replay.ReplayRenderError, "not valid JSON"):
+                render_replay.render_player_html(self.payload, assets_path=malformed_assets)
+            empty_demos = tmp_path / "empty_demos.json"
+            empty_demos.write_text('{"scenarios": []}', encoding="utf-8")
+            with self.assertRaisesRegex(render_replay.ReplayRenderError, "missing scenarios"):
+                render_replay.render_player_html(self.payload, demos_path=empty_demos)
+            unplayable = tmp_path / "unplayable_demos.json"
+            unplayable.write_text(
+                '{"scenarios": [{"id": "x", "title": "X", "payload": {"frames": []}}]}',
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(render_replay.ReplayRenderError, "no playable frames"):
+                render_replay.render_player_html(self.payload, demos_path=unplayable)
+            empty_three = tmp_path / "empty_three.js"
+            empty_three.write_text("   ", encoding="utf-8")
+            with self.assertRaisesRegex(render_replay.ReplayRenderError, "empty or invalid"):
+                render_replay.render_player_html(self.payload, three_path=empty_three)
+            closing_three = tmp_path / "closing_three.js"
+            closing_three.write_text("var THREE = {}; </script><script>alert(1)</script>", encoding="utf-8")
+            with self.assertRaisesRegex(render_replay.ReplayRenderError, "closing script tag"):
+                render_replay.render_player_html(self.payload, three_path=closing_three)
+
+    def test_demo_titles_cannot_break_out_of_script(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            demos = Path(tmp) / "demos.json"
+            demos.write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "scenarios": [
+                            {
+                                "id": "x",
+                                "title": "</script><script>window.__pwned = 1</script>",
+                                "payload": {"schema_version": 1, "title": "x", "frames": [{"stream": "pi"}]},
+                            }
+                        ],
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            html_text = render_replay.render_player_html(self.payload, demos_path=demos)
+            self.assertEqual(html_text.count("</script>"), 5)
+            self.assertNotIn("</script><script>window.__pwned", html_text)
+            embedded = extract_json_script(html_text, "demo-data")
+            self.assertEqual(embedded["scenarios"][0]["title"], "</script><script>window.__pwned = 1</script>")
+
     def test_custom_template_inlines_sibling_css_and_js(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
@@ -796,11 +905,75 @@ class RenderHtmlTests(unittest.TestCase):
             )
             (tmp_path / "custom.css").write_text("body{color:red}", encoding="utf-8")
             (tmp_path / "custom.js").write_text("window.__CUSTOM_REPLAY__=1;", encoding="utf-8")
-            html_text = render_replay.render_player_html(self.payload, template_path=template)
+            html_text = render_replay.render_player_html(
+                self.payload,
+                template_path=template,
+                assets_path=tmp_path / "missing_assets.json",
+                demos_path=tmp_path / "missing_demos.json",
+                three_path=tmp_path / "missing_three.js",
+            )
             self.assertIn("body{color:red}", html_text)
             self.assertIn("window.__CUSTOM_REPLAY__=1;", html_text)
             self.assertEqual(extract_embedded_payload(html_text), self.payload)
             self.assertEqual(extract_title(html_text), self.payload["title"])
+
+    def test_write_player_html_uses_custom_offline_bundles(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            template = tmp_path / "offline.html"
+            template.write_text(
+                '<html><head><title>__ITB_REPLAY_TITLE__</title><style>__ITB_REPLAY_CSS__</style></head>'
+                '<body><script id="replay-data" type="application/json">__ITB_REPLAY_DATA__</script>'
+                '<script id="demo-data" type="application/json">__ITB_REPLAY_DEMOS__</script>'
+                '<script id="voxel-assets" type="application/json">__ITB_REPLAY_ASSETS__</script>'
+                '<script>__ITB_REPLAY_THREE__</script><script>__ITB_REPLAY_JS__</script></body></html>',
+                encoding="utf-8",
+            )
+            (tmp_path / "offline.css").write_text("body{color:blue}", encoding="utf-8")
+            (tmp_path / "offline.js").write_text("window.__CUSTOM_OFFLINE__=1;", encoding="utf-8")
+            assets = {
+                key: {"size": [1, 1, 1], "voxels": [[0, 0, 0, 1]]}
+                for key in render_replay.REQUIRED_VOXEL_ASSETS
+            }
+            assets_path = tmp_path / "assets.json"
+            assets_path.write_text(json.dumps(assets), encoding="utf-8")
+            demos_path = tmp_path / "demos.json"
+            demos_path.write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "scenarios": [
+                            {
+                                "id": "custom_level",
+                                "title": "Custom Level · 演示回放",
+                                "payload": {"schema_version": 1, "title": "custom", "frames": [{"stream": "pi"}]},
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            three_path = tmp_path / "three.js"
+            three_path.write_text("window.THREE = { InstancedMesh: function () {} };", encoding="utf-8")
+            output = tmp_path / "out" / "custom.html"
+            summary = render_replay.write_player_html(
+                output,
+                self.records,
+                title="Written Offline Replay",
+                template_path=template,
+                assets_path=assets_path,
+                demos_path=demos_path,
+                three_path=three_path,
+            )
+            html_text = output.read_text(encoding="utf-8")
+            self.assertEqual(summary["title"], "Written Offline Replay")
+            self.assertEqual(summary["html_bytes"], len(html_text.encode("utf-8")))
+            self.assertIn("body{color:blue}", html_text)
+            self.assertIn("window.__CUSTOM_OFFLINE__=1;", html_text)
+            self.assertIn("window.THREE = { InstancedMesh: function () {} };", html_text)
+            self.assertEqual(extract_json_script(html_text, "voxel-assets"), assets)
+            self.assertEqual(extract_json_script(html_text, "demo-data")["scenarios"][0]["id"], "custom_level")
+            self.assertEqual(extract_embedded_payload(html_text)["title"], "Written Offline Replay")
 
     def test_write_player_html_creates_parent_and_returns_summary(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -817,6 +990,51 @@ class RenderHtmlTests(unittest.TestCase):
             html_text = output.read_text(encoding="utf-8")
             self.assertEqual(summary["html_bytes"], len(html_text.encode("utf-8")))
             self.assertEqual(extract_embedded_payload(html_text)["title"], "Written Replay")
+
+
+DEMO_LEVEL_IDS = (
+    "01_water_kill",
+    "02_friendly_fire",
+    "03_artillery_split",
+    "04_body_block",
+    "05_chain_combo",
+)
+
+
+class DemoFixtureTests(unittest.TestCase):
+    def test_every_builtin_level_has_a_playable_fixture(self):
+        for level_id in DEMO_LEVEL_IDS:
+            with self.subTest(level=level_id):
+                fixture = TESTS_DIR / "fixtures" / f"{level_id}_demo_replay.jsonl"
+                self.assertTrue(fixture.is_file(), str(fixture))
+                records, errors = render_replay.load_replay_records(fixture)
+                self.assertEqual(errors, [])
+                payload = render_replay.build_player_payload(records, title=f"{level_id} · 演示回放")
+                self.assertEqual(payload["overview"]["level_id"], level_id)
+                self.assertEqual(payload["overview"]["status"], "WIN")
+                self.assertGreaterEqual(len(payload["frames"]), 3)
+                self.assertGreaterEqual(len(payload["boards"]), 3)
+                serialized = json.dumps(payload, ensure_ascii=False)
+                for needle in ("/home/", "/Users/", ".scratch", "engine_events_path", "pi_session_path"):
+                    self.assertNotIn(needle, serialized)
+                html_text = render_replay.render_player_html(payload)
+                self.assertEqual(html_text.count("</script>"), 5)
+                self.assertEqual(extract_embedded_payload(html_text), payload)
+
+    def test_demo_bundle_matches_builtin_levels_and_is_sanitized(self):
+        bundle = render_replay._load_demo_bundle(render_replay.DEFAULT_DEMOS)
+        self.assertEqual(bundle["schema_version"], 1)
+        self.assertEqual([scenario["id"] for scenario in bundle["scenarios"]], list(DEMO_LEVEL_IDS))
+        for scenario in bundle["scenarios"]:
+            self.assertEqual(scenario["title"], f"{scenario['id']} · 演示回放")
+            payload = scenario["payload"]
+            self.assertEqual(payload["overview"]["level_id"], scenario["id"])
+            self.assertEqual(payload["overview"]["status"], "WIN")
+            self.assertTrue(payload["frames"])
+            self.assertTrue(payload["boards"])
+        serialized = json.dumps(bundle, ensure_ascii=False)
+        for needle in ("/home/", "/Users/", ".scratch", "engine_events_path", "pi_session_path"):
+            self.assertNotIn(needle, serialized)
 
 
 class CliTests(unittest.TestCase):
