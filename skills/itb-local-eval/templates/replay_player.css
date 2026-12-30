@@ -796,3 +796,42 @@ body.is-recording .stage-empty { display: none !important; }
   .detail-drawer, .hud-card, .thought-bubble { transition: none; }
   .badge-popup { animation-duration: 1.2s; }
 }
+.tag-chip.tag-spawn {
+  color: #e9d5ff;
+  background: rgba(168, 85, 247, 0.18);
+  border-color: rgba(192, 132, 252, 0.45);
+}
+.roster-section {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(30, 41, 59, 0.8);
+}
+.roster-section-title {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--muted);
+  margin-bottom: 4px;
+}
+.roster-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.roster-chip {
+  font-size: 10px;
+  line-height: 1.4;
+  color: #cbd5e1;
+  background: rgba(51, 65, 85, 0.45);
+  border: 1px solid rgba(100, 116, 139, 0.45);
+  border-radius: 4px;
+  padding: 1px 5px;
+  word-break: break-word;
+}
+.roster-unit.disabled {
+  opacity: 0.62;
+  border-style: dashed;
+}
+#hud-phase {
+  margin-left: auto;
+  margin-right: 6px;
+}

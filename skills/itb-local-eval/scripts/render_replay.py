@@ -35,17 +35,59 @@ REQUIRED_VOXEL_ASSETS = (
     "vfx_water_splash",
 )
 COMPACT_HEADER_RE = re.compile(
-    r"^\[TURN (\d+)/(\d+) \| GRID_HP: (\d+)/(\d+) \| STATUS: ([A-Z_]+)\]$"
+    r"^\[TURN (\d+)/(\d+) \| GRID_HP: (\d+)/(\d+) \| STATUS: ([A-Z_]+)(?: \| PHASE: ([A-Z_]+))?\]$"
 )
 COMPACT_TERRAIN_RE = re.compile(r"^TERRAIN: (.+)$")
 COMPACT_MECH_RE = re.compile(
-    r"^- (.+?) \((Punch|Artillery), HP=(\d+)(?:/(\d+))?, Move=\d+\) at \((\d+),(\d+)\) \[(READY|ACTED)\]$"
+    r"^- (.+?) \(([^(),]+), HP=(\d+)(?:/(\d+))?, Move=(\d+)\) at \((\d+),(\d+)\) \[([A-Z_]+)\](.*)$"
 )
 COMPACT_ENEMY_RE = re.compile(
-    r"^(\d+)\. (.+?) \((Melee|Projectile), HP=(\d+)(?:/(\d+))?, Dmg=(\d+)\) at \((\d+),(\d+)\) -> Intent: (.+) \[(SAFE|THREAT: [A-Z]+!)\]$"
+    r"^(\d+)\. (.+?) \(([^(),]+), HP=(\d+)(?:/(\d+))?, Dmg=(-?\d+)\) at \((\d+),(\d+)\)(?: EnemyKind=([A-Za-z0-9_]+))? -> Intent: (.+) \[(SAFE|THREAT: [A-Z]+!)\](.*)$"
 )
 COMPACT_COORD_RE = re.compile(r"\((\d+),(\d+)\)")
 COMPACT_EVENT_SEQ_RE = re.compile(r"^\[event_seq=\d+\]$")
+COMPACT_BUILDING_HP_RE = re.compile(r"\((\d+),(\d+)\)=(\d+)")
+COMPACT_BURROW_RE = re.compile(r"\((\d+),(\d+)\):([A-Za-z0-9_]+)")
+COMPACT_AIRSTRIKE_RE = re.compile(
+    r"^turn\s+(\d+)\s+Airstrike\[(.*?)\]\s+Dmg=(\d+)(\s+LETHAL)?$"
+)
+COMPACT_TIDAL_RE = re.compile(
+    r"^turn\s+(\d+)\s+TidalWave\[\s*(Row|Column)\s+(\d+)\s*\]$"
+)
+COMPACT_ARTILLERY_TARGET_RE = re.compile(
+    r"^Artillery target \((-?\d+),(-?\d+)\)( \(push\))?$"
+)
+
+WEAPON_LABELS = {
+    "punch": ("Punch", "punch"),
+    "cannon": ("Cannon", "cannon"),
+    "artillery": ("Artillery", "artillery"),
+    "grapple": ("Grapple", "grapple"),
+    "swap": ("Swap", "swap"),
+    "laser": ("Laser", "laser"),
+    "smoke_pulse": ("SmokePulse", "smoke_pulse"),
+    "smokepulse": ("SmokePulse", "smoke_pulse"),
+}
+ENEMY_KIND_LABELS = {
+    "meleebug": "melee_bug",
+    "melee_bug": "melee_bug",
+    "spitter": "spitter",
+    "artillerybug": "artillery_bug",
+    "artillery_bug": "artillery_bug",
+    "webber": "webber",
+}
+TERRAIN_LABELS = {
+    "Water": "water",
+    "Mountain": "mountain",
+    "Building": "building",
+    "Forest": "forest",
+    "Cracked": "cracked",
+    "CrackedMountain": "cracked_mountain",
+    "Chasm": "chasm",
+}
+STATUS_ORDER = ["SHIELD", "FROZEN", "ON_FIRE", "ACID", "WEBBED"]
+TRAIT_ORDER = ["flying", "armor"]
+TILE_STATUS_LABELS = {"Smoke": "SMOKE", "Fire": "FIRE", "Acid": "ACID"}
 
 
 class ReplayRenderError(Exception):
@@ -97,31 +139,236 @@ def _looks_like_board(state: Any) -> bool:
 
 
 def _parse_compact_terrain(text: str) -> list[list[str]] | None:
-    terrain = [["plain" for _ in range(6)] for _ in range(6)]
-    if text == "none":
+    terrain = [['plain' for _ in range(6)] for _ in range(6)]
+    if text == 'none':
         return terrain
-    labels = {"Water": "water", "Mountain": "mountain", "Building": "building"}
+    labels = TERRAIN_LABELS
     seen: set[str] = set()
-    for chunk in text.split(" | "):
-        if "=" not in chunk:
+    for chunk in text.split(' | '):
+        if '=' not in chunk:
             return None
-        label, values = chunk.split("=", 1)
+        label, values = chunk.split('=', 1)
         key = labels.get(label.strip())
         if key is None or key in seen:
             return None
         seen.add(key)
-        leftover = COMPACT_COORD_RE.sub("", values).replace(",", "").strip()
-        if leftover:
+        coords = _parse_compact_coord_sequence(values)
+        if not coords:
             return None
-        matches = list(COMPACT_COORD_RE.finditer(values))
-        if not matches:
-            return None
-        for match in matches:
-            x, y = int(match.group(1)), int(match.group(2))
-            if not (0 <= x < 6 and 0 <= y < 6):
-                return None
+        for x, y in coords:
             terrain[x][y] = key
     return terrain
+
+
+def _parse_compact_coord_sequence(values: str) -> list[tuple[int, int]] | None:
+    leftover = COMPACT_COORD_RE.sub('', values).replace(',', '').strip()
+    if leftover:
+        return None
+    coords: list[tuple[int, int]] = []
+    for match in COMPACT_COORD_RE.finditer(values):
+        x, y = int(match.group(1)), int(match.group(2))
+        if not (0 <= x < 6 and 0 <= y < 6):
+            return None
+        coords.append((x, y))
+    return coords
+
+
+def _normalize_weapon_label(label: str) -> tuple[str, str]:
+    key = label.strip().lower().replace('-', '_').replace(' ', '_')
+    if key in WEAPON_LABELS:
+        return WEAPON_LABELS[key]
+    snake = re.sub(r'(?<!^)(?=[A-Z])', '_', label.strip()).lower()
+    snake = snake.replace('-', '_').replace(' ', '_')
+    return label.strip(), snake
+
+
+def _mech_kind_for_weapon(unit_id: str, weapon_label: str) -> str:
+    if weapon_label == 'Punch':
+        return 'mech_a'
+    if weapon_label == 'Artillery':
+        return 'mech_b'
+    if weapon_label == 'Cannon':
+        return 'mech_c'
+    lowered = unit_id.lower()
+    if lowered.endswith('_a'):
+        return 'mech_a'
+    if lowered.endswith('_b'):
+        return 'mech_b'
+    if lowered.endswith('_c'):
+        return 'mech_c'
+    return 'mech_c'
+
+
+def _parse_traits(raw: str) -> list[str] | None:
+    parts = [part.strip() for part in raw.split(',')]
+    if not parts or any(not part for part in parts):
+        return None
+    values: set[str] = set()
+    for part in parts:
+        key = part.lower().replace('_', '')
+        if key == 'flying':
+            values.add('flying')
+        elif key == 'armor':
+            values.add('armor')
+        else:
+            values.add(part.lower())
+    return sorted(values, key=lambda item: (TRAIT_ORDER.index(item) if item in TRAIT_ORDER else len(TRAIT_ORDER), item))
+
+
+def _parse_statuses(raw: str) -> list[str] | None:
+    parts = [part.strip() for part in raw.split(',')]
+    if not parts or any(not part for part in parts):
+        return None
+    values: set[str] = set()
+    for part in parts:
+        key = part.upper().replace(' ', '_')
+        if key == 'ONFIRE':
+            key = 'ON_FIRE'
+        if key not in STATUS_ORDER:
+            return None
+        values.add(key)
+    return sorted(values, key=lambda item: STATUS_ORDER.index(item))
+
+
+def _parse_unit_suffix_tokens(text: str, *, allow_submerged: bool) -> tuple[bool, list[str], list[str]] | None:
+    remaining = text
+    submerged = False
+    traits: list[str] = []
+    statuses: list[str] = []
+    if allow_submerged and remaining.startswith(' [SUBMERGED]'):
+        submerged = True
+        remaining = remaining[len(' [SUBMERGED]'):]
+    if remaining.startswith(' [Traits: '):
+        end = remaining.find(']')
+        if end < 0:
+            return None
+        traits = _parse_traits(remaining[len(' [Traits: '):end])
+        if traits is None:
+            return None
+        remaining = remaining[end + 1:]
+    if remaining.startswith(' [Status: '):
+        end = remaining.find(']')
+        if end < 0:
+            return None
+        statuses = _parse_statuses(remaining[len(' [Status: '):end])
+        if statuses is None:
+            return None
+        remaining = remaining[end + 1:]
+    if remaining:
+        return None
+    return submerged, traits, statuses
+
+
+def _canonical_enemy_kind(token: str) -> str:
+    key = token.strip().lower().replace('_', '')
+    if key in ENEMY_KIND_LABELS:
+        return ENEMY_KIND_LABELS[key]
+    lowered = token.strip().lower()
+    if lowered in ENEMY_KIND_LABELS:
+        return ENEMY_KIND_LABELS[lowered]
+    return lowered
+
+
+def _direction_between(px: int, py: int, tx: int, ty: int) -> str:
+    dx = tx - px
+    dy = ty - py
+    if dx == 0 and dy < 0:
+        return 'north'
+    if dx == 0 and dy > 0:
+        return 'south'
+    if dy == 0 and dx > 0:
+        return 'east'
+    if dy == 0 and dx < 0:
+        return 'west'
+    return 'north'
+
+
+def _parse_compact_buildings_hp(text: str) -> dict[str, int] | None:
+    leftover = COMPACT_BUILDING_HP_RE.sub('', text).replace(',', '').strip()
+    if leftover:
+        return None
+    matches = list(COMPACT_BUILDING_HP_RE.finditer(text))
+    if not matches:
+        return None
+    output: dict[str, int] = {}
+    for match in matches:
+        x, y, hp = int(match.group(1)), int(match.group(2)), int(match.group(3))
+        if not (0 <= x < 6 and 0 <= y < 6) or hp < 1:
+            return None
+        key = f'{x},{y}'
+        if key in output:
+            return None
+        output[key] = hp
+    return output
+
+
+def _parse_compact_tile_status(text: str) -> dict[str, list[str]] | None:
+    collected: dict[str, set[str]] = {}
+    seen: set[str] = set()
+    for chunk in text.split(' | '):
+        if '=' not in chunk:
+            return None
+        label, values = chunk.split('=', 1)
+        status = TILE_STATUS_LABELS.get(label.strip())
+        if status is None or status in seen:
+            return None
+        seen.add(status)
+        coords = _parse_compact_coord_sequence(values)
+        if not coords:
+            return None
+        for x, y in coords:
+            collected.setdefault(f'{x},{y}', set()).add(status)
+    order = ['SMOKE', 'FIRE', 'ACID']
+    return {key: sorted(values, key=lambda item: order.index(item)) for key, values in collected.items()}
+
+
+def _parse_compact_deploy_zone(text: str) -> list[dict[str, int]] | None:
+    if text.strip() == '(none)':
+        return []
+    coords = _parse_compact_coord_sequence(text)
+    if not coords:
+        return None
+    return [{'x': x, 'y': y} for x, y in coords]
+
+
+def _parse_compact_active_burrows(text: str) -> list[dict[str, Any]] | None:
+    leftover = COMPACT_BURROW_RE.sub('', text).replace(',', '').strip()
+    if leftover:
+        return None
+    matches = list(COMPACT_BURROW_RE.finditer(text))
+    if not matches:
+        return None
+    output: list[dict[str, Any]] = []
+    for match in matches:
+        x, y = int(match.group(1)), int(match.group(2))
+        if not (0 <= x < 6 and 0 <= y < 6):
+            return None
+        output.append({'pos': {'x': x, 'y': y}, 'enemy_kind': _canonical_enemy_kind(match.group(3))})
+    return output
+
+
+def _parse_compact_hazard_preview(text: str) -> list[dict[str, Any]] | None:
+    items = [item.strip() for item in text.split(';')]
+    if not items or any(not item for item in items):
+        return None
+    hazards: list[dict[str, Any]] = []
+    for item in items:
+        airstrike = COMPACT_AIRSTRIKE_RE.match(item)
+        if airstrike is not None:
+            targets = _parse_compact_coord_sequence(airstrike.group(2))
+            if not targets:
+                return None
+            hazards.append({'kind': 'airstrike', 'turn': int(airstrike.group(1)), 'targets': [{'x': x, 'y': y} for x, y in targets], 'damage': int(airstrike.group(3)), 'lethal': airstrike.group(4) is not None})
+            continue
+        tidal = COMPACT_TIDAL_RE.match(item)
+        if tidal is not None:
+            index = int(tidal.group(3))
+            if index >= 6:
+                return None
+            hazards.append({'kind': 'tidal_wave', 'turn': int(tidal.group(1)), 'axis': tidal.group(2).lower(), 'index': index})
+            continue
+        return None
+    return hazards
 
 
 def _parse_compact_status(output: str) -> dict[str, Any] | None:
@@ -137,96 +384,187 @@ def _parse_compact_status_impl(output: str) -> dict[str, Any] | None:
         return None
     header = COMPACT_HEADER_RE.match(lines[0])
     terrain_match = COMPACT_TERRAIN_RE.match(lines[1])
-    if header is None or terrain_match is None or lines[2] != "MECHS:":
-        return None
-    try:
-        enemy_index = lines.index("ENEMIES (resolve in order):", 3)
-    except ValueError:
-        return None
-    if enemy_index <= 3:
+    if header is None or terrain_match is None:
         return None
     terrain = _parse_compact_terrain(terrain_match.group(1))
     if terrain is None:
         return None
-    mech_lines = lines[3:enemy_index]
-    enemy_lines = lines[enemy_index + 1 :]
+    try:
+        mechs_index = lines.index('MECHS:', 2)
+    except ValueError:
+        return None
+    if mechs_index <= 1:
+        return None
+    optional_prefixes = {
+        'BUILDINGS_HP: ': 'buildings_hp',
+        'TILE STATUS: ': 'tile_status',
+        'DEPLOY ZONE: ': 'deploy_zone',
+        'ACTIVE BURROWS: ': 'active_burrows',
+        'HAZARD PREVIEW: ': 'hazard_preview',
+    }
+    optional: dict[str, str] = {}
+    for line in lines[2:mechs_index]:
+        matched = False
+        for prefix, key in optional_prefixes.items():
+            if line.startswith(prefix):
+                if key in optional:
+                    return None
+                optional[key] = line[len(prefix):].strip()
+                matched = True
+                break
+        if not matched:
+            return None
+    try:
+        enemy_index = lines.index('ENEMIES (resolve in order):', mechs_index + 1)
+    except ValueError:
+        return None
+    mech_lines = lines[mechs_index + 1:enemy_index]
+    enemy_lines = lines[enemy_index + 1:]
     if enemy_lines and COMPACT_EVENT_SEQ_RE.match(enemy_lines[-1]):
         enemy_lines = enemy_lines[:-1]
     if not mech_lines or not enemy_lines:
         return None
-    turn, max_turns, grid_hp, grid_hp_max, status = header.groups()
+    turn, max_turns, grid_hp, grid_hp_max, status, phase_text = header.groups()
     units: list[dict[str, Any]] = []
     for line in mech_lines:
-        if line == "- none":
+        if line == '- none':
             continue
         match = COMPACT_MECH_RE.match(line)
         if match is None:
             return None
-        unit_id, weapon, hp_text, max_hp_text, x_text, y_text, marker = match.groups()
+        unit_id, weapon_label, hp_text, max_hp_text, _move_text, x_text, y_text, marker, trailing = match.groups()
         hp = int(hp_text)
         max_hp = int(max_hp_text) if max_hp_text is not None else hp
         x, y = int(x_text), int(y_text)
         if max_hp <= 0 or hp < 0 or hp > max_hp or not (0 <= x < 6 and 0 <= y < 6):
             return None
-        units.append(
-            {
-                "id": unit_id,
-                "side": "mech",
-                "kind": "mech_a" if weapon == "Punch" else "mech_b",
-                "hp": hp,
-                "max_hp": max_hp,
-                "pos": {"x": x, "y": y},
-                "acted": marker == "ACTED",
-                "intent": None,
-            }
-        )
+        if marker not in {'READY', 'ACTED', 'MOVED', 'DISABLED', 'DEPLOYING'}:
+            return None
+        suffix = _parse_unit_suffix_tokens(trailing, allow_submerged=True)
+        if suffix is None:
+            return None
+        submerged, traits, statuses = suffix
+        canonical_label, weapon_snake = _normalize_weapon_label(weapon_label)
+        unit: dict[str, Any] = {
+            'id': unit_id,
+            'side': 'mech',
+            'kind': _mech_kind_for_weapon(unit_id, canonical_label),
+            'hp': hp,
+            'max_hp': max_hp,
+            'pos': {'x': x, 'y': y},
+            'acted': marker in {'ACTED', 'DISABLED'},
+            'intent': None,
+        }
+        if marker == 'MOVED':
+            unit['moved'] = True
+        if marker == 'DISABLED':
+            unit['disabled'] = True
+        if submerged:
+            unit['submerged'] = True
+        if traits:
+            unit['traits'] = traits
+        if statuses:
+            unit['statuses'] = statuses
+        if weapon_snake not in {'punch', 'artillery'}:
+            unit['weapon'] = weapon_snake
+        units.append(unit)
     for line in enemy_lines:
-        if line == "- none":
+        if line == '- none':
             continue
         match = COMPACT_ENEMY_RE.match(line)
         if match is None:
             return None
-        order_text, unit_id, kind_text, hp_text, max_hp_text, damage_text, x_text, y_text, description, _threat = match.groups()
+        order_text, unit_id, kind_text, hp_text, max_hp_text, damage_text, x_text, y_text, enemy_kind_text, description, _threat, trailing = match.groups()
         hp = int(hp_text)
         max_hp = int(max_hp_text) if max_hp_text is not None else hp
         x, y = int(x_text), int(y_text)
         if max_hp <= 0 or hp < 0 or hp > max_hp or not (0 <= x < 6 and 0 <= y < 6):
             return None
+        kind_norm = kind_text.strip().lower()
+        if kind_norm not in {'melee', 'projectile', 'artillery'}:
+            return None
+        suffix = _parse_unit_suffix_tokens(trailing, allow_submerged=False)
+        if suffix is None:
+            return None
+        _submerged, traits, statuses = suffix
         intent: dict[str, Any] | None = None
-        if description != "none":
-            direction = description.split(" ", 1)[0].lower()
-            if direction not in {"north", "east", "south", "west"}:
-                return None
-            intent = {
-                "order": int(order_text),
-                "kind": "projectile" if kind_text == "Projectile" else "melee",
-                "damage": int(damage_text),
-                "dir": direction,
-            }
-        units.append(
-            {
-                "id": unit_id,
-                "side": "enemy",
-                "kind": "enemy",
-                "hp": hp,
-                "max_hp": max_hp,
-                "pos": {"x": x, "y": y},
-                "acted": False,
-                "intent": intent,
-            }
-        )
-    state = {
-        "turn": int(turn),
-        "max_turns": int(max_turns),
-        "grid_hp": int(grid_hp),
-        "grid_hp_max": int(grid_hp_max),
-        "status": status,
-        "tags": [],
-        "terrain": terrain,
-        "units": units,
+        if description != 'none':
+            if description.startswith('Artillery'):
+                if description == 'Artillery (no target)':
+                    intent = {'order': int(order_text), 'kind': 'artillery', 'damage': int(damage_text), 'dir': 'north'}
+                else:
+                    artillery = COMPACT_ARTILLERY_TARGET_RE.match(description)
+                    if artillery is None:
+                        return None
+                    tx, ty = int(artillery.group(1)), int(artillery.group(2))
+                    if not (0 <= tx < 6 and 0 <= ty < 6):
+                        return None
+                    intent = {'order': int(order_text), 'kind': 'artillery', 'damage': int(damage_text), 'dir': _direction_between(x, y, tx, ty), 'target': {'x': tx, 'y': ty}}
+                    if artillery.group(3) or ' (push)' in description:
+                        intent['push'] = True
+            else:
+                direction = description.split(' ', 1)[0].lower()
+                if direction not in {'north', 'east', 'south', 'west'}:
+                    return None
+                intent = {'order': int(order_text), 'kind': kind_norm, 'damage': int(damage_text), 'dir': direction}
+        unit = {
+            'id': unit_id,
+            'side': 'enemy',
+            'kind': 'enemy',
+            'hp': hp,
+            'max_hp': max_hp,
+            'pos': {'x': x, 'y': y},
+            'acted': False,
+            'intent': intent,
+        }
+        if enemy_kind_text:
+            unit['enemy_kind'] = _canonical_enemy_kind(enemy_kind_text)
+        if traits:
+            unit['traits'] = traits
+        if statuses:
+            unit['statuses'] = statuses
+        units.append(unit)
+    state: dict[str, Any] = {
+        'turn': int(turn),
+        'max_turns': int(max_turns),
+        'grid_hp': int(grid_hp),
+        'grid_hp_max': int(grid_hp_max),
+        'status': status,
+        'tags': [],
+        'terrain': terrain,
+        'units': units,
     }
+    if phase_text:
+        phase = phase_text.upper()
+        if phase not in {'DEPLOYING', 'COMBAT'}:
+            return None
+        state['phase'] = phase
+    if 'buildings_hp' in optional:
+        building_hp = _parse_compact_buildings_hp(optional['buildings_hp'])
+        if building_hp is None:
+            return None
+        state['building_hp'] = building_hp
+    if 'tile_status' in optional:
+        tile_statuses = _parse_compact_tile_status(optional['tile_status'])
+        if tile_statuses is None:
+            return None
+        state['tile_statuses'] = tile_statuses
+    if 'deploy_zone' in optional:
+        deploy_zone = _parse_compact_deploy_zone(optional['deploy_zone'])
+        if deploy_zone is None:
+            return None
+        state['deploy_zone'] = deploy_zone
+    if 'active_burrows' in optional:
+        active_spawns = _parse_compact_active_burrows(optional['active_burrows'])
+        if active_spawns is None:
+            return None
+        state['active_spawns'] = active_spawns
+    if 'hazard_preview' in optional:
+        pending_hazards = _parse_compact_hazard_preview(optional['hazard_preview'])
+        if pending_hazards is None:
+            return None
+        state['pending_hazards'] = pending_hazards
     return state if _looks_like_board(state) else None
-
 
 def _action_parts(payload: dict[str, Any]) -> list[str]:
     parts: list[str] = []
@@ -236,6 +574,8 @@ def _action_parts(payload: dict[str, Any]) -> list[str]:
         parts.append(f"move {move}")
     if attack is not None:
         parts.append(f"attack {attack}")
+    if payload.get("repair"):
+        parts.append("repair")
     return parts
 
 
@@ -245,6 +585,18 @@ def _action_text(payload: dict[str, Any]) -> str:
     if not parts:
         parts = ["no action specified"]
     return " · ".join([part for part in [unit, *parts] if part])
+
+
+def _placements_text(value: Any) -> str:
+    placements = _as_dict(value)
+    parts: list[str] = []
+    for unit_id in sorted(placements.keys(), key=lambda item: str(item)):
+        pos = _coord(placements[unit_id])
+        if pos is not None:
+            parts.append(f"{unit_id}={pos}")
+        else:
+            parts.append(str(unit_id))
+    return ", ".join(parts)
 
 
 def _engine_label_subtitle(event_type: str, payload: dict[str, Any]) -> tuple[str, str]:
@@ -259,6 +611,12 @@ def _engine_label_subtitle(event_type: str, payload: dict[str, Any]) -> tuple[st
     if event_type == "end":
         outcome = _text(payload.get("outcome"))
         return "END · turn", f"outcome {outcome}" if outcome else "turn resolved"
+    if event_type == "undo":
+        label = f"UNDO · {unit}" if unit else "UNDO"
+        return label, "move undone"
+    if event_type == "deploy":
+        summary = _placements_text(payload.get("placements"))
+        return "DEPLOY", summary or "deploy positions"
     if event_type == "error":
         endpoint = _text(payload.get("endpoint"))
         label = f"ERROR · {endpoint}" if endpoint else "ERROR"
@@ -383,8 +741,24 @@ def _build_overview(
                     collected.append(tag)
         tags = collected
     units = [_as_dict(unit) for unit in _as_list(latest_state.get("units"))]
-    mechs_alive_fallback = sum(1 for unit in units if unit.get("side") == "mech")
+    mechs_alive_fallback = sum(
+        1
+        for unit in units
+        if unit.get("side") == "mech"
+        and not unit.get("disabled")
+        and (not _is_int(unit.get("hp")) or unit.get("hp") > 0)
+    )
     enemies_alive_fallback = sum(1 for unit in units if unit.get("side") == "enemy")
+    mech_ids: set[str] = set()
+    for board in boards:
+        board_state = _as_dict(_as_dict(board).get("state"))
+        for unit in _as_list(board_state.get("units")):
+            entry = _as_dict(unit)
+            if entry.get("side") == "mech":
+                uid = _text(entry.get("id"))
+                if uid:
+                    mech_ids.add(uid)
+    mechs_total_fallback = len(mech_ids) if mech_ids else mechs_alive_fallback
     status = _text(score.get("status")) or _text(latest_state.get("status")) or "UNKNOWN"
     win = score.get("win") if isinstance(score.get("win"), bool) else status == "WIN"
     def pick(source: dict[str, Any], key: str, fallback: Any = None) -> Any:
@@ -393,7 +767,7 @@ def _build_overview(
     grid_hp = score.get("grid_hp") if _is_int(score.get("grid_hp")) else latest_state.get("grid_hp")
     grid_hp_max = score.get("grid_hp_max") if _is_int(score.get("grid_hp_max")) else latest_state.get("grid_hp_max")
     mechs_alive = score.get("mechs_alive") if _is_int(score.get("mechs_alive")) else mechs_alive_fallback
-    mechs_total = score.get("mechs_total") if _is_int(score.get("mechs_total")) else mechs_alive_fallback
+    mechs_total = score.get("mechs_total") if _is_int(score.get("mechs_total")) else mechs_total_fallback
     enemies_alive = score.get("enemies_alive") if _is_int(score.get("enemies_alive")) else enemies_alive_fallback
     total_score = score.get("total_score") if _is_int(score.get("total_score")) else None
     turns_used = score.get("turns_used") if _is_int(score.get("turns_used")) else latest_state.get("turn")

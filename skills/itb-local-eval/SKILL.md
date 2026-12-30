@@ -1,7 +1,7 @@
 ---
 name: itb-local-eval
 description: >-
-  Evaluate a local LLM on all 5 built-in ITB tactical endgame levels by
+  Evaluate a local LLM on all 9 built-in ITB tactical levels by
   orchestrating the host itb-daemon, Debian-based smolvm sandboxes, the pi
   agent harness, L3 host circuit breakers, dual-stream replay merging,
   self-contained HTML replay rendering, and structured Markdown/JSON reporting.
@@ -11,13 +11,17 @@ description: >-
 
 # `itb-local-eval` — Local Small LLM Tactical Evaluation Skill
 
-This skill automates benchmarking locally hosted LLMs (Ollama, llama.cpp, vLLM, LM Studio, or any OpenAI/Anthropic-compatible inference server) across all 5 built-in `itb` tactical endgame puzzles to measure tactical planning, tool calling, and instruction following:
+This skill automates benchmarking locally hosted LLMs (Ollama, llama.cpp, vLLM, LM Studio, or any OpenAI/Anthropic-compatible inference server) across all 9 built-in `itb` tactical puzzles to measure tactical planning, tool calling, and instruction following:
 
 1. `01_water_kill` (push enemy into water)
 2. `02_friendly_fire` (redirect enemy attack onto another enemy)
 3. `03_artillery_split` (multi-save via Artillery shockwave)
 4. `04_body_block` (shield a building with a mech)
 5. `05_chain_combo` (two-mech displacement + kill chain)
+6. `06_spawn_block` (spawn-block a burrow with a mech)
+7. `07_web_and_smoke` (Webber, SmokePulse, smoke control and web clearing)
+8. `08_fire_acid_chain` (Forest ignition, Acid, destructible blocker opening a Laser line, Armor, Grapple/Laser)
+9. `09_three_mech_defense` (Punch+Cannon+Artillery deployment with Flying enemies, ArtilleryBug, Airstrike and TidalWave)
 
 ## Directory Structure
 
@@ -29,7 +33,7 @@ skills/itb-local-eval/
 │   ├── replay_player.html            # Self-contained 3D player shell with placeholders
 │   ├── replay_player.css             # Player styles
 │   ├── replay_player.js              # Player behavior, voxel animation, and canvas recording
-│   ├── demo_replays.json             # Built-in demo payloads for all 5 levels
+│   ├── demo_replays.json             # Built-in demo payloads for five showcase levels
 │   └── vendor/three.min.js           # Offline three.js r128 runtime (MIT)
 ├── assets/                           # Voxel model exports shared by the replay player
 │   ├── json/all_assets.json          # Inlined by render_replay.py
@@ -42,7 +46,7 @@ skills/itb-local-eval/
 │   └── render_replay.py              # replay.jsonl -> self-contained HTML replay player
 └── tests/
     ├── fixtures/*_replay.jsonl        # Sanitized merged replay fixtures for all 5 levels
-    └── test_render_replay.py         # Payload, offline assets, HTML safety, and CLI tests for the player
+    └── test_render_replay.py         # Payload, multiturn format/state, offline assets, HTML safety, and CLI tests for the player
 ```
 
 ## Architecture & Three-Layer Circuit Breakers
@@ -66,7 +70,7 @@ Host (Linux + KVM)
   - `idle_timeout` (default `90s`): Triggers when neither `event_seq` nor sandbox logs advance.
   - `post_terminal_grace` (default `20s`): Once the game reaches `WIN`, `LOSE`, or `CIRCUIT_BROKEN`, cleanly terminates the sandbox if the model fails to exit `pi`, preserving the final score and logs.
   - `output_limit` (default `4 MiB`): Caps runaway stdout/stderr flooding.
-  - `total_timeout` (default `900s`): Hard wall-clock budget for the entire 5-level suite.
+  - `total_timeout` (default `900s`): Hard wall-clock budget for the entire 9-level suite.
 
 ---
 
@@ -123,7 +127,7 @@ mise exec -- python skills/itb-local-eval/scripts/run_eval.py \
   --dry-run
 ```
 
-### Step 4: Execute the 5-Level Evaluation Suite
+### Step 4: Execute the 9-Level Evaluation Suite
 
 ```sh
 mise exec -- python skills/itb-local-eval/scripts/run_eval.py \
@@ -134,7 +138,7 @@ mise exec -- python skills/itb-local-eval/scripts/run_eval.py \
 
 Common options:
 - **Custom protocol / API key**: `--llm-api openai-responses --api-key "$MY_KEY"`
-- **Run a subset of levels**: `--levels 03_artillery_split,05_chain_combo`
+- **Run a subset of levels**: `--levels 05_chain_combo,09_three_mech_defense`
 - **Offline / pre-packed Debian + `pi` image (no internet needed during eval)**:
   ```sh
   smolvm pack create --image node:22-bookworm-slim \
@@ -159,7 +163,7 @@ After completion, `<output_dir>/` contains:
 ├── summary.json                   # Machine-readable aggregate and per-level summary
 ├── daemon-data/                   # Managed itb-daemon raw session logs
 ├── daemon-logs/                   # itb-daemon stdout/stderr
-└── <level_id>/                    # Per-level directory (01_water_kill .. 05_chain_combo)
+└── <level_id>/                    # Per-level directory (01_water_kill .. 09_three_mech_defense)
     ├── score.json                 # Authoritative score from GET /api/v1/sessions/{id}/score
     ├── engine_events.jsonl        # Authoritative engine event stream from itb-daemon
     ├── pi_session.jsonl           # Model reasoning and tool-call session log from pi
@@ -204,11 +208,12 @@ mise exec -- python skills/itb-local-eval/scripts/render_replay.py \
 ```
 
 - The output is one self-contained file: CSS, JS, replay JSON, five built-in demo payloads, 12 voxel models, and three.js are inlined; no network requests. Open it directly in a browser.
-- Renders the 6×6 voxel board with animated movement, punches, artillery, enemy attacks, knockback, water kills, shattering units, intent danger paths, HP bars, and Tactical Tags.
+- Renders the 6×6 voxel board with new terrains (Forest, Cracked, CrackedMountain, Chasm), tile statuses (Smoke/Fire/Acid), building durability, burrows, deploy zone and hazard markers, animated movement/punch/artillery/cannon/laser attacks, repair, undo, enemy attacks, knockback, water kills, shattering units, intent danger paths, HP/status/trait badges, and Tactical Tags including `SPAWN_BLOCK`.
 - The level selector offers the current replay plus demo replays for `01_water_kill`, `02_friendly_fire`, `03_artillery_split`, `04_body_block`, and `05_chain_combo`. The import control accepts merged `replay.jsonl`, replay JSON, or a JSON array of replay records.
 - Single-screen and four-camera views; timeline, per-frame details (engine diff, thinking, tool calls), and per-board unit roster; clickable playback controls, speed `0.5x`–`4x`, draggable orbit camera, scroll zoom, camera presets, and keyboard controls (`Space`, `Left`/`Right`, `Home`/`End`, `Q`/`E`/`R`, `Esc`).
 - The toolbar button "● 导出录像" replays the current scenario at 1x while recording only the 3D canvas; the toolbar, HUD, panels, and overlays are hidden and never captured. When playback finishes the video downloads automatically (WebM/VP9 preferred, with WebM/MP4 fallbacks).
-- When no engine snapshot exists yet, the initial board is recovered from an `itb status` tool result (standard compact text or `--json`) and shared by earlier frames; if no board source exists at all, those frames show an explicit placeholder.
+- When no engine snapshot exists yet, the initial board is recovered from an `itb status` tool result (standard compact text including PHASE/DEPLOY ZONE/BUILDINGS_HP/TILE STATUS/ACTIVE BURROWS/HAZARD PREVIEW, or `--json`) and shared by earlier frames; if no board source exists at all, those frames show an explicit placeholder.
+- Supports `deploy`, `undo`, and `repair` events and displays new diff fields (terrain, unit status, tile status, and spawned-unit changes) in frame details.
 - `sim` frames leave the committed board unchanged and label the prediction; errors keep the latest committed board.
 - Uses only standard-library Python to build the payload and render the HTML. Run the tests with `mise exec -- python -m unittest discover -s skills/itb-local-eval/tests -p 'test_*.py'`.
 

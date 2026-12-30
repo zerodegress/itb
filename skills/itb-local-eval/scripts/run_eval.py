@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Host-side orchestrator for evaluating a local LLM on all 5 built-in ITB levels.
+"""Host-side orchestrator for evaluating a local LLM on all 9 built-in ITB levels.
 
 Coordinates:
   1. Preflight checks (smolvm, KVM, itb binaries, local LLM endpoint)
@@ -47,6 +47,10 @@ BUILTIN_LEVELS: tuple[str, ...] = (
     "03_artillery_split",
     "04_body_block",
     "05_chain_combo",
+    "06_spawn_block",
+    "07_web_and_smoke",
+    "08_fire_acid_chain",
+    "09_three_mech_defense",
 )
 
 TERMINAL_STATUSES = {"WIN", "LOSE", "CIRCUIT_BROKEN"}
@@ -868,7 +872,7 @@ def render_markdown_report(summary: dict[str, Any]) -> str:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
-            "Run the 5-level ITB tactical benchmark against a local LLM using "
+            "Run the 9-level ITB tactical benchmark against a local LLM using "
             "host itb-daemon, Debian smolvm sandboxes, and the pi harness."
         )
     )
@@ -913,7 +917,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--levels",
         default=",".join(BUILTIN_LEVELS),
-        help="Comma-separated level IDs to evaluate (default: all 5 built-in levels)",
+        help="Comma-separated level IDs to evaluate (default: all 9 built-in levels)",
     )
     parser.add_argument(
         "--seed",

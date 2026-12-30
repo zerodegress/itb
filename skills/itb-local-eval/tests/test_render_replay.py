@@ -16,6 +16,7 @@ FIXTURE = TESTS_DIR / "fixtures" / "01_water_kill_replay.jsonl"
 sys.path.insert(0, str(SCRIPTS_DIR))
 
 import render_replay  # noqa: E402
+import merge_replay  # noqa: E402
 
 DATA_SCRIPT_RE = re.compile(
     r'<script id="replay-data" type="application/json">(.*?)</script>',
@@ -65,6 +66,49 @@ MECHS:
 ENEMIES (resolve in order):
 - none
 [event_seq=3]
+"""
+
+COMPACT_STATUS_MULTITURN_DEPLOY = """[TURN 0/4 | GRID_HP: 3/3 | STATUS: PLAYING | PHASE: DEPLOYING]
+TERRAIN: Water=(0,0) | Mountain=(5,5) | Building=(1,1) | Forest=(2,2) | Cracked=(3,3) | CrackedMountain=(4,4) | Chasm=(0,5)
+BUILDINGS_HP: (1,1)=2, (1,2)=3
+TILE STATUS: Smoke=(0,1),(1,1) | Fire=(2,2) | Acid=(3,3)
+DEPLOY ZONE: (1,4), (2,4), (3,4)
+ACTIVE BURROWS: (2,1):ArtilleryBug, (4,1):MeleeBug
+HAZARD PREVIEW: turn 1 Airstrike[(0,2), (4,2)] Dmg=2; turn 2 TidalWave[Column 2]; turn 3 Airstrike[(2,3)] Dmg=1 LETHAL
+MECHS:
+- mech_a (Punch, HP=3, Move=3) at (1,4) [DEPLOYING]
+- mech_b (Artillery, HP=2, Move=2) at (2,4) [DEPLOYING] [Traits: Armor]
+- mech_c (Cannon, HP=3, Move=3) at (3,4) [DEPLOYING] [Status: SHIELD]
+ENEMIES (resolve in order):
+1. bug_1 (Artillery, HP=3, Dmg=2) at (2,5) EnemyKind=ArtilleryBug -> Intent: Artillery target (2,2) (push) [THREAT: MECH!] [Traits: Flying] [Status: SHIELD,FROZEN]
+2. bug_2 (Melee, HP=2, Dmg=1) at (4,5) EnemyKind=Webber -> Intent: West to (3,5) [SAFE] [Status: WEBBED]
+3. bug_3 (Projectile, HP=1, Dmg=1) at (4,4) EnemyKind=Spitter -> Intent: North (clear) [SAFE]
+4. bug_4 (Artillery, HP=1, Dmg=1) at (4,3) EnemyKind=ArtilleryBug -> Intent: Artillery (no target) [SAFE]
+5. bug_5 (Melee, HP=1, Dmg=1) at (4,2) EnemyKind=MeleeBug -> Intent: none [SAFE]
+[event_seq=0]
+"""
+
+COMPACT_STATUS_NEW_MARKERS = """[TURN 2/4 | GRID_HP: 2/3 | STATUS: PLAYING]
+TERRAIN: Forest=(2,2) | Cracked=(3,3) | CrackedMountain=(4,4) | Chasm=(5,5)
+MECHS:
+- mech_a (Punch, HP=2/3, Move=3) at (2,2) [MOVED] [SUBMERGED] [Traits: Flying,Armor] [Status: ON_FIRE,ACID]
+- mech_b (Artillery, HP=2, Move=2) at (3,3) [ACTED] [Status: WEBBED]
+- mech_c (Cannon, HP=0/3, Move=3) at (4,4) [DISABLED]
+ENEMIES (resolve in order):
+- none
+[event_seq=5]
+"""
+
+COMPACT_STATUS_ALL_WEAPONS = """[TURN 1/2 | GRID_HP: 3/3 | STATUS: PLAYING]
+TERRAIN: none
+MECHS:
+- unit_grapple (Grapple, HP=3, Move=3) at (0,0) [READY]
+- unit_swap (Swap, HP=3, Move=3) at (1,0) [READY]
+- unit_laser (Laser, HP=3, Move=3) at (2,0) [READY]
+- unit_smoke (SmokePulse, HP=3, Move=3) at (3,0) [READY]
+ENEMIES (resolve in order):
+- none
+[event_seq=0]
 """
 
 
@@ -128,6 +172,107 @@ def make_unit(unit_id="mech_a", side="mech", kind="mech_a", hp=3, x=0, y=0, inte
         "acted": False,
         "intent": intent,
     }
+
+
+def make_multiturn_state(*, phase="COMBAT", turn=2):
+    terrain = [["plain" for _ in range(6)] for _ in range(6)]
+    terrain[2][2] = "building"
+    terrain[2][3] = "forest"
+    terrain[3][3] = "cracked"
+    terrain[4][4] = "cracked_mountain"
+    terrain[5][5] = "chasm"
+    mechs = [
+        {
+            "id": "mech_a", "side": "mech", "kind": "mech_a", "hp": 3, "max_hp": 3,
+            "pos": {"x": 1, "y": 4}, "moved": True, "acted": False,
+            "move_origin": {"x": 0, "y": 4}, "intent": None, "weapon": "punch",
+            "move_range": 3, "base_damage": 0, "traits": [], "statuses": [],
+            "submerged": False, "disabled": False,
+        },
+        {
+            "id": "mech_b", "side": "mech", "kind": "mech_b", "hp": 2, "max_hp": 2,
+            "pos": {"x": 2, "y": 4}, "moved": False, "acted": True,
+            "intent": None, "weapon": "artillery", "move_range": 2,
+            "base_damage": 0, "traits": ["armor"], "statuses": ["ON_FIRE"],
+            "submerged": False, "disabled": False,
+        },
+        {
+            "id": "mech_c", "side": "mech", "kind": "mech_c", "hp": 3, "max_hp": 3,
+            "pos": {"x": 3, "y": 4}, "moved": False, "acted": False,
+            "intent": None, "weapon": "cannon", "move_range": 3,
+            "base_damage": 0, "traits": [], "statuses": ["SHIELD"],
+            "submerged": False, "disabled": False,
+        },
+    ]
+    enemies = [
+        {
+            "id": "bug_art", "side": "enemy", "kind": "enemy", "hp": 2, "max_hp": 2,
+            "pos": {"x": 4, "y": 2}, "moved": False, "acted": False,
+            "intent": {"order": 1, "kind": "artillery", "damage": 2, "dir": "west", "target": {"x": 2, "y": 2}, "push": True},
+            "move_range": 1, "base_damage": 2, "enemy_kind": "artillery_bug",
+            "traits": ["flying"], "statuses": ["FROZEN"], "submerged": False, "disabled": False,
+        },
+        {
+            "id": "bug_web", "side": "enemy", "kind": "enemy", "hp": 2, "max_hp": 2,
+            "pos": {"x": 4, "y": 3}, "moved": False, "acted": False,
+            "intent": {"order": 2, "kind": "melee", "damage": 1, "dir": "west"},
+            "move_range": 1, "base_damage": 1, "enemy_kind": "webber",
+            "traits": [], "statuses": [], "submerged": False, "disabled": False,
+        },
+    ]
+    if phase == "DEPLOYING":
+        turn = 0
+        for enemy in enemies:
+            enemy["intent"] = None
+    state = make_board_state(status="PLAYING", tags=["SPAWN_BLOCK"], units=mechs + enemies, turn=turn, grid_hp=3)
+    hazards = [
+        {"kind": "airstrike", "turn": 2, "targets": [{"x": 0, "y": 2}, {"x": 4, "y": 2}], "damage": 2, "lethal": False},
+        {"kind": "tidal_wave", "turn": 3, "axis": "row", "index": 1},
+    ]
+    state.update(
+        {
+            "max_turns": 4,
+            "grid_hp_max": 4,
+            "terrain": terrain,
+            "phase": phase,
+            "building_hp": {"2,2": 2},
+            "tile_statuses": {"2,2": ["SMOKE", "FIRE"], "4,2": ["ACID"]},
+            "active_spawns": [
+                {
+                    "turn": 3, "id": "spawn_t3_4_1", "pos": {"x": 4, "y": 1},
+                    "hp": 1, "move_range": 1, "enemy_kind": "artillery_bug",
+                    "base_damage": 1, "traits": ["flying"],
+                }
+            ],
+            "spawn_schedule": [
+                {
+                    "turn": 3, "id": "spawn_t3_4_1", "pos": {"x": 4, "y": 1},
+                    "hp": 1, "move_range": 1, "enemy_kind": "artillery_bug",
+                    "base_damage": 1, "traits": ["flying"],
+                }
+            ],
+            "hazards": hazards,
+            "pending_hazards": hazards,
+            "webbed_by": {"mech_a": ["bug_web"]},
+            "deploy_zone": [{"x": 1, "y": 4}, {"x": 2, "y": 4}, {"x": 3, "y": 4}],
+            "submerged_mechs": True,
+            "disabled_mechs": True,
+        }
+    )
+    return state
+
+
+def make_engine_event_data(state, *, seq=1, event_type="act", payload=None, tags=None, with_snapshot=True):
+    data = {
+        "event_seq": seq,
+        "ts_ms": 5_000 + seq,
+        "event_type": event_type,
+        "payload": payload if payload is not None else {},
+        "tags": list(tags or []),
+    }
+    if with_snapshot:
+        data["board_snapshot"] = state
+    return data
 
 
 def assistant_data(call_id="call_status", command="itb status --json", *, thinking="consider the board", text="checking status"):
@@ -709,6 +854,499 @@ class SyntheticPayloadTests(unittest.TestCase):
         self.assertEqual(render_replay.build_player_payload([assistant])["title"], "ITB Replay")
         self.assertEqual(render_replay.build_player_payload([assistant], title="   ")["title"], "ITB Replay")
         self.assertEqual(render_replay.build_player_payload([assistant], title="  Named  ")["title"], "Named")
+
+    def test_compact_status_multiturn_deploy_phase_and_new_sections(self):
+        state = render_replay._parse_compact_status(COMPACT_STATUS_MULTITURN_DEPLOY)
+        self.assertIsNotNone(state)
+        self.assertEqual(state["turn"], 0)
+        self.assertEqual(state["max_turns"], 4)
+        self.assertEqual(state["grid_hp"], 3)
+        self.assertEqual(state["grid_hp_max"], 3)
+        self.assertEqual(state["status"], "PLAYING")
+        self.assertEqual(state["phase"], "DEPLOYING")
+        self.assertEqual(state["tags"], [])
+        self.assertEqual(state["terrain"][0][0], "water")
+        self.assertEqual(state["terrain"][5][5], "mountain")
+        self.assertEqual(state["terrain"][1][1], "building")
+        self.assertEqual(state["terrain"][2][2], "forest")
+        self.assertEqual(state["terrain"][3][3], "cracked")
+        self.assertEqual(state["terrain"][4][4], "cracked_mountain")
+        self.assertEqual(state["terrain"][0][5], "chasm")
+        self.assertEqual(state["terrain"][0][1], "plain")
+        self.assertEqual(state["building_hp"], {"1,1": 2, "1,2": 3})
+        self.assertEqual(
+            state["tile_statuses"],
+            {
+                "0,1": ["SMOKE"],
+                "1,1": ["SMOKE"],
+                "2,2": ["FIRE"],
+                "3,3": ["ACID"],
+            },
+        )
+        self.assertEqual(
+            state["deploy_zone"],
+            [{"x": 1, "y": 4}, {"x": 2, "y": 4}, {"x": 3, "y": 4}],
+        )
+        self.assertEqual(
+            state["active_spawns"],
+            [
+                {"pos": {"x": 2, "y": 1}, "enemy_kind": "artillery_bug"},
+                {"pos": {"x": 4, "y": 1}, "enemy_kind": "melee_bug"},
+            ],
+        )
+        self.assertEqual(
+            state["pending_hazards"],
+            [
+                {
+                    "kind": "airstrike",
+                    "turn": 1,
+                    "targets": [{"x": 0, "y": 2}, {"x": 4, "y": 2}],
+                    "damage": 2,
+                    "lethal": False,
+                },
+                {"kind": "tidal_wave", "turn": 2, "axis": "column", "index": 2},
+                {
+                    "kind": "airstrike",
+                    "turn": 3,
+                    "targets": [{"x": 2, "y": 3}],
+                    "damage": 1,
+                    "lethal": True,
+                },
+            ],
+        )
+        units = {unit["id"]: unit for unit in state["units"]}
+        self.assertEqual(
+            units["mech_a"],
+            {
+                "id": "mech_a",
+                "side": "mech",
+                "kind": "mech_a",
+                "hp": 3,
+                "max_hp": 3,
+                "pos": {"x": 1, "y": 4},
+                "acted": False,
+                "intent": None,
+            },
+        )
+        self.assertEqual(units["mech_b"]["kind"], "mech_b")
+        self.assertEqual(units["mech_b"]["traits"], ["armor"])
+        self.assertNotIn("weapon", units["mech_b"])
+        self.assertEqual(units["mech_c"]["kind"], "mech_c")
+        self.assertEqual(units["mech_c"]["weapon"], "cannon")
+        self.assertEqual(units["mech_c"]["statuses"], ["SHIELD"])
+        self.assertEqual(units["bug_1"]["enemy_kind"], "artillery_bug")
+        self.assertEqual(units["bug_1"]["kind"], "enemy")
+        self.assertEqual(units["bug_1"]["traits"], ["flying"])
+        self.assertEqual(units["bug_1"]["statuses"], ["SHIELD", "FROZEN"])
+        self.assertEqual(
+            units["bug_1"]["intent"],
+            {
+                "order": 1,
+                "kind": "artillery",
+                "damage": 2,
+                "dir": "north",
+                "target": {"x": 2, "y": 2},
+                "push": True,
+            },
+        )
+        self.assertEqual(units["bug_2"]["enemy_kind"], "webber")
+        self.assertEqual(units["bug_2"]["intent"], {"order": 2, "kind": "melee", "damage": 1, "dir": "west"})
+        self.assertEqual(units["bug_2"]["statuses"], ["WEBBED"])
+        self.assertNotIn("traits", units["bug_2"])
+        self.assertEqual(units["bug_3"]["enemy_kind"], "spitter")
+        self.assertEqual(units["bug_3"]["intent"], {"order": 3, "kind": "projectile", "damage": 1, "dir": "north"})
+        self.assertNotIn("statuses", units["bug_3"])
+        self.assertEqual(units["bug_4"]["enemy_kind"], "artillery_bug")
+        self.assertEqual(units["bug_4"]["intent"], {"order": 4, "kind": "artillery", "damage": 1, "dir": "north"})
+        self.assertNotIn("target", units["bug_4"]["intent"])
+        self.assertNotIn("push", units["bug_4"]["intent"])
+        self.assertEqual(units["bug_5"]["enemy_kind"], "melee_bug")
+        self.assertIsNone(units["bug_5"]["intent"])
+
+    def test_compact_status_new_markers_weapons_and_rejections(self):
+        state = render_replay._parse_compact_status(COMPACT_STATUS_NEW_MARKERS)
+        self.assertIsNotNone(state)
+        self.assertNotIn("phase", state)
+        self.assertNotIn("building_hp", state)
+        self.assertEqual(state["terrain"][2][2], "forest")
+        self.assertEqual(state["terrain"][5][5], "chasm")
+        mech_a, mech_b, mech_c = state["units"]
+        self.assertTrue(mech_a["moved"])
+        self.assertFalse(mech_a["acted"])
+        self.assertTrue(mech_a["submerged"])
+        self.assertEqual(mech_a["traits"], ["flying", "armor"])
+        self.assertEqual(mech_a["statuses"], ["ON_FIRE", "ACID"])
+        self.assertNotIn("disabled", mech_a)
+        self.assertNotIn("weapon", mech_a)
+        self.assertTrue(mech_b["acted"])
+        self.assertNotIn("moved", mech_b)
+        self.assertEqual(mech_b["statuses"], ["WEBBED"])
+        self.assertEqual(mech_c["kind"], "mech_c")
+        self.assertEqual(mech_c["hp"], 0)
+        self.assertTrue(mech_c["disabled"])
+        self.assertTrue(mech_c["acted"])
+        self.assertEqual(mech_c["weapon"], "cannon")
+        self.assertNotIn("moved", mech_c)
+
+        weapons = render_replay._parse_compact_status(COMPACT_STATUS_ALL_WEAPONS)
+        self.assertIsNotNone(weapons)
+        self.assertEqual(
+            [(unit["id"], unit["weapon"], unit["kind"]) for unit in weapons["units"]],
+            [
+                ("unit_grapple", "grapple", "mech_c"),
+                ("unit_swap", "swap", "mech_c"),
+                ("unit_laser", "laser", "mech_c"),
+                ("unit_smoke", "smoke_pulse", "mech_c"),
+            ],
+        )
+        for unit in weapons["units"]:
+            self.assertNotIn("traits", unit)
+            self.assertNotIn("statuses", unit)
+            self.assertIsNone(unit["intent"])
+
+        base = COMPACT_STATUS_MULTITURN_DEPLOY
+        rejected = {
+            "unknown phase": base.replace("PHASE: DEPLOYING", "PHASE: BOGUS"),
+            "lowercase phase": base.replace("PHASE: DEPLOYING", "PHASE: deploying"),
+            "unknown tile status": base.replace("Acid=(3,3)", "Lava=(3,3)"),
+            "bad building hp": base.replace("(1,2)=3", "(1,2)=x"),
+            "deploy zone out of bounds": base.replace("(1,4), (2,4), (3,4)", "(1,4), (9,4)"),
+            "bad hazard axis": base.replace("TidalWave[Column 2]", "TidalWave[Diagonal 2]"),
+            "trailing hazard token": base.replace("Dmg=1 LETHAL", "Dmg=1 LETHAL X"),
+            "unknown marker": base.replace("[DEPLOYING]", "[DANCING]"),
+        }
+        for label, text in rejected.items():
+            with self.subTest(label=label):
+                self.assertIsNone(render_replay._parse_compact_status(text))
+
+    def test_multiturn_snapshot_events_labels_and_diff_fields(self):
+        deploy_state = make_multiturn_state(phase="DEPLOYING")
+        combat_state = make_multiturn_state(phase="COMBAT")
+
+        def base_diff(**extra):
+            diff = {
+                "grid_hp_before": 3,
+                "grid_hp_after": 3,
+                "damage": [],
+                "deaths": [],
+                "displacements": [],
+                "threat_building_before": 0,
+                "threat_building_after": 0,
+                "threat_ids_before": [],
+                "threat_ids_after": [],
+                "tags": [],
+            }
+            diff.update(extra)
+            return diff
+
+        act_diff = base_diff(
+            terrain_changes=[{"pos": {"x": 2, "y": 3}, "before": "forest", "after": "plain"}],
+            unit_status_changes=[{"unit_id": "bug_art", "before": [], "after": ["FROZEN"]}],
+            tile_status_changes=[{"pos": {"x": 2, "y": 2}, "before": [], "after": ["SMOKE"]}],
+            spawned_units=[
+                {
+                    "unit_id": "spawn_t3_4_1",
+                    "side": "enemy",
+                    "pos": {"x": 4, "y": 1},
+                    "kind": "enemy",
+                    "enemy_kind": "artillery_bug",
+                }
+            ],
+        )
+        undo_diff = base_diff(
+            terrain_changes=[{"pos": {"x": 4, "y": 4}, "before": "cracked_mountain", "after": "plain"}],
+        )
+        deploy_payload = {
+            "placements": {
+                "mech_c": {"x": 3, "y": 4},
+                "mech_a": {"x": 1, "y": 4},
+                "mech_b": {"x": 2, "y": 4},
+            },
+            "thought": "Deploy the three mechs on the marked zone.",
+            "new_tags": [],
+            "diff": base_diff(),
+        }
+        act_payload = {
+            "unit_id": "mech_c",
+            "attack": {"x": 5, "y": 4},
+            "repair": False,
+            "thought": "Cannon fires east along the ray.",
+            "new_tags": ["SPAWN_BLOCK"],
+            "diff": act_diff,
+        }
+        undo_payload = {
+            "unit_id": "mech_a",
+            "new_tags": [],
+            "diff": undo_diff,
+        }
+        repair_payload = {
+            "unit_id": "mech_b",
+            "repair": True,
+            "thought": "Repair the armor plating.",
+            "new_tags": [],
+            "diff": base_diff(),
+        }
+        records = [
+            make_record("meta", "replay_meta", {"level_id": "synthetic_level"}, replay_seq=0),
+            make_record(
+                "pi",
+                "tool_result",
+                tool_result_data(deploy_state, command="itb status", output=COMPACT_STATUS_MULTITURN_DEPLOY),
+                replay_seq=1,
+            ),
+            make_record(
+                "engine",
+                "engine_deploy",
+                make_engine_event_data(
+                    deploy_state, seq=1, event_type="deploy", payload=deploy_payload
+                ),
+                event_seq=1,
+                replay_seq=2,
+            ),
+            make_record(
+                "engine",
+                "engine_act",
+                make_engine_event_data(
+                    combat_state, seq=2, event_type="act", payload=act_payload, tags=["SPAWN_BLOCK"]
+                ),
+                event_seq=2,
+                replay_seq=3,
+            ),
+            make_record(
+                "engine",
+                "engine_undo",
+                make_engine_event_data(
+                    combat_state, seq=3, event_type="undo", payload=undo_payload
+                ),
+                event_seq=3,
+                replay_seq=4,
+            ),
+            make_record(
+                "engine",
+                "engine_act",
+                make_engine_event_data(
+                    combat_state, seq=4, event_type="act", payload=repair_payload
+                ),
+                event_seq=4,
+                replay_seq=5,
+            ),
+        ]
+        payload = render_replay.build_player_payload(records)
+        frames = payload["frames"]
+        self.assertEqual(frames[1]["label"], "DEPLOY")
+        self.assertEqual(frames[1]["subtitle"], "mech_a=(1,4), mech_b=(2,4), mech_c=(3,4)")
+        self.assertEqual(frames[2]["label"], "ACT · mech_c")
+        self.assertEqual(frames[2]["subtitle"], "attack (5,4)")
+        self.assertEqual(frames[3]["label"], "UNDO · mech_a")
+        self.assertEqual(frames[3]["subtitle"], "move undone")
+        self.assertEqual(frames[4]["label"], "ACT · mech_b")
+        self.assertEqual(frames[4]["subtitle"], "repair")
+        self.assertEqual(frames[1]["engine"]["payload"]["placements"], deploy_payload["placements"])
+        self.assertEqual(frames[1]["engine"]["payload"]["thought"], deploy_payload["thought"])
+        self.assertEqual(frames[2]["engine"]["payload"]["diff"], act_diff)
+        self.assertIs(frames[2]["engine"]["payload"]["repair"], False)
+        self.assertEqual(frames[3]["engine"]["payload"]["diff"], undo_diff)
+        self.assertIs(frames[4]["engine"]["payload"]["repair"], True)
+        boards = payload["boards"]
+        self.assertEqual(len(boards), 5)
+        self.assertEqual(boards[0]["origin"], "status")
+        self.assertEqual(boards[1]["state"], deploy_state)
+        for board in boards[2:]:
+            self.assertEqual(board["state"], combat_state)
+        overview = payload["overview"]
+        self.assertEqual(overview["mechs_total"], 3)
+        self.assertEqual(overview["mechs_alive"], 3)
+        self.assertEqual(overview["level_id"], "synthetic_level")
+        self.assertIn("SPAWN_BLOCK", overview["tags"])
+        html_text = render_replay.render_player_html(payload)
+        self.assertEqual(extract_embedded_payload(html_text), payload)
+        self.assertIsNone(EXTERNAL_ASSET_RE.search(html_text))
+        self.assertEqual(html_text.count("</script>"), 5)
+        for needle in ("animateCannon", "traceRayHit", "hazardAffectedTiles", "effectiveWeapon", "hud-phase"):
+            self.assertIn(needle, html_text)
+
+    def test_overview_mech_fallbacks_exclude_disabled_and_score_overrides(self):
+        state = make_multiturn_state(phase="COMBAT")
+        state["units"][2]["hp"] = 0
+        state["units"][2]["disabled"] = True
+        records = [
+            make_record(
+                "engine",
+                "engine_act",
+                make_engine_event_data(state, seq=1, event_type="act", payload={"unit_id": "mech_c"}),
+                event_seq=1,
+            )
+        ]
+        overview = render_replay.build_player_payload(records)["overview"]
+        self.assertEqual(overview["mechs_total"], 3)
+        self.assertEqual(overview["mechs_alive"], 2)
+        records.append(
+            make_record(
+                "summary",
+                "replay_summary",
+                {
+                    "parse_errors": [],
+                    "score": {
+                        "status": "WIN",
+                        "tags": [],
+                        "total_score": 100,
+                        "mechs_total": 2,
+                        "mechs_alive": 1,
+                        "level_id": "09_three_mech_defense",
+                    },
+                },
+                event_seq=1,
+            )
+        )
+        scored = render_replay.build_player_payload(records)["overview"]
+        self.assertEqual(scored["mechs_total"], 2)
+        self.assertEqual(scored["mechs_alive"], 1)
+        self.assertEqual(scored["level_id"], "09_three_mech_defense")
+        self.assertTrue(scored["score_available"])
+
+    def test_merge_streams_preserves_deploy_undo_repair_and_new_fields(self):
+        deploy_state = make_multiturn_state(phase="DEPLOYING")
+        combat_state = make_multiturn_state(phase="COMBAT")
+
+        def base_diff(**extra):
+            diff = {
+                "grid_hp_before": 3,
+                "grid_hp_after": 3,
+                "damage": [],
+                "deaths": [],
+                "displacements": [],
+                "threat_building_before": 0,
+                "threat_building_after": 0,
+                "threat_ids_before": [],
+                "threat_ids_after": [],
+                "tags": [],
+            }
+            diff.update(extra)
+            return diff
+
+        act_diff = base_diff(
+            terrain_changes=[{"pos": {"x": 2, "y": 3}, "before": "forest", "after": "plain"}],
+            unit_status_changes=[{"unit_id": "bug_art", "before": [], "after": ["FROZEN"]}],
+            tile_status_changes=[{"pos": {"x": 2, "y": 2}, "before": [], "after": ["SMOKE"]}],
+            spawned_units=[
+                {
+                    "unit_id": "spawn_t3_4_1",
+                    "side": "enemy",
+                    "pos": {"x": 4, "y": 1},
+                    "kind": "enemy",
+                    "enemy_kind": "artillery_bug",
+                }
+            ],
+        )
+        undo_diff = base_diff(
+            terrain_changes=[{"pos": {"x": 4, "y": 4}, "before": "cracked_mountain", "after": "plain"}],
+        )
+        deploy_payload = {
+            "placements": {
+                "mech_c": {"x": 3, "y": 4},
+                "mech_a": {"x": 1, "y": 4},
+                "mech_b": {"x": 2, "y": 4},
+            },
+            "thought": "Deploy the three mechs on the marked zone.",
+            "new_tags": [],
+            "diff": base_diff(),
+        }
+        act_payload = {
+            "unit_id": "mech_c",
+            "attack": {"x": 5, "y": 4},
+            "repair": False,
+            "thought": "Cannon fires east along the ray.",
+            "new_tags": ["SPAWN_BLOCK"],
+            "diff": act_diff,
+        }
+        undo_payload = {"unit_id": "mech_a", "new_tags": [], "diff": undo_diff}
+        repair_payload = {"unit_id": "mech_b", "repair": True, "thought": "Repair armor.", "new_tags": [], "diff": base_diff()}
+        raw_engine = [
+            {
+                "event_seq": 1,
+                "ts_ms": 5_001,
+                "event_type": "deploy",
+                "payload": deploy_payload,
+                "tags": [],
+                "board_snapshot": deploy_state,
+            },
+            {
+                "event_seq": 2,
+                "ts_ms": 5_002,
+                "event_type": "act",
+                "payload": act_payload,
+                "tags": ["SPAWN_BLOCK"],
+                "board_snapshot": combat_state,
+            },
+            {
+                "event_seq": 3,
+                "ts_ms": 5_003,
+                "event_type": "undo",
+                "payload": undo_payload,
+                "tags": [],
+                "board_snapshot": combat_state,
+            },
+            {
+                "event_seq": 4,
+                "ts_ms": 5_004,
+                "event_type": "act",
+                "payload": repair_payload,
+                "tags": [],
+                "board_snapshot": combat_state,
+            },
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            engine_path = tmp_path / "engine_events.jsonl"
+            missing_pi = tmp_path / "missing_pi.jsonl"
+            write_jsonl(engine_path, raw_engine)
+            merged, summary = merge_replay.merge_streams(engine_path, missing_pi)
+            self.assertTrue(summary["pi_session_missing"])
+            self.assertEqual(summary["engine_events"], 4)
+            engine_records = [record for record in merged if record["stream"] == "engine"]
+            self.assertEqual(
+                [record["kind"] for record in engine_records],
+                ["engine_deploy", "engine_act", "engine_undo", "engine_act"],
+            )
+            self.assertEqual(engine_records[0]["data"]["payload"]["placements"], deploy_payload["placements"])
+            self.assertEqual(engine_records[1]["data"]["payload"]["diff"], act_diff)
+            self.assertEqual(engine_records[2]["data"]["payload"]["diff"], undo_diff)
+            self.assertIs(engine_records[3]["data"]["payload"]["repair"], True)
+            self.assertEqual(engine_records[0]["data"]["board_snapshot"], deploy_state)
+            self.assertEqual(engine_records[1]["data"]["board_snapshot"], combat_state)
+            out_path = tmp_path / "replay.jsonl"
+            merge_replay.write_jsonl(out_path, merged)
+            reloaded, errors = render_replay.load_replay_records(out_path)
+            self.assertEqual(errors, [])
+            payload = render_replay.build_player_payload(reloaded)
+            self.assertEqual(
+                [frame["label"] for frame in payload["frames"]],
+                ["DEPLOY", "ACT · mech_c", "UNDO · mech_a", "ACT · mech_b"],
+            )
+            self.assertEqual(payload["boards"][0]["state"], deploy_state)
+            for board in payload["boards"][1:]:
+                self.assertEqual(board["state"], combat_state)
+            self.assertEqual(payload["frames"][1]["engine"]["payload"]["diff"], act_diff)
+            self.assertEqual(payload["frames"][2]["engine"]["payload"]["diff"], undo_diff)
+            self.assertIs(payload["frames"][3]["engine"]["payload"]["repair"], True)
+
+    def test_run_eval_builtin_levels_include_multiturn_levels(self):
+        import run_eval
+
+        self.assertEqual(
+            run_eval.BUILTIN_LEVELS,
+            (
+                "01_water_kill",
+                "02_friendly_fire",
+                "03_artillery_split",
+                "04_body_block",
+                "05_chain_combo",
+                "06_spawn_block",
+                "07_web_and_smoke",
+                "08_fire_acid_chain",
+                "09_three_mech_defense",
+            ),
+        )
 
 
 class RenderHtmlTests(unittest.TestCase):
