@@ -29,9 +29,16 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+def _detect_repo_root(start: Path) -> Path:
+    for parent in (start, *start.parents):
+        if (parent / "Cargo.toml").is_file() and (parent / "crates").is_dir():
+            return parent
+    return start.parent.parent
+
+
 SCRIPT_DIR = Path(__file__).resolve().parent
 SKILL_DIR = SCRIPT_DIR.parent
-DEFAULT_REPO_ROOT = SKILL_DIR.parent
+DEFAULT_REPO_ROOT = _detect_repo_root(SKILL_DIR)
 DEFAULT_SYSTEM_PROMPT = SKILL_DIR / "templates" / "player_system_prompt.md"
 
 BUILTIN_LEVELS: tuple[str, ...] = (

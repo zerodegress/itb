@@ -21,7 +21,7 @@ description: >-
 ## 目录结构
 
 ```text
-itb-local-eval/
+skills/itb-local-eval/
 ├── SKILL.md                          # 核心 Skill 说明、触发条件、执行步骤与排错指南
 ├── templates/
 │   └── player_system_prompt.md       # 喂给被测小模型（pi）的极简标准化 System Prompt
@@ -91,7 +91,7 @@ cargo build --release --workspace
 先执行 `--check-only` 验证 `smolvm`、`/dev/kvm`、Rust 二进制、`player_system_prompt.md` 及本地 LLM 端点连通性：
 
 ```sh
-python3 itb-local-eval/scripts/run_eval.py \
+python3 skills/itb-local-eval/scripts/run_eval.py \
   --model "<MODEL_NAME>" \
   --llm-base-url "<LLM_BASE_URL>" \
   --check-only
@@ -100,7 +100,7 @@ python3 itb-local-eval/scripts/run_eval.py \
 如需在不启动 VM 的情况下核对生成的 `models.json`、宿主机回环地址改写（`127.0.0.1` -> `host.docker.internal`）及 `smolvm` 完整命令，可运行：
 
 ```sh
-python3 itb-local-eval/scripts/run_eval.py \
+python3 skills/itb-local-eval/scripts/run_eval.py \
   --model "<MODEL_NAME>" \
   --llm-base-url "<LLM_BASE_URL>" \
   --dry-run
@@ -109,7 +109,7 @@ python3 itb-local-eval/scripts/run_eval.py \
 ### Step 4：执行全部 5 关批量评测
 
 ```sh
-python3 itb-local-eval/scripts/run_eval.py \
+python3 skills/itb-local-eval/scripts/run_eval.py \
   --model "<MODEL_NAME>" \
   --llm-base-url "<LLM_BASE_URL>" \
   --seed 42
@@ -123,7 +123,7 @@ python3 itb-local-eval/scripts/run_eval.py \
   smolvm pack create --image node:22-bookworm-slim \
     --init "npm install -g --no-audit --no-fund @mariozechner/pi-coding-agent" \
     -o ./itb-data/debian-pi
-  python3 itb-local-eval/scripts/run_eval.py \
+  python3 skills/itb-local-eval/scripts/run_eval.py \
     --model "<MODEL_NAME>" \
     --llm-base-url "<LLM_BASE_URL>" \
     --smolmachine ./itb-data/debian-pi.smolmachine \
@@ -158,7 +158,7 @@ python3 itb-local-eval/scripts/run_eval.py \
 如需对单次会话重新合并或排查回放，可直接调用 [`merge_replay.py`](./scripts/merge_replay.py)：
 
 ```sh
-python3 itb-local-eval/scripts/merge_replay.py \
+python3 skills/itb-local-eval/scripts/merge_replay.py \
   --engine-events <output_dir>/01_water_kill/engine_events.jsonl \
   --pi-session <output_dir>/01_water_kill/pi_session.jsonl \
   --score <output_dir>/01_water_kill/score.json \
@@ -197,7 +197,7 @@ python3 itb-local-eval/scripts/merge_replay.py \
      ```sh
      rustup target add x86_64-unknown-linux-musl
      cargo build --release -p itb-cli --target x86_64-unknown-linux-musl
-     python3 itb-local-eval/scripts/run_eval.py \
+     python3 skills/itb-local-eval/scripts/run_eval.py \
        --itb-bin target/x86_64-unknown-linux-musl/release/itb \
        --model "<MODEL_NAME>" --llm-base-url "<LLM_BASE_URL>"
      ```
