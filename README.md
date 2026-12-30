@@ -1,0 +1,62 @@
+# itb
+
+`Into the Breach` 启发的 6x6 确定性回合制战术沙盒，用于本地 LLM 的规划评测。纯 Rust 核心 `itb-core`、宿主机 HTTP daemon `itb-daemon` 与无状态薄 CLI `itb-cli`（命令 `itb`）。
+
+## 构建与测试
+
+```sh
+cargo build --release --workspace
+cargo build --workspace --bins && cargo test --workspace
+```
+
+E2E 测试会直接启动 `target/debug/itb-daemon` 和 `target/debug/itb`，因此测试前需先执行 `cargo build --workspace --bins`。
+
+## 启动 daemon
+
+```sh
+./target/release/itb-daemon --bind 127.0.0.1:8765 --data-dir ./itb-data
+```
+
+`--help` 查看参数；事件日志写入 `<data-dir>/<session_id>/engine_events.jsonl`。
+
+## 创建会话
+
+```sh
+curl -sS -X POST http://127.0.0.1:8765/api/v1/sessions \
+  -H 'Content-Type: application/json' \
+  -d '{"level_id":"01_water_kill","model_name":"local-llm","seed":7}'
+```
+
+响应包含 `session_id` 和 `token`：
+
+```sh
+export ITB_API_URL=http://127.0.0.1:8765
+export ITB_SESSION_ID='<session_id from response>'
+export ITB_TOKEN='<token from response>'
+```
+
+## 手动游玩 `01_water_kill`
+
+```sh
+export ITB=./target/release/itb
+$ITB status
+$ITB sim mech_a --move 2,1 --attack 2,2
+$ITB act mech_a --move 2,1 --attack 2,2 --thought "punch bug_1 south into the water"
+$ITB end --thought "resolve the turn"
+curl -sS "$ITB_API_URL/api/v1/sessions/$ITB_SESSION_ID/score"
+```
+
+`sim` 不改变真实棋局，但计入本回合 sim 次数，且评分中每次扣 2 分。预期结果：`STATUS: WIN`、Grid HP 3/3、标签 `WATER_KILL` 与 `CLEAN_HANDS`；执行过上面 1 次 `sim` 时 `total_score` 为 168（跳过 `sim` 则为 170）。
+
+## CLI 参考
+
+```text
+itb status [--json]
+itb sim <unit_id> [--move X,Y] [--attack X,Y] [--json]
+itb act <unit_id> [--move X,Y] [--attack X,Y] [--thought TEXT] [--json]
+itb end [--thought TEXT] [--json]
+```
+
+环境变量 `ITB_API_URL`（默认 `http://127.0.0.1:8765`）、`ITB_SESSION_ID`、`ITB_TOKEN`；`--api-url`、`--session-id`、`--token` 覆盖对应环境变量，`--json` 输出原始 JSON。默认输出紧凑文本并以 `[event_seq=N]` 结尾；错误写入 stderr 且退出码非 0。`itb --help` 或 `itb <command> --help` 查看详情。
+
+每回合最多 5 次成功 `sim`，第 6 次 `sim` 请求会触发 `CIRCUIT_BROKEN`；连续 5 次非法请求也会触发 `CIRCUIT_BROKEN`。
