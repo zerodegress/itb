@@ -1760,6 +1760,37 @@
     });
   };
 
+  VoxelBoardScene.prototype.animateEnemySpawn = function (unit, playAudio, onDone) {
+    var id = txt(unit && unit.id);
+    var pos = coord(unit && unit.pos);
+    if (!id || !pos) { if (onDone) onDone(); return; }
+    if (this.unitMeshes.has(id)) { if (onDone) onDone(); return; }
+    var kind = unitAssetKind(unit);
+    var mesh = createArticulatedUnit(kind);
+    var yaw = isObj(unit.intent) && lookup(DIR_INFO, txt(unit.intent.dir)) ? DIR_INFO[txt(unit.intent.dir)].yaw : 0;
+    mesh.userData = { id: id, kind: kind, gx: pos.x, gy: pos.y, idlePhase: Math.random() * 6.28, lastYaw: yaw, hp: unit.hp, maxHp: unit.max_hp };
+    var p = gridToWorld(pos.x, pos.y);
+    var baseY = unit.submerged ? -0.22 : 0;
+    var baseScale = unit.disabled ? 0.76 : 1;
+    mesh.position.set(p.x, baseY - 0.55, p.z);
+    mesh.rotation.y = yaw;
+    mesh.scale.setScalar(0.15);
+    this.unitsGroup.add(mesh);
+    this.unitMeshes.set(id, mesh);
+    var self = this;
+    this.spawnParticles(p.x, 0.08, p.z, 0xa855f7, 8, 1.6, 2.0, 0.04, 0.08);
+    this.addTween(0.34, function (t) {
+      mesh.position.y = baseY - 0.55 * (1 - ease.outCubic(t));
+      mesh.scale.setScalar(Math.max(0.01, baseScale * ease.outBack(t)));
+    }, function () {
+      mesh.position.set(p.x, baseY, p.z);
+      mesh.scale.setScalar(baseScale);
+      self.spawnParticles(p.x, 0.06, p.z, 0x94a3b8, 8, 1.3, 1.4, 0.04, 0.07);
+      if (playAudio) playSfx('land');
+      if (onDone) onDone();
+    });
+  };
+
   VoxelBoardScene.prototype.restorePreviewUnits = function (beforeState, actorId, playAudio, restoreYaws, onDone) {
     var self = this;
     var units = unitsFromState(beforeState);
@@ -1943,28 +1974,41 @@
       var shots = asList(plan.shots);
       var index = 0;
       var finishEnd = function () {
-        var moves = asList(plan.enemyMoves);
-        var moveIndex = 0;
-        var nextMove = function () {
-          if (moveIndex >= moves.length) {
-            self.schedule(0.14, function () {
-              if (afterState) self.syncState(afterState);
-              if (plan.win) {
-                self.spawnParticles(0, 0.5, 0, 0x34d399, 26, 3.0, 4.2, 0.06, 0.11);
-                if (playAudio) playSfx('win');
-              }
+        var spawns = asList(plan.spawns);
+        var spawnIndex = 0;
+        var startMoves = function () {
+          var moves = asList(plan.enemyMoves);
+          var moveIndex = 0;
+          var nextMove = function () {
+            if (moveIndex >= moves.length) {
+              self.schedule(0.14, function () {
+                if (afterState) self.syncState(afterState);
+                if (plan.win) {
+                  self.spawnParticles(0, 0.5, 0, 0x34d399, 26, 3.0, 4.2, 0.06, 0.11);
+                  if (playAudio) playSfx('win');
+                }
+              });
+              return;
+            }
+            var move = moves[moveIndex];
+            moveIndex += 1;
+            var enemyMesh = self.unitMeshes.get(move.unitId);
+            if (!enemyMesh) { nextMove(); return; }
+            self.animateEnemyMove(enemyMesh, move.to.x, move.to.y, playAudio, function () {
+              self.schedule(0.04, nextMove);
             });
-            return;
-          }
-          var move = moves[moveIndex];
-          moveIndex += 1;
-          var enemyMesh = self.unitMeshes.get(move.unitId);
-          if (!enemyMesh) { nextMove(); return; }
-          self.animateEnemyMove(enemyMesh, move.to.x, move.to.y, playAudio, function () {
-            self.schedule(0.04, nextMove);
+          };
+          nextMove();
+        };
+        var nextSpawn = function () {
+          if (spawnIndex >= spawns.length) { startMoves(); return; }
+          var spawnUnit = spawns[spawnIndex];
+          spawnIndex += 1;
+          self.animateEnemySpawn(spawnUnit, playAudio, function () {
+            self.schedule(0.04, nextSpawn);
           });
         };
-        nextMove();
+        nextSpawn();
       };
       var nextShot = function () {
         if (index >= shots.length) { finishEnd(); return; }
@@ -1990,7 +2034,14 @@
           self.animateEnemyMelee(shooter, [shot.to.x, shot.to.y], playAudio, onImpact);
         }
       };
-      nextShot();
+      var endDeaths = asList(plan.endDeaths);
+      if (endDeaths.length) {
+        this.animateVictims(endDeaths, playAudio, function () {
+          self.schedule(0.08, nextShot);
+        });
+      } else {
+        nextShot();
+      }
       return;
     }
     this.syncState(displayState);
@@ -2456,8 +2507,36 @@
     });
     return moves;
   }
+  function computeEndDeaths(beforeState, diff, shots) {
+    var covered = {};
+    asList(shots).forEach(function (shot) {
+      if (isObj(shot) && shot.killed && shot.victimId) covered[shot.victimId] = true;
+    });
+    var victims = [];
+    asList(diff && diff.deaths).forEach(function (entry) {
+      if (!isObj(entry)) return;
+      var id = txt(entry.unit_id);
+      var pos = coord(entry.pos);
+      if (!id || !pos || covered[id]) return;
+      var terrain = terrainAt(beforeState, pos.x, pos.y);
+      var outcome = 'shatter';
+      if (terrain === 'water' || terrain === 'chasm') outcome = 'water';
+      else if (terrain === 'mountain' || terrain === 'cracked_mountain' || terrain === 'building') outcome = 'bump';
+      victims.push({ unitId: id, from: pos, to: pos, killed: true, outcome: outcome, displaced: false, damage: null });
+    });
+    return victims;
+  }
+  function computeEndSpawns(afterState, diff) {
+    var spawns = [];
+    asList(diff && diff.spawned_units).forEach(function (entry) {
+      if (!isObj(entry)) return;
+      var unit = unitById(afterState, txt(entry.unit_id));
+      if (unit && coord(unit.pos)) spawns.push(unit);
+    });
+    return spawns;
+  }
   function buildPlanForFrame(frame, index) {
-    var plan = { frame: frame, mode: 'plain', displayState: null, beforeState: null, afterState: null, actorId: null, actorKind: null, weapon: null, repair: false, start: null, hit: null, move: null, attack: null, victims: [], shots: [], enemyMoves: [], win: false, diff: null };
+    var plan = { frame: frame, mode: 'plain', displayState: null, beforeState: null, afterState: null, actorId: null, actorKind: null, weapon: null, repair: false, start: null, hit: null, move: null, attack: null, victims: [], shots: [], enemyMoves: [], endDeaths: [], spawns: [], win: false, diff: null };
     var bi = frame && isInt(frame.board_index) && frame.board_index >= 0 && frame.board_index < boards.length ? frame.board_index : null;
     var displayState = bi !== null && boards[bi] && isObj(boards[bi].state) ? boards[bi].state : null;
     plan.displayState = displayState;
@@ -2516,6 +2595,8 @@
         plan.mode = 'end';
         plan.shots = computeEnemyShots(prevState, diff);
         plan.enemyMoves = computeEnemyMoves(prevState, diff);
+        plan.endDeaths = computeEndDeaths(prevState, diff, plan.shots);
+        plan.spawns = computeEndSpawns(displayState, diff);
         plan.win = txt(payload.outcome) === 'WIN' || txt(displayState.status) === 'WIN';
       }
       return plan;
