@@ -1,28 +1,67 @@
 {
   "id": "05_chain_combo",
   "name": "Chain Combo",
-  "max_turns": 1,
+  "max_turns": 3,
   "grid_hp": 3,
   "terrain": [
     "......",
     "......",
+    "....W.",
     "......",
     "......",
-    ".BW...",
     "......"
   ],
-  "mech_a": {
-    "x": 0,
-    "y": 3
-  },
-  "mech_b": {
-    "x": 2,
-    "y": 5
-  },
+  "mechs": [
+    {
+      "id": "mech_a",
+      "kind": "mech_a",
+      "weapon": "punch",
+      "pos": {
+        "x": 1,
+        "y": 4
+      }
+    },
+    {
+      "id": "mech_b",
+      "kind": "mech_b",
+      "weapon": "cannon",
+      "pos": {
+        "x": 0,
+        "y": 4
+      }
+    },
+    {
+      "id": "mech_c",
+      "kind": "mech_c",
+      "weapon": "artillery",
+      "pos": {
+        "x": 2,
+        "y": 4
+      }
+    }
+  ],
+  "deploy_zone": [
+    {
+      "x": 1,
+      "y": 2
+    },
+    {
+      "x": 2,
+      "y": 4
+    },
+    {
+      "x": 0,
+      "y": 4
+    },
+    {
+      "x": 1,
+      "y": 4
+    }
+  ],
   "enemies": [
     {
-      "id": "bug_1",
-      "hp": 3,
+      "id": "bug_open",
+      "hp": 2,
       "pos": {
         "x": 1,
         "y": 3
@@ -31,10 +70,74 @@
         {
           "order": 1,
           "kind": "melee",
-          "damage": 1,
+          "damage": 2,
           "dir": "south"
+        },
+        {
+          "order": 1,
+          "kind": "melee",
+          "damage": 1,
+          "dir": "north"
+        },
+        {
+          "order": 1,
+          "kind": "melee",
+          "damage": 1,
+          "dir": "north"
         }
       ]
+    },
+    {
+      "id": "bug_chain",
+      "hp": 4,
+      "pos": {
+        "x": 2,
+        "y": 2
+      },
+      "intents": [
+        {
+          "order": 2,
+          "kind": "melee",
+          "damage": 1,
+          "dir": "north"
+        },
+        {
+          "order": 2,
+          "kind": "melee",
+          "damage": 1,
+          "dir": "north"
+        },
+        {
+          "order": 2,
+          "kind": "melee",
+          "damage": 1,
+          "dir": "north"
+        }
+      ]
+    }
+  ],
+  "spawn_schedule": [
+    {
+      "turn": 2,
+      "pos": {
+        "x": 4,
+        "y": 4
+      },
+      "hp": 1,
+      "move_range": 1,
+      "enemy_kind": "melee_bug",
+      "base_damage": 1
+    },
+    {
+      "turn": 3,
+      "pos": {
+        "x": 5,
+        "y": 4
+      },
+      "hp": 1,
+      "move_range": 1,
+      "enemy_kind": "melee_bug",
+      "base_damage": 1
     }
   ]
 }

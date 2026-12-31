@@ -1,28 +1,63 @@
 {
   "id": "01_water_kill",
   "name": "Water Kill",
-  "max_turns": 1,
+  "max_turns": 3,
   "grid_hp": 3,
   "terrain": [
     "......",
     "......",
-    ".B....",
-    "..W...",
+    "...W..",
+    "......",
     "......",
     "......"
   ],
-  "mech_a": {
-    "x": 2,
-    "y": 0
-  },
-  "mech_b": {
-    "x": 5,
-    "y": 5
-  },
+  "mechs": [
+    {
+      "id": "mech_a",
+      "kind": "mech_a",
+      "weapon": "punch",
+      "pos": {
+        "x": 1,
+        "y": 2
+      }
+    },
+    {
+      "id": "mech_b",
+      "kind": "mech_b",
+      "weapon": "cannon",
+      "pos": {
+        "x": 2,
+        "y": 3
+      }
+    },
+    {
+      "id": "mech_c",
+      "kind": "mech_c",
+      "weapon": "artillery",
+      "pos": {
+        "x": 2,
+        "y": 4
+      }
+    }
+  ],
+  "deploy_zone": [
+    {
+      "x": 1,
+      "y": 2
+    },
+    {
+      "x": 2,
+      "y": 3
+    },
+    {
+      "x": 2,
+      "y": 4
+    }
+  ],
   "enemies": [
     {
-      "id": "bug_1",
-      "hp": 3,
+      "id": "bug_open",
+      "hp": 4,
       "pos": {
         "x": 2,
         "y": 2
@@ -32,9 +67,45 @@
           "order": 1,
           "kind": "melee",
           "damage": 1,
-          "dir": "west"
+          "dir": "south"
+        },
+        {
+          "order": 1,
+          "kind": "melee",
+          "damage": 1,
+          "dir": "south"
+        },
+        {
+          "order": 1,
+          "kind": "melee",
+          "damage": 1,
+          "dir": "south"
         }
       ]
+    }
+  ],
+  "spawn_schedule": [
+    {
+      "turn": 2,
+      "pos": {
+        "x": 0,
+        "y": 0
+      },
+      "hp": 1,
+      "move_range": 1,
+      "enemy_kind": "melee_bug",
+      "base_damage": 1
+    },
+    {
+      "turn": 3,
+      "pos": {
+        "x": 5,
+        "y": 0
+      },
+      "hp": 1,
+      "move_range": 1,
+      "enemy_kind": "melee_bug",
+      "base_damage": 1
     }
   ]
 }

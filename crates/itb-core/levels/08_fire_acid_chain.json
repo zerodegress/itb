@@ -5,47 +5,73 @@
   "grid_hp": 5,
   "terrain": [
     "......",
-    "..FBM.",
     "......",
-    "...MR.",
+    "......",
+    "...F..",
     "......",
     "......"
   ],
   "mechs": [
     {
       "id": "mech_a",
+      "kind": "mech_a",
+      "weapon": "punch",
       "pos": {
-        "x": 0,
-        "y": 0
-      },
-      "weapon": "laser"
+        "x": 1,
+        "y": 5
+      }
     },
     {
       "id": "mech_b",
+      "kind": "mech_b",
+      "weapon": "cannon",
       "pos": {
-        "x": 5,
-        "y": 2
-      },
-      "weapon": "grapple"
+        "x": 4,
+        "y": 5
+      }
+    },
+    {
+      "id": "mech_c",
+      "kind": "mech_c",
+      "weapon": "artillery",
+      "pos": {
+        "x": 3,
+        "y": 5
+      }
+    }
+  ],
+  "deploy_zone": [
+    {
+      "x": 1,
+      "y": 5
+    },
+    {
+      "x": 2,
+      "y": 5
+    },
+    {
+      "x": 3,
+      "y": 5
+    },
+    {
+      "x": 4,
+      "y": 5
     }
   ],
   "enemies": [
     {
-      "id": "bug_armor",
-      "hp": 4,
+      "id": "bug_open",
+      "hp": 2,
       "pos": {
-        "x": 5,
-        "y": 0
+        "x": 0,
+        "y": 5
       },
-      "traits": [
-        "Armor"
-      ],
       "intents": [
         {
           "order": 1,
           "kind": "melee",
-          "damage": 1,
-          "dir": "north"
+          "damage": 2,
+          "dir": "east"
         },
         {
           "order": 1,
@@ -60,17 +86,109 @@
           "dir": "north"
         }
       ]
+    },
+    {
+      "id": "bug_armor",
+      "hp": 3,
+      "pos": {
+        "x": 2,
+        "y": 2
+      },
+      "traits": [
+        "Armor"
+      ],
+      "intents": [
+        {
+          "order": 2,
+          "kind": "melee",
+          "damage": 1,
+          "dir": "north"
+        },
+        {
+          "order": 2,
+          "kind": "melee",
+          "damage": 1,
+          "dir": "north"
+        },
+        {
+          "order": 2,
+          "kind": "melee",
+          "damage": 1,
+          "dir": "north"
+        }
+      ]
+    },
+    {
+      "id": "bug_burn",
+      "hp": 3,
+      "pos": {
+        "x": 4,
+        "y": 4
+      },
+      "intents": [
+        {
+          "order": 3,
+          "kind": "melee",
+          "damage": 1,
+          "dir": "north"
+        },
+        {
+          "order": 3,
+          "kind": "melee",
+          "damage": 1,
+          "dir": "north"
+        },
+        {
+          "order": 3,
+          "kind": "melee",
+          "damage": 1,
+          "dir": "north"
+        }
+      ]
     }
   ],
   "tile_statuses": [
     {
       "pos": {
-        "x": 5,
-        "y": 1
+        "x": 3,
+        "y": 2
       },
       "statuses": [
         "Acid"
       ]
+    },
+    {
+      "pos": {
+        "x": 5,
+        "y": 4
+      },
+      "statuses": [
+        "Fire"
+      ]
+    }
+  ],
+  "spawn_schedule": [
+    {
+      "turn": 2,
+      "pos": {
+        "x": 0,
+        "y": 3
+      },
+      "hp": 1,
+      "move_range": 1,
+      "enemy_kind": "melee_bug",
+      "base_damage": 1
+    },
+    {
+      "turn": 3,
+      "pos": {
+        "x": 5,
+        "y": 2
+      },
+      "hp": 1,
+      "move_range": 1,
+      "enemy_kind": "melee_bug",
+      "base_damage": 1
     }
   ]
 }

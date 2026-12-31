@@ -1,47 +1,70 @@
 {
   "id": "02_friendly_fire",
   "name": "Friendly Fire",
-  "max_turns": 1,
+  "max_turns": 3,
   "grid_hp": 3,
   "terrain": [
     "......",
-    ".B....",
-    ".B....",
+    "....B.",
+    "......",
     "......",
     "......",
     "......"
   ],
-  "mech_a": {
-    "x": 5,
-    "y": 5
-  },
-  "mech_b": {
-    "x": 2,
-    "y": 5
-  },
-  "enemies": [
+  "mechs": [
     {
-      "id": "bug_1",
-      "hp": 2,
+      "id": "mech_a",
+      "kind": "mech_a",
+      "weapon": "punch",
+      "pos": {
+        "x": 0,
+        "y": 2
+      }
+    },
+    {
+      "id": "mech_b",
+      "kind": "mech_b",
+      "weapon": "cannon",
+      "pos": {
+        "x": 1,
+        "y": 2
+      }
+    },
+    {
+      "id": "mech_c",
+      "kind": "mech_c",
+      "weapon": "artillery",
       "pos": {
         "x": 2,
         "y": 2
-      },
-      "intents": [
-        {
-          "order": 2,
-          "kind": "melee",
-          "damage": 1,
-          "dir": "west"
-        }
-      ]
+      }
+    }
+  ],
+  "deploy_zone": [
+    {
+      "x": 1,
+      "y": 1
     },
     {
-      "id": "bug_2",
-      "hp": 3,
+      "x": 0,
+      "y": 2
+    },
+    {
+      "x": 1,
+      "y": 2
+    },
+    {
+      "x": 2,
+      "y": 2
+    }
+  ],
+  "enemies": [
+    {
+      "id": "bug_shooter",
+      "hp": 2,
       "pos": {
-        "x": 1,
-        "y": 3
+        "x": 0,
+        "y": 1
       },
       "intents": [
         {
@@ -49,8 +72,72 @@
           "kind": "projectile",
           "damage": 2,
           "dir": "east"
+        },
+        {
+          "order": 1,
+          "kind": "projectile",
+          "damage": 2,
+          "dir": "east"
+        },
+        {
+          "order": 1,
+          "kind": "projectile",
+          "damage": 2,
+          "dir": "east"
         }
       ]
+    },
+    {
+      "id": "bug_target",
+      "hp": 2,
+      "pos": {
+        "x": 2,
+        "y": 1
+      },
+      "intents": [
+        {
+          "order": 2,
+          "kind": "melee",
+          "damage": 1,
+          "dir": "north"
+        },
+        {
+          "order": 2,
+          "kind": "melee",
+          "damage": 1,
+          "dir": "north"
+        },
+        {
+          "order": 2,
+          "kind": "melee",
+          "damage": 1,
+          "dir": "north"
+        }
+      ]
+    }
+  ],
+  "spawn_schedule": [
+    {
+      "turn": 2,
+      "pos": {
+        "x": 4,
+        "y": 5
+      },
+      "hp": 1,
+      "move_range": 1,
+      "enemy_kind": "melee_bug",
+      "base_damage": 1
+    },
+    {
+      "turn": 3,
+      "pos": {
+        "x": 5,
+        "y": 4
+      },
+      "hp": 1,
+      "move_range": 1,
+      "enemy_kind": "melee_bug",
+      "base_damage": 1
     }
   ]
 }

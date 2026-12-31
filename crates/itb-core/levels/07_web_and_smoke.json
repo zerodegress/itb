@@ -15,33 +15,106 @@
     {
       "id": "mech_a",
       "kind": "mech_a",
-      "weapon": "smoke_pulse",
+      "weapon": "punch",
       "pos": {
-        "x": 0,
-        "y": 0
+        "x": 2,
+        "y": 3
       }
     },
     {
       "id": "mech_b",
       "kind": "mech_b",
-      "weapon": "punch",
+      "weapon": "cannon",
       "pos": {
-        "x": 2,
-        "y": 2
+        "x": 3,
+        "y": 4
       }
+    },
+    {
+      "id": "mech_c",
+      "kind": "mech_c",
+      "weapon": "artillery",
+      "pos": {
+        "x": 1,
+        "y": 4
+      }
+    }
+  ],
+  "deploy_zone": [
+    {
+      "x": 2,
+      "y": 3
+    },
+    {
+      "x": 1,
+      "y": 4
+    },
+    {
+      "x": 2,
+      "y": 4
+    },
+    {
+      "x": 3,
+      "y": 4
     }
   ],
   "enemies": [
     {
       "id": "bug_web",
-      "hp": 2,
+      "hp": 3,
       "pos": {
         "x": 3,
-        "y": 2
+        "y": 3
       },
       "enemy_kind": "webber",
-      "base_damage": 1,
+      "base_damage": 2,
       "move_range": 0
+    },
+    {
+      "id": "bug_smoke",
+      "hp": 2,
+      "pos": {
+        "x": 4,
+        "y": 1
+      },
+      "enemy_kind": "spitter",
+      "base_damage": 2,
+      "move_range": 0
+    }
+  ],
+  "spawn_schedule": [
+    {
+      "turn": 2,
+      "pos": {
+        "x": 5,
+        "y": 4
+      },
+      "hp": 1,
+      "move_range": 1,
+      "enemy_kind": "melee_bug",
+      "base_damage": 1
+    },
+    {
+      "turn": 3,
+      "pos": {
+        "x": 0,
+        "y": 4
+      },
+      "hp": 1,
+      "move_range": 1,
+      "enemy_kind": "melee_bug",
+      "base_damage": 1
+    }
+  ],
+  "tile_statuses": [
+    {
+      "pos": {
+        "x": 4,
+        "y": 1
+      },
+      "statuses": [
+        "Smoke"
+      ]
     }
   ]
 }
