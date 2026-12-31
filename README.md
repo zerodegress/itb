@@ -68,14 +68,14 @@ curl -sS "$ITB_API_URL/api/v1/sessions/$ITB_SESSION_ID/score"
 
 - 每台机甲每回合可移动一次并攻击或维修一次，也可只执行其中一项；仅移动且尚未行动时可用 `undo` 撤回（被强制位移或原点被占据时不可撤回）。`--repair` 回复 1 HP 并清除 `OnFire`/`Acid`/`Frozen`，消耗攻击机会。
 - 带部署区的关卡以 `DEPLOYING` 阶段（第 0 回合）开始，用 `deploy` 放置全部机甲后进入第 1 回合战斗。
-- 敌人优先使用当前回合的静态意图，其余由确定性 AI（`MeleeBug`、`Spitter`、`ArtilleryBug`、`Webber`）驱动；`spawn_schedule` 按回合增援，落点被占据时触发 `SPAWN_BLOCK` 并伤害占据者（机甲占据时记入同名标签）。
+- 敌人优先使用当前回合的静态意图，其余由确定性 AI（`MeleeBug`、`Spitter`、`ArtilleryBug`、`Webber`）驱动；AI 优先攻击建筑、其次机甲，同档位下会避免命中友军；`spawn_schedule` 按回合增援，落点被占据时触发 `SPAWN_BLOCK` 并伤害占据者（机甲占据时记入同名标签）。
 - 武器包括 `Punch`、`Cannon`、`Artillery`、`Grapple`、`Swap`、`Laser`、`SmokePulse`；单位特性包括 `Flying`（不受水/深坑即死与火焰地形影响）与 `Armor`（令武器伤害 -1；目标带 `Acid` 时伤害翻倍并无视 `Armor`）。
 - 地形与状态：`Forest` 受击后变 `Plain` 并起火，`Cracked` 受击后塌为 `Chasm`，`Mountain`/`CrackedMountain` 可被破坏，`Building` 拥有独立耐久且摧毁后变 `Plain`。地块状态 `Smoke`（烟中机甲不能攻击、敌军意图取消）、`Fire`（使非飞行单位 `OnFire`）、`Acid`（进入后附加 `Acid` 状态）；单位状态 `Shield`（抵挡一次伤害）、`Frozen`（无法移动或攻击，维修可解除）、`OnFire`（回合初受 1 点伤害）、`Acid`（武器伤害翻倍且无视 `Armor`）、`Webbed`（不能移动）。
 - 关卡灾害（`Airstrike`、`TidalWave`）会在状态中通过 `HAZARD PREVIEW` 提前预告，并在指定回合结束时结算。
 
 ## 内置关卡
 
-内置关卡共 10 个：`01_water_kill`、`02_friendly_fire`、`03_artillery_split`、`04_body_block`、`05_chain_combo`、`06_spawn_block`、`07_web_and_smoke`、`08_fire_acid_chain`、`09_three_mech_defense`、`10_swarm_siege`。其中 `06_spawn_block`、`07_web_and_smoke`、`08_fire_acid_chain` 最多 3 回合，`09_three_mech_defense` 最多 4 回合，`10_swarm_siege` 最多 6 回合并使用部署区与经典 `Punch`/`Cannon`/`Artillery` 三台机甲组合：9 只初始 AI 虫加第 2-6 回合共 14 只增援，配合建筑、水域、森林、酸液、空袭与潮汐，存在全灭且三机甲存活、建筑零损伤的完美解。
+内置关卡共 10 个：`01_water_kill`、`02_friendly_fire`、`03_artillery_split`、`04_body_block`、`05_chain_combo`、`06_spawn_block`、`07_web_and_smoke`、`08_fire_acid_chain`、`09_three_mech_defense`、`10_swarm_siege`。其中 `06_spawn_block`、`07_web_and_smoke`、`08_fire_acid_chain` 最多 3 回合，`09_three_mech_defense` 最多 4 回合，`10_swarm_siege` 最多 6 回合并使用部署区与经典 `Punch`/`Cannon`/`Artillery` 三台机甲组合：6 只初始 AI 虫加第 2-6 回合每回合 2 只共 10 只增援（全关 16 只），配合建筑、水域、森林、酸液、空袭与潮汐，存在全灭且三机甲存活、建筑零损伤的完美解。
 
 ## 回放播放器
 
