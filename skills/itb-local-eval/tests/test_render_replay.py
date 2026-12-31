@@ -1630,6 +1630,46 @@ class RenderHtmlTests(unittest.TestCase):
             self.assertEqual(extract_embedded_payload(html_text)["title"], "Written Replay")
 
 
+class PlayerTemplateTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.player_js = (
+            render_replay.DEFAULT_TEMPLATE.parent / "replay_player.js"
+        ).read_text(encoding="utf-8")
+
+    def test_player_uses_weapon_driven_mech_models(self):
+        self.assertIn("if (weapon === 'artillery') return 'mech_b';", self.player_js)
+        self.assertIn("if (weapon === 'cannon') return 'mech_c';", self.player_js)
+        self.assertIn("if (weapon) return 'mech_a';", self.player_js)
+
+    def test_player_laser_stops_at_blockers_and_previews_sim_board_changes(self):
+        self.assertIn("function laserRayEnd(state, start, target) {", self.player_js)
+        self.assertIn("function applyDiffToState(beforeState, diff) {", self.player_js)
+        self.assertNotIn(
+            "if (weapon === 'laser' || (plan.hit && plan.hit.hitType === 'edge')) targetHit = plan.attack;",
+            self.player_js,
+        )
+
+    def test_player_has_grapple_and_smoke_pulse_animations(self):
+        self.assertIn("VoxelBoardScene.prototype.animateGrapple =", self.player_js)
+        self.assertIn("VoxelBoardScene.prototype.animateSmokePulse =", self.player_js)
+
+    def test_player_filters_combat_and_terminal_markers(self):
+        self.assertIn("function isTerminalStatus(status) {", self.player_js)
+        self.assertIn("function isDeployState(state) {", self.player_js)
+        self.assertIn("if (isDeployState(state) && Array.isArray(state.deploy_zone)) {", self.player_js)
+        self.assertIn("if (!terminal && asList(state.pending_hazards).length)", self.player_js)
+
+    def test_player_prefers_event_command_over_batched_tool_call(self):
+        start = self.player_js.index("function frameCommand(frame) {")
+        end = self.player_js.index("function frameDescription(frame) {")
+        body = self.player_js[start:end]
+        self.assertLess(
+            body.index("frame.stream === 'engine'"),
+            body.index("isObj(frame.linked_tool_call)"),
+        )
+
+
 DEMO_LEVEL_IDS = (
     "01_water_kill",
     "02_friendly_fire",

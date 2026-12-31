@@ -452,6 +452,7 @@
     var weapon = effectiveWeapon(unit);
     if (weapon === 'artillery') return 'mech_b';
     if (weapon === 'cannon') return 'mech_c';
+    if (weapon) return 'mech_a';
     if (kind === 'mech_a' || kind === 'mech_b' || kind === 'mech_c') return kind;
     return 'mech_a';
   }
@@ -1017,6 +1018,8 @@
   VoxelBoardScene.prototype.rebuildMarkers = function (state) {
     this.clearMarkers();
     if (!state) return;
+    var deploying = isDeployState(state);
+    var terminal = isTerminalStatus(state.status);
     unitsFromState(state).forEach(function (unit) {
       if (unit.side !== 'enemy') return;
       var info = computeIntent(state, unit);
@@ -1068,16 +1071,18 @@
       hpCube.name = 'building-hp';
       self.markersGroup.add(hpCube);
     });
-    asList(state.deploy_zone).forEach(function (zoneValue) {
-      var zone = coord(zoneValue);
-      if (!zone || !inBounds(zone.x, zone.y)) return;
-      var zonePos = gridToWorld(zone.x, zone.y);
-      var zoneCube = makeSimpleCube(0.15, 0x38bdf8, zonePos.x, 0.04, zonePos.z, true);
-      zoneCube.material.transparent = true;
-      zoneCube.material.opacity = 0.75;
-      zoneCube.name = 'deploy-zone';
-      self.markersGroup.add(zoneCube);
-    });
+    if (deploying) {
+      asList(state.deploy_zone).forEach(function (zoneValue) {
+        var zone = coord(zoneValue);
+        if (!zone || !inBounds(zone.x, zone.y)) return;
+        var zonePos = gridToWorld(zone.x, zone.y);
+        var zoneCube = makeSimpleCube(0.15, 0x38bdf8, zonePos.x, 0.04, zonePos.z, true);
+        zoneCube.material.transparent = true;
+        zoneCube.material.opacity = 0.75;
+        zoneCube.name = 'deploy-zone';
+        self.markersGroup.add(zoneCube);
+      });
+    }
     asList(state.active_spawns).forEach(function (spawn) {
       if (!isObj(spawn)) return;
       var spawnPosValue = coord(spawn.pos);
@@ -1089,19 +1094,21 @@
       spawnCube.name = 'active-spawn';
       self.markersGroup.add(spawnCube);
     });
-    asList(state.pending_hazards).forEach(function (hazard) {
-      var kind = snakeKey(hazard && hazard.kind);
-      var color = kind === 'airstrike' ? 0xef4444 : (kind === 'tidal_wave' ? 0x0ea5e9 : null);
-      if (color === null) return;
-      hazardAffectedTiles(hazard).forEach(function (tile) {
-        var hazardPos = gridToWorld(tile.x, tile.y);
-        var hazardCube = makeSimpleCube(0.2, color, hazardPos.x, 0.07, hazardPos.z, true);
-        hazardCube.material.transparent = true;
-        hazardCube.material.opacity = 0.5;
-        hazardCube.name = 'hazard-' + kind;
-        self.markersGroup.add(hazardCube);
+    if (!terminal) {
+      asList(state.pending_hazards).forEach(function (hazard) {
+        var kind = snakeKey(hazard && hazard.kind);
+        var color = kind === 'airstrike' ? 0xef4444 : (kind === 'tidal_wave' ? 0x0ea5e9 : null);
+        if (color === null) return;
+        hazardAffectedTiles(hazard).forEach(function (tile) {
+          var hazardPos = gridToWorld(tile.x, tile.y);
+          var hazardCube = makeSimpleCube(0.2, color, hazardPos.x, 0.07, hazardPos.z, true);
+          hazardCube.material.transparent = true;
+          hazardCube.material.opacity = 0.5;
+          hazardCube.name = 'hazard-' + kind;
+          self.markersGroup.add(hazardCube);
+        });
       });
-    });
+    }
   };
 
   VoxelBoardScene.prototype.schedule = function (delaySec, fn) {
@@ -1444,6 +1451,93 @@
     }
   }
 
+  function laserRayEnd(state, start, target) {
+    if (!start || !target) return null;
+    if (start.x !== target.x && start.y !== target.y) return { x: target.x, y: target.y };
+    var dir = attackDirection(start, target);
+    if (!dir || (!dir.dx && !dir.dy)) return { x: start.x, y: start.y };
+    var cur = { x: start.x, y: start.y };
+    var end = null;
+    while (true) {
+      var next = { x: cur.x + dir.dx, y: cur.y + dir.dy };
+      if (!inBounds(next.x, next.y)) break;
+      end = next;
+      var terrain = terrainAt(state, next.x, next.y);
+      if (terrain === 'mountain' || terrain === 'cracked_mountain') break;
+      cur = next;
+    }
+    return end || { x: start.x, y: start.y };
+  }
+
+  function isTerminalStatus(status) {
+    var key = txt(status).toUpperCase();
+    return key === 'WIN' || key === 'LOSE' || key === 'CIRCUIT_BROKEN';
+  }
+
+  function isDeployState(state) {
+    if (!isObj(state)) return false;
+    return snakeKey(state.phase) === 'deploying' || state.turn === 0;
+  }
+
+  function applyDiffToState(beforeState, diff) {
+    if (!isObj(beforeState) || !isObj(diff)) return beforeState;
+    var state = JSON.parse(JSON.stringify(beforeState));
+    if (!Array.isArray(state.units)) state.units = [];
+    asList(diff.terrain_changes).forEach(function (change) {
+      var p = coord(change && change.pos);
+      if (!p || !inBounds(p.x, p.y) || !Array.isArray(state.terrain) || !Array.isArray(state.terrain[p.x])) return;
+      state.terrain[p.x][p.y] = normalizeTerrainKey(change.after);
+    });
+    if (num(diff.grid_hp_after) !== null) state.grid_hp = diff.grid_hp_after;
+    asList(diff.tile_status_changes).forEach(function (change) {
+      var p = coord(change && change.pos);
+      if (!p || !inBounds(p.x, p.y)) return;
+      if (!isObj(state.tile_statuses)) state.tile_statuses = {};
+      var after = toValueList(change.after).map(normalizeStatusKey).filter(function (item) { return item.length > 0; });
+      var key = p.x + ',' + p.y;
+      if (after.length) state.tile_statuses[key] = after;
+      else delete state.tile_statuses[key];
+    });
+    asList(diff.unit_status_changes).forEach(function (change) {
+      var unit = unitById(state, txt(change && change.unit_id));
+      if (!unit) return;
+      var after = change.after !== undefined ? change.after : change.statuses_after;
+      unit.statuses = toValueList(after).map(normalizeStatusKey).filter(function (item) { return item.length > 0; });
+    });
+    asList(diff.damage).forEach(function (entry) {
+      var unit = unitById(state, txt(entry && entry.unit_id));
+      if (!unit) return;
+      if (isInt(entry.hp_after)) unit.hp = entry.hp_after;
+      var to = coord(entry.to);
+      if (to) unit.pos = to;
+    });
+    asList(diff.displacements).forEach(function (entry) {
+      var unit = unitById(state, txt(entry && entry.unit_id));
+      var to = coord(entry && entry.to);
+      if (unit && to) unit.pos = to;
+    });
+    asList(diff.deaths).forEach(function (entry) {
+      var id = txt(entry && entry.unit_id);
+      if (!id) return;
+      state.units = state.units.filter(function (unit) { return txt(unit && unit.id) !== id; });
+    });
+    asList(diff.spawned_units).forEach(function (entry) {
+      if (!isObj(entry)) return;
+      var id = txt(entry.unit_id);
+      var p = coord(entry.pos);
+      if (!id || !p || unitById(state, id)) return;
+      var hp = isInt(entry.hp) ? entry.hp : 1;
+      state.units.push({ id: id, side: txt(entry.side) || 'enemy', kind: txt(entry.kind) || 'enemy', hp: hp, max_hp: hp, pos: p, moved: false, acted: false, intent: null, weapon: null, enemy_kind: entry.enemy_kind || null, traits: asList(entry.traits), statuses: [], submerged: false, disabled: false });
+    });
+    return state;
+  }
+
+  function diffHasChanges(diff) {
+    if (!isObj(diff)) return false;
+    if (asList(diff.terrain_changes).length || asList(diff.tile_status_changes).length || asList(diff.damage).length || asList(diff.displacements).length || asList(diff.deaths).length || asList(diff.unit_status_changes).length || asList(diff.spawned_units).length) return true;
+    return num(diff.grid_hp_before) !== null && num(diff.grid_hp_after) !== null && diff.grid_hp_before !== diff.grid_hp_after;
+  }
+
   VoxelBoardScene.prototype.animateCannon = function (actorMesh, fromGrid, targetGrid, playAudio, onImpact) {
     if (!actorMesh) { if (onImpact) onImpact(); return; }
     var self = this;
@@ -1484,6 +1578,68 @@
         });
         if (onImpact) onImpact();
       });
+    });
+  };
+
+  VoxelBoardScene.prototype.animateGrapple = function (actorMesh, targetGrid, playAudio, onImpact) {
+    if (!actorMesh) { if (onImpact) onImpact(); return; }
+    var self = this;
+    var pivot = actorMesh.getObjectByName('bodyPivot');
+    var p0 = gridToWorld(actorMesh.userData.gx, actorMesh.userData.gy);
+    var p1 = gridToWorld(targetGrid[0], targetGrid[1]);
+    var startYaw = actorMesh.rotation.y;
+    var atkYaw = Math.atan2(p1.x - p0.x, p1.z - p0.z);
+    if (playAudio) playSfx('charge');
+    this.addTween(0.16, function (t) {
+      actorMesh.rotation.y = ease.lerpAngle(startYaw, atkYaw, ease.outCubic(t));
+      if (pivot) pivot.position.z = 0.04 * ease.outCubic(t);
+    }, function () {
+      actorMesh.userData.lastYaw = atkYaw;
+      if (playAudio) playSfx('mortar');
+      var distance = Math.hypot(p1.x - p0.x, p1.z - p0.z);
+      var tether = makeSimpleCube(0.08, 0x84cc16, (p0.x + p1.x) / 2, 0.46, (p0.z + p1.z) / 2, true);
+      tether.rotation.y = atkYaw;
+      tether.scale.set(0.08, 0.08, Math.max(0.08, distance));
+      tether.material.transparent = true;
+      self.fxGroup.add(tether);
+      self.spawnParticles(p1.x, 0.35, p1.z, 0x84cc16, 10, 1.8, 2.2, 0.05, 0.09);
+      self.addTween(0.24, function (t) {
+        tether.material.opacity = 1 - t;
+        tether.scale.x = 0.08 * (1 - t * 0.4);
+      }, function () {
+        self.fxGroup.remove(tether);
+        if (pivot) pivot.position.set(0, 0, 0);
+        if (onImpact) onImpact();
+      });
+    });
+  };
+
+  VoxelBoardScene.prototype.animateSmokePulse = function (actorMesh, targetGrid, playAudio, onImpact) {
+    var self = this;
+    var pivot = actorMesh ? actorMesh.getObjectByName('bodyPivot') : null;
+    var targetPos = gridToWorld(targetGrid[0], targetGrid[1]);
+    if (playAudio) playSfx('charge');
+    this.addTween(0.18, function (t) {
+      if (pivot) pivot.scale.set(1 + 0.10 * t, 1 - 0.08 * t, 1 + 0.10 * t);
+    }, function () {
+      if (pivot) pivot.scale.set(1, 1, 1);
+      if (playAudio) playSfx('bump');
+      self.spawnParticles(targetPos.x, 0.34, targetPos.z, 0x94a3b8, 22, 2.2, 2.8, 0.07, 0.13);
+      self.spawnParticles(targetPos.x, 0.42, targetPos.z, 0xcbd5e1, 12, 1.5, 2.2, 0.06, 0.11);
+      if (onImpact) onImpact();
+    });
+  };
+
+  VoxelBoardScene.prototype.spawnTerrainImpactEffects = function (changes, skipGrid, playAudio) {
+    var self = this;
+    asList(changes).forEach(function (change) {
+      var p = coord(change && change.pos);
+      if (!p || !inBounds(p.x, p.y)) return;
+      if (skipGrid && skipGrid[0] === p.x && skipGrid[1] === p.y) return;
+      var pos = gridToWorld(p.x, p.y);
+      self.spawnVoxelProp('vfx_impact_burst', p.x, p.y, 0.04, 0.42, 0.9);
+      self.spawnParticles(pos.x, 0.3, pos.z, 0xf97316, 12, 2.2, 2.8, 0.05, 0.1);
+      if (playAudio) playSfx('boom');
     });
   };
 
@@ -1602,9 +1758,18 @@
       this.syncState(beforeState);
       var actorMesh = plan.actorId ? this.unitMeshes.get(plan.actorId) : null;
       if (!actorMesh) { this.syncState(displayState); return; }
+      var previewState = plan.mode === 'sim' && diffHasChanges(plan.diff) ? applyDiffToState(beforeState, plan.diff) : null;
       var finish = function () {
-        if (plan.mode === 'sim') self.schedule(0.14, function () { self.syncState(beforeState); });
-        else self.schedule(0.14, function () { self.syncState(afterState || displayState); });
+        if (plan.mode === 'sim') {
+          if (previewState) {
+            self.syncState(previewState);
+            self.schedule(0.55, function () { self.syncState(beforeState); });
+          } else {
+            self.schedule(0.14, function () { self.syncState(beforeState); });
+          }
+        } else {
+          self.schedule(0.14, function () { self.syncState(afterState || displayState); });
+        }
       };
       var runAttack = function () {
         var fromGrid = [actorMesh.userData.gx, actorMesh.userData.gy];
@@ -1625,10 +1790,16 @@
           });
         } else if (weapon === 'cannon' || weapon === 'laser') {
           var targetHit = plan.hit && plan.hit.coord ? plan.hit.coord : plan.attack;
-          if (weapon === 'laser' || (plan.hit && plan.hit.hitType === 'edge')) targetHit = plan.attack;
+          if (weapon === 'laser') targetHit = plan.hit && plan.hit.coord ? plan.hit.coord : (laserRayEnd(beforeState, { x: fromGrid[0], y: fromGrid[1] }, plan.attack) || plan.attack);
+          else if (plan.hit && plan.hit.hitType === 'edge') targetHit = plan.attack;
           self.animateCannon(actorMesh, fromGrid, [targetHit.x, targetHit.y], playAudio, function () {
+            if (weapon === 'laser') self.spawnTerrainImpactEffects(asList(plan.diff && plan.diff.terrain_changes), [targetHit.x, targetHit.y], playAudio);
             finishAttack();
           });
+        } else if (weapon === 'grapple') {
+          self.animateGrapple(actorMesh, [plan.attack.x, plan.attack.y], playAudio, finishAttack);
+        } else if (weapon === 'smoke_pulse') {
+          self.animateSmokePulse(actorMesh, [plan.attack.x, plan.attack.y], playAudio, finishAttack);
         } else {
           self.animatePunch(actorMesh, [plan.attack.x, plan.attack.y], playAudio, function () {
             finishAttack();
@@ -1889,6 +2060,13 @@
   }
   function frameCommand(frame) {
     if (!isObj(frame)) return '';
+    if (frame.stream === 'engine' && isObj(frame.engine)) {
+      var eventCommandType = txt(frame.engine.event_type);
+      var eventCommandPayload = isObj(frame.engine.payload) ? frame.engine.payload : {};
+      if (eventCommandType === 'sim' || eventCommandType === 'act' || eventCommandType === 'end' || eventCommandType === 'undo' || eventCommandType === 'deploy') {
+        return commandForEvent(eventCommandType, eventCommandPayload, txt(eventCommandPayload.unit_id));
+      }
+    }
     if (isObj(frame.linked_tool_call)) {
       var linkedCmd = commandText(frame.linked_tool_call.arguments);
       if (linkedCmd) return linkedCmd;
@@ -2151,8 +2329,10 @@
       plan.move = coord(payload.move);
       plan.attack = coord(payload.attack);
       plan.start = plan.move || (simActor ? coord(simActor.pos) : null);
-      if (plan.weapon === 'cannon' && plan.attack && plan.start) {
-        plan.hit = traceRayHit(displayState, plan.start, attackDirection(plan.start, plan.attack));
+      if ((plan.weapon === 'cannon' || plan.weapon === 'laser') && plan.attack && plan.start) {
+        plan.hit = plan.weapon === 'laser'
+          ? { hitType: 'laser', coord: laserRayEnd(displayState, plan.start, plan.attack), targetUnitId: null }
+          : traceRayHit(displayState, plan.start, attackDirection(plan.start, plan.attack));
       }
       plan.victims = computeVictims(displayState, payload, diff);
       return plan;
@@ -2173,8 +2353,10 @@
         plan.move = coord(payload.move);
         plan.attack = coord(payload.attack);
         plan.start = plan.move || (actor ? coord(actor.pos) : null);
-        if (plan.weapon === 'cannon' && plan.attack && plan.start) {
-          plan.hit = traceRayHit(prevState, plan.start, attackDirection(plan.start, plan.attack));
+        if ((plan.weapon === 'cannon' || plan.weapon === 'laser') && plan.attack && plan.start) {
+          plan.hit = plan.weapon === 'laser'
+            ? { hitType: 'laser', coord: laserRayEnd(prevState, plan.start, plan.attack), targetUnitId: null }
+            : traceRayHit(prevState, plan.start, attackDirection(plan.start, plan.attack));
         }
         plan.victims = computeVictims(prevState, payload, diff);
         if (!plan.actorId || !plan.actorKind) plan.mode = 'plain';
@@ -3049,7 +3231,8 @@
     if (tileEntries.length) appendSection('地块状态', tileEntries);
     var buildingHpEntries = coordMapEntries(state.building_hp).map(function (entry) { return coordText(entry.pos) + '=' + entry.value; });
     if (buildingHpEntries.length) appendSection('建筑耐久', buildingHpEntries);
-    if (Array.isArray(state.deploy_zone)) {
+    var terminal = isTerminalStatus(state.status);
+    if (isDeployState(state) && Array.isArray(state.deploy_zone)) {
       var deployText = coordListText(state.deploy_zone);
       appendSection('部署区域', [deployText || '(none)']);
     }
@@ -3060,8 +3243,19 @@
         return coordText(spawnPos) + ':' + (enemyKindLabel({ side: 'enemy', enemy_kind: spawn.enemy_kind }) || 'Enemy');
       }).filter(Boolean));
     }
-    if (asList(state.pending_hazards).length) appendSection('灾害预告', asList(state.pending_hazards).map(hazardLabelText).filter(Boolean));
-    if (asList(state.hazards).length) appendSection('灾害计划', asList(state.hazards).map(hazardLabelText).filter(Boolean));
+    if (!terminal && asList(state.pending_hazards).length) appendSection('灾害预告', asList(state.pending_hazards).map(hazardLabelText).filter(Boolean));
+    if (!terminal && asList(state.hazards).length) {
+      var currentTurn = isInt(state.turn) ? state.turn : 0;
+      var pendingLabels = {};
+      asList(state.pending_hazards).forEach(function (hazard) { pendingLabels[hazardLabelText(hazard)] = true; });
+      var plannedHazards = asList(state.hazards).filter(function (hazard) {
+        if (!isObj(hazard)) return false;
+        var turn = num(hazard.turn);
+        if (turn !== null && turn < currentTurn) return false;
+        return !pendingLabels[hazardLabelText(hazard)];
+      });
+      if (plannedHazards.length) appendSection('灾害计划', plannedHazards.map(hazardLabelText).filter(Boolean));
+    }
     var units = unitsFromState(state);
     [['mech', '机甲'], ['enemy', '敌方单位']].forEach(function (group) {
       var groupUnits = units.filter(function (unit) { return unit.side === group[0]; });
