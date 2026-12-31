@@ -1836,6 +1836,33 @@ class PlayerTemplateTests(unittest.TestCase):
         for needle in (".opening-overlay", ".opening-placement.is-current", "body.terminal-frame #btn-replay-step"):
             self.assertIn(needle, css_text)
 
+    def test_player_supports_move_to_and_attack_false_intents(self):
+        for needle in (
+            "function intentOrigin(unit) {",
+            "unit.intent.attack === false",
+            "var moveTo = isObj(unit.intent) ? coord(unit.intent.move_to) : null;",
+            "if (!info || info.attack === false || !info.target) return;",
+            "if (!info || info.attack === false || !info.target) return;\n        if (info.hitType === 'edge') return;",
+            "var prefix = info.moveTo ? '移动 ' + coordText(info.moveTo) + ' → ' : '';",
+            "if (info.attack === false) return prefix ? prefix + '不攻击' : '不攻击';",
+        ):
+            self.assertIn(needle, self.player_js)
+
+    def test_player_sequences_enemy_actions_and_opening_moves(self):
+        for needle in (
+            "function computeEndActions(beforeState, afterState, diff) {",
+            "function attackEffectsFor(beforeState, afterState, diff, actorId, target, kind, used) {",
+            "plan.endActions = endActions.actions;",
+            "key: 'step-move'",
+            "scene.startOpeningStepMove(stepSchedule.actorId, moveFrom, landing, self.playAudio);",
+            "scene.updateOpeningStepMove(t);",
+            "scene.finishOpeningStepMove(stepSchedule.actorId, landing);",
+            "self.debugAction = { phase: 'restore', actorId: id };",
+            "self.debugAction = actionDebug(action, 'impact');",
+            "return { actions: actions, remainingVictims: remaining.list, remainingTerrain: remainingTerrain, shots: shots, moves: moves };",
+        ):
+            self.assertIn(needle, self.player_js)
+
     def test_player_opening_schedule_uses_authoritative_steps_and_final_handoff(self):
         self.assertIn("plan.openingSchedule = openingSchedule(validation.opening, displayState);", self.player_js)
         self.assertIn("plan.openingBoundaries = openingBoundaries(validation.opening, plan.openingSchedule);", self.player_js)
