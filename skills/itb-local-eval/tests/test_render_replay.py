@@ -1350,7 +1350,134 @@ class SyntheticPayloadTests(unittest.TestCase):
         )
 
 
+class OpeningFixtureTests(unittest.TestCase):
+    def load_opening(self, name):
+        path = TESTS_DIR / 'fixtures' / name
+        records, errors = render_replay.load_replay_records(path)
+        self.assertEqual(errors, [])
+        return records, render_replay.build_player_payload(records, title=name)
+
+    def test_valid_opening_fixture_preserves_wire_and_timeline_alignment(self):
+        records, payload = self.load_opening('opening_deploy_valid_replay.jsonl')
+        self.assertEqual(len(records), 4)
+        self.assertEqual(len(payload['frames']), 3)
+        self.assertEqual(len(payload['boards']), 3)
+        self.assertEqual([frame['label'] for frame in payload['frames']], ['Tool result · bash', 'DEPLOY', 'ACT · mech_b'])
+        self.assertEqual([frame['board_index'] for frame in payload['frames']], [0, 1, 2])
+        self.assertEqual([frame['board_changed'] for frame in payload['frames']], [False, True, True])
+        engine_frames = [frame for frame in payload['frames'] if frame['stream'] == 'engine']
+        self.assertEqual(len(engine_frames), 2)
+        self.assertEqual(payload['overview']['engine_events'], 2)
+        self.assertEqual(payload['overview']['status'], 'PLAYING')
+        self.assertEqual(payload['overview']['mechs_alive'], 1)
+        self.assertEqual(payload['overview']['enemies_alive'], 3)
+        self.assertEqual(payload['overview']['tags'], ['FRIENDLY_FIRE'])
+        deploy = engine_frames[0]
+        self.assertEqual(deploy['subtitle'], 'mech_a=(1,1), mech_b=(2,1)')
+        opening = deploy['engine']['payload']['opening']
+        self.assertEqual(opening['version'], 1)
+        self.assertEqual([e['unit_id'] for e in opening['initial_enemies']], ['bug_1', 'bug_2', 'bug_3'])
+        self.assertEqual([p['unit_id'] for p in opening['placements']], ['mech_a', 'mech_b'])
+        self.assertEqual([p['pos'] for p in opening['placements']], [{'x': 1, 'y': 1}, {'x': 2, 'y': 1}])
+        self.assertEqual(opening['placements'][0]['unit']['id'], 'mech_a')
+        self.assertEqual(opening['placements'][1]['unit']['weapon'], 'artillery')
+        self.assertEqual(opening['final_status'], 'PLAYING')
+        self.assertIn('state_after_opening', opening)
+        self.assertEqual(opening['state_after_opening']['status'], 'PLAYING')
+        self.assertEqual(opening['state_before_opening']['phase'], 'COMBAT')
+        self.assertEqual(opening['initial_enemies'][0]['pos'], {'x': 2, 'y': 3})
+        before_bug = next(u for u in opening['state_before_opening']['units'] if u['id'] == 'bug_1')
+        self.assertEqual(before_bug['pos'], {'x': 1, 'y': 2})
+        steps = opening['steps']
+        self.assertEqual([s['actor_id'] for s in steps], ['bug_1', 'bug_2', 'bug_3'])
+        self.assertEqual([s['result'] for s in steps], ['resolved', 'skipped', 'resolved'])
+        self.assertEqual(steps[1]['skip_reason'], 'frozen')
+        self.assertNotIn('diff', steps[1])
+        self.assertNotIn('state_after', steps[1])
+        self.assertEqual(steps[0]['diff']['deaths'][0]['unit_id'], 'mech_a')
+        self.assertFalse(any(u['id'] == 'mech_a' for u in steps[0]['state_after']['units']))
+        self.assertFalse(any(u['id'] == 'mech_a' for u in opening['state_after_opening']['units']))
+        self.assertEqual(steps[2]['diff']['tags'], ['FRIENDLY_FIRE'])
+        self.assertEqual(steps[2]['state_after'], opening['state_after_opening'])
+        final_board = payload['boards'][2]['state']
+        self.assertEqual(final_board['status'], 'PLAYING')
+        self.assertEqual(final_board['tags'], ['FRIENDLY_FIRE'])
+        self.assertNotEqual(final_board['units'], opening['state_after_opening']['units'])
+        html_text = render_replay.render_player_html(payload)
+        embedded = extract_embedded_payload(html_text)
+        self.assertEqual(embedded['frames'][1]['engine']['payload']['opening'], opening)
+        self.assertEqual(html_text.count('</script>'), 5)
+        self.assertIsNone(EXTERNAL_ASSET_RE.search(html_text))
+        self.assertIn('id="opening-overlay"', html_text)
+        serialized = json.dumps(payload, ensure_ascii=False)
+        for needle in ('/home/', '.scratch', 'engine_events_path', 'pi_session_path'):
+            self.assertNotIn(needle, serialized)
+
+    def test_immediate_lose_opening_keeps_terminal_state_after_opening(self):
+        records, payload = self.load_opening('opening_deploy_lose_replay.jsonl')
+        self.assertEqual(len(records), 3)
+        self.assertEqual(len(payload['frames']), 2)
+        self.assertEqual(len(payload['boards']), 2)
+        self.assertEqual([frame['label'] for frame in payload['frames']], ['Tool result · bash', 'DEPLOY'])
+        deploy = payload['frames'][1]
+        opening = deploy['engine']['payload']['opening']
+        self.assertEqual(opening['final_status'], 'LOSE')
+        self.assertEqual(opening['state_after_opening']['status'], 'LOSE')
+        last_step = opening['steps'][-1]
+        self.assertEqual(last_step['result'], 'resolved')
+        self.assertEqual(last_step['state_after']['status'], 'PLAYING')
+        self.assertEqual(len(opening['steps']), 2)
+        self.assertEqual([s['actor_id'] for s in opening['steps']], ['bug_a', 'bug_b'])
+        killed = [entry['unit_id'] for entry in opening['steps'][0]['diff']['deaths']]
+        self.assertEqual(killed, ['mech_a'])
+        killed = [entry['unit_id'] for entry in opening['steps'][1]['diff']['deaths']]
+        self.assertEqual(killed, ['mech_b'])
+        final_board = payload['boards'][1]['state']
+        self.assertEqual(final_board, opening['state_after_opening'])
+        self.assertEqual(final_board['status'], 'LOSE')
+        self.assertEqual(payload['overview']['status'], 'LOSE')
+        self.assertEqual(payload['overview']['mechs_alive'], 0)
+        self.assertEqual(payload['overview']['enemies_alive'], 2)
+        self.assertEqual([p['unit_id'] for p in opening['placements']], ['mech_a', 'mech_b'])
+        html_text = render_replay.render_player_html(payload)
+        self.assertEqual(extract_embedded_payload(html_text)['frames'][1]['engine']['payload']['opening'], opening)
+        self.assertIsNone(EXTERNAL_ASSET_RE.search(html_text))
+
+    def test_legacy_deploy_without_opening_falls_back_to_final_snapshot(self):
+        records, payload = self.load_opening('opening_deploy_legacy_replay.jsonl')
+        self.assertEqual(len(records), 3)
+        self.assertEqual(len(payload['frames']), 2)
+        self.assertEqual(len(payload['boards']), 2)
+        self.assertEqual([frame['label'] for frame in payload['frames']], ['Tool result · bash', 'DEPLOY'])
+        deploy_payload = payload['frames'][1]['engine']['payload']
+        self.assertNotIn('opening', deploy_payload)
+        self.assertEqual(deploy_payload['placements'], {'mech_a': {'x': 1, 'y': 1}, 'mech_b': {'x': 2, 'y': 1}})
+        final_board = payload['boards'][1]['state']
+        self.assertEqual(final_board['status'], 'PLAYING')
+        self.assertEqual(len([u for u in final_board['units'] if u['side'] == 'mech']), 2)
+        self.assertEqual(payload['overview']['status'], 'PLAYING')
+        html_text = render_replay.render_player_html(payload)
+        self.assertEqual(extract_embedded_payload(html_text)['frames'][1]['engine']['payload'], deploy_payload)
+        self.assertIsNone(EXTERNAL_ASSET_RE.search(html_text))
+
+    def test_opening_step_shapes_cover_skipped_and_resolved_contract(self):
+        _, valid = self.load_opening('opening_deploy_valid_replay.jsonl')
+        opening = valid['frames'][1]['engine']['payload']['opening']
+        for step in opening['steps']:
+            if step['result'] == 'skipped':
+                self.assertEqual(set(step), {'actor_id', 'intent', 'result', 'skip_reason'})
+            else:
+                self.assertEqual(set(step), {'actor_id', 'intent', 'result', 'diff', 'state_after'})
+                self.assertIsInstance(step['diff'], dict)
+                self.assertEqual(step['state_after']['status'], 'PLAYING')
+        self.assertEqual(set(valid['boards'][2]['state']['units'][0]), {
+            'id', 'side', 'kind', 'hp', 'max_hp', 'pos', 'moved', 'acted', 'intent', 'weapon',
+            'move_range', 'base_damage', 'traits', 'statuses', 'submerged', 'disabled',
+        })
+
+
 class RenderHtmlTests(unittest.TestCase):
+
     @classmethod
     def setUpClass(cls):
         cls.records = load_fixture_records()
@@ -1459,12 +1586,20 @@ class RenderHtmlTests(unittest.TestCase):
             ],
         )
         for scenario in demos["scenarios"]:
+            expected = DEMO_LEVEL_EXPECTATIONS[scenario["id"]]
             payload = scenario["payload"]
             self.assertTrue(scenario["title"].endswith("· 演示回放"))
             self.assertGreaterEqual(len(payload["frames"]), 3)
             self.assertGreaterEqual(len(payload["boards"]), 3)
             self.assertEqual(payload["overview"]["level_id"], scenario["id"])
             self.assertEqual(payload["overview"]["status"], "WIN")
+            self.assertEqual(payload["overview"]["total_score"], expected["score"])
+            self.assertEqual(payload["overview"]["tags"], expected["tags"])
+            self.assertTrue(any(
+                frame["stream"] == "engine" and frame["engine"]["event_type"] == "deploy"
+                and frame["engine"]["payload"].get("opening", {}).get("version") == 1
+                for frame in payload["frames"]
+            ))
         self.assertIn("Copyright 2010-2021 Three.js Authors", self.html)
         self.assertIn("THREE.InstancedMesh", self.html)
 
@@ -1670,6 +1805,55 @@ class PlayerTemplateTests(unittest.TestCase):
             body.index("isObj(frame.linked_tool_call)"),
         )
 
+    def test_player_has_cancellable_opening_timeline_and_fallback_validation(self):
+        for needle in (
+            "function validateOpening(opening, finalState) {",
+            "function OpeningTimeline(scene, plan, playAudio, hooks) {",
+            "OpeningTimeline.prototype.tick = function (dt) {",
+            "OpeningTimeline.prototype.finish = function () {",
+            "state_after_opening",
+            "opening-settle",
+            "handoff-move",
+            "step-skipped",
+            "function cancelActiveOpenings() {",
+            "board.cancelOpening(true);",
+            "function openingStateSnapshot() {",
+            "api.setTimeFrozen = function (value)",
+            "api.advanceTime = function (ms)",
+            "api.openingState = openingStateSnapshot;",
+            "unsupported opening version",
+            "step chain does not match state_after_opening",
+            "final_status mismatch",
+            "final mech position mismatch",
+        ):
+            self.assertIn(needle, self.player_js)
+        self.assertIn('id="opening-overlay"', (
+            render_replay.DEFAULT_TEMPLATE.parent / "replay_player.html"
+        ).read_text(encoding="utf-8"))
+        css_text = (
+            render_replay.DEFAULT_TEMPLATE.parent / "replay_player.css"
+        ).read_text(encoding="utf-8")
+        for needle in (".opening-overlay", ".opening-placement.is-current", "body.terminal-frame #btn-replay-step"):
+            self.assertIn(needle, css_text)
+
+    def test_player_opening_schedule_uses_authoritative_steps_and_final_handoff(self):
+        self.assertIn("plan.openingSchedule = openingSchedule(validation.opening, displayState);", self.player_js)
+        self.assertIn("plan.openingBoundaries = openingBoundaries(validation.opening, plan.openingSchedule);", self.player_js)
+        self.assertIn("scene.beginOpeningReposition(opening, schedule.reposition);", self.player_js)
+        self.assertIn("scene.beginOpeningHandoffMove(opening, finalState, schedule.handoffMove);", self.player_js)
+        self.assertIn("scene.syncState(afterOpeningSanitized);", self.player_js)
+        self.assertIn("scene.syncState(finalState);", self.player_js)
+        self.assertIn("function buildOpeningDroppedState(opening) {", self.player_js)
+        self.assertIn("function buildOpeningRevealState(opening, finalState) {", self.player_js)
+        self.assertIn("function buildOpeningStepPlan(prevState, step) {", self.player_js)
+        self.assertIn("var artTarget = coord(intent.target);", self.player_js)
+        self.assertIn("var hit = traceRayHit(prevState, origin, dir);", self.player_js)
+        self.assertIn("if (openingPlaying) {", self.player_js)
+        self.assertIn("function handleOpeningStage(frame, plan, stage, state) {", self.player_js)
+        self.assertIn("function handleOpeningComplete(frame, plan, stage) {", self.player_js)
+        self.assertIn("schedule.placement * placementCount", self.player_js)
+        self.assertIn("playAccumulator = 0;", self.player_js)
+
 
 DEMO_LEVEL_IDS = (
     "01_water_kill",
@@ -1678,6 +1862,44 @@ DEMO_LEVEL_IDS = (
     "04_body_block",
     "05_chain_combo",
 )
+
+DEMO_LEVEL_EXPECTATIONS = {
+    "01_water_kill": {
+        "frames": 10,
+        "boards": 10,
+        "score": 175,
+        "tags": ["WATER_KILL", "CLEAN_HANDS"],
+        "steps": [("bug_open", "resolved")],
+    },
+    "02_friendly_fire": {
+        "frames": 8,
+        "boards": 8,
+        "score": 175,
+        "tags": ["FRIENDLY_FIRE", "CLEAN_HANDS"],
+        "steps": [("bug_shooter", "resolved"), ("bug_target", "skipped")],
+    },
+    "03_artillery_split": {
+        "frames": 11,
+        "boards": 11,
+        "score": 205,
+        "tags": ["MULTI_SAVE", "CHAIN_COMBO", "CLEAN_HANDS", "SPAWN_BLOCK"],
+        "steps": [("bug_open", "resolved")],
+    },
+    "04_body_block": {
+        "frames": 10,
+        "boards": 10,
+        "score": 190,
+        "tags": ["BODY_BLOCK", "CLEAN_HANDS", "SPAWN_BLOCK"],
+        "steps": [("bug_shooter", "resolved")],
+    },
+    "05_chain_combo": {
+        "frames": 10,
+        "boards": 10,
+        "score": 205,
+        "tags": ["WATER_KILL", "CHAIN_COMBO", "CLEAN_HANDS", "SPAWN_BLOCK"],
+        "steps": [("bug_open", "resolved"), ("bug_chain", "resolved")],
+    },
+}
 
 
 class DemoFixtureTests(unittest.TestCase):
@@ -1700,17 +1922,69 @@ class DemoFixtureTests(unittest.TestCase):
                 self.assertEqual(html_text.count("</script>"), 5)
                 self.assertEqual(extract_embedded_payload(html_text), payload)
 
+    def test_demo_fixtures_include_new_levels_and_opening_deploys(self):
+        for level_id in DEMO_LEVEL_IDS:
+            with self.subTest(level=level_id):
+                expected = DEMO_LEVEL_EXPECTATIONS[level_id]
+                fixture = TESTS_DIR / "fixtures" / f"{level_id}_demo_replay.jsonl"
+                records, errors = render_replay.load_replay_records(fixture)
+                self.assertEqual(errors, [])
+                payload = render_replay.build_player_payload(records, title=f"{level_id} · 演示回放")
+                self.assertEqual(len(payload["frames"]), expected["frames"])
+                self.assertEqual(len(payload["boards"]), expected["boards"])
+                self.assertEqual(payload["overview"]["total_score"], expected["score"])
+                self.assertEqual(payload["overview"]["tags"], expected["tags"])
+                deploy_frames = [
+                    frame for frame in payload["frames"]
+                    if frame["stream"] == "engine" and frame["engine"]["event_type"] == "deploy"
+                ]
+                self.assertEqual(len(deploy_frames), 1)
+                deploy_frame = deploy_frames[0]
+                self.assertTrue(deploy_frame["board_changed"])
+                deploy_payload = deploy_frame["engine"]["payload"]
+                self.assertEqual(set(deploy_payload["placements"]), {"mech_a", "mech_b", "mech_c"})
+                opening = deploy_payload["opening"]
+                self.assertEqual(opening["version"], 1)
+                self.assertEqual(opening["final_status"], "PLAYING")
+                self.assertEqual(
+                    [(step["actor_id"], step["result"]) for step in opening["steps"]],
+                    expected["steps"],
+                )
+                self.assertIn("state_after_opening", opening)
+                self.assertEqual([entry["unit_id"] for entry in opening["placements"]], ["mech_a", "mech_b", "mech_c"])
+                deploy_record = next(
+                    record for record in records
+                    if record["stream"] == "engine" and record["data"]["event_type"] == "deploy"
+                )
+                command = deploy_record["data"]["linked_tool_call"]["arguments"]["command"]
+                self.assertTrue(command.startswith("itb deploy --pos mech_a="), command)
+                self.assertIn("--pos mech_b=", command)
+                self.assertIn("--pos mech_c=", command)
+                self.assertIn("--thought ", command)
+
     def test_demo_bundle_matches_builtin_levels_and_is_sanitized(self):
         bundle = render_replay._load_demo_bundle(render_replay.DEFAULT_DEMOS)
         self.assertEqual(bundle["schema_version"], 1)
         self.assertEqual([scenario["id"] for scenario in bundle["scenarios"]], list(DEMO_LEVEL_IDS))
         for scenario in bundle["scenarios"]:
+            expected = DEMO_LEVEL_EXPECTATIONS[scenario["id"]]
             self.assertEqual(scenario["title"], f"{scenario['id']} · 演示回放")
             payload = scenario["payload"]
             self.assertEqual(payload["overview"]["level_id"], scenario["id"])
             self.assertEqual(payload["overview"]["status"], "WIN")
+            self.assertEqual(payload["overview"]["total_score"], expected["score"])
+            self.assertEqual(payload["overview"]["tags"], expected["tags"])
+            self.assertEqual(len(payload["frames"]), expected["frames"])
+            self.assertEqual(len(payload["boards"]), expected["boards"])
             self.assertTrue(payload["frames"])
             self.assertTrue(payload["boards"])
+            opening_frames = [
+                frame for frame in payload["frames"]
+                if frame["stream"] == "engine" and frame["engine"]["event_type"] == "deploy"
+                and "opening" in frame["engine"]["payload"]
+            ]
+            self.assertEqual(len(opening_frames), 1)
+            self.assertEqual(opening_frames[0]["engine"]["payload"]["opening"]["version"], 1)
         serialized = json.dumps(bundle, ensure_ascii=False)
         for needle in ("/home/", "/Users/", ".scratch", "engine_events_path", "pi_session_path"):
             self.assertNotIn(needle, serialized)

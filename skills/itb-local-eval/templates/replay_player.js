@@ -242,6 +242,12 @@
   var elThoughtActor = byId('thought-actor');
   var elThoughtText = byId('thought-text');
   var elBadgeHost = byId('badge-toast-host');
+  var elOpeningOverlay = byId('opening-overlay');
+  var elOpeningStage = byId('opening-stage');
+  var elOpeningLock = byId('opening-lock');
+  var elOpeningCount = byId('opening-count');
+  var elOpeningPlacements = byId('opening-placements');
+  var elOpeningCaption = byId('opening-caption');
   var elNotify = byId('notify-banner');
   var elRecordingBadge = byId('recording-badge');
   var elDrawer = byId('detail-drawer');
@@ -294,6 +300,7 @@
   var badgeTimer = null;
   var frameTimer = null;
   var lastPlan = null;
+  var timeFrozen = false;
   var detailTab = 'timeline';
   var glFailed = false;
   var renderer = null;
@@ -576,6 +583,7 @@
   var HAS_THREE = typeof THREE !== 'undefined' && !!THREE;
   var TILE_SIZE = 1.0;
   var TILE_GAP = 0.05;
+  var OPENING_DROP_HEIGHT = 2.7;
   var VOX_SCALE = TILE_SIZE / 12.0;
   var SHARED_BOX = HAS_THREE ? new THREE.BoxGeometry(1, 1, 1) : null;
   var TILE_ASSET_KEYS = { P: 'tile_plain', W: 'tile_water', B: 'tile_building', M: 'tile_mountain', F: 'tile_plain', R: 'tile_plain', C: 'tile_mountain', H: 'tile_plain' };
@@ -819,6 +827,24 @@
     m.position.set(x, y, z);
     return m;
   }
+  function createOpeningGhostRing(x, z) {
+    var group = new THREE.Group();
+    var color = 0x38bdf8;
+    function bar(w, h, d, px, py, pz) {
+      var cube = makeSimpleCube(1, color, px, py, pz, true);
+      cube.scale.set(w, h, d);
+      group.add(cube);
+    }
+    bar(0.86, 0.05, 0.06, x, 0.04, z - 0.45);
+    bar(0.86, 0.05, 0.06, x, 0.04, z + 0.45);
+    bar(0.06, 0.05, 0.86, x - 0.45, 0.04, z);
+    bar(0.06, 0.05, 0.86, x + 0.45, 0.04, z);
+    bar(0.05, 0.62, 0.05, x - 0.45, 0.31, z - 0.45);
+    bar(0.05, 0.62, 0.05, x + 0.45, 0.31, z - 0.45);
+    bar(0.05, 0.62, 0.05, x - 0.45, 0.31, z + 0.45);
+    bar(0.05, 0.62, 0.05, x + 0.45, 0.31, z + 0.45);
+    return group;
+  }
 
   function VoxelBoardScene() {
     this.scene = new THREE.Scene();
@@ -840,6 +866,12 @@
     this.shakeDir = { x: 1, z: 1 };
     this.seqToken = 0;
     this.currentState = null;
+    this.ghostGroup = new THREE.Group();
+    this.ghostMeshes = new Map();
+    this.openingTimeline = null;
+    this.openingToken = 0;
+    this.openingFinalState = null;
+    this.openingDebugInfo = { active: false, stage: null, elapsedMs: 0, totalMs: 0 };
 
     var hemi = new THREE.HemisphereLight(0xeef2f7, 0x526072, 0.78);
     this.scene.add(hemi);
@@ -865,7 +897,7 @@
     this.unitsGroup = new THREE.Group();
     this.markersGroup = new THREE.Group();
     this.fxGroup = new THREE.Group();
-    this.boardRoot.add(this.terrainGroup, this.unitsGroup, this.markersGroup, this.fxGroup);
+    this.boardRoot.add(this.terrainGroup, this.ghostGroup, this.unitsGroup, this.markersGroup, this.fxGroup);
     this.updateCamera(1);
   }
 
@@ -934,8 +966,241 @@
     }
   };
 
+  VoxelBoardScene.prototype.clearGhosts = function () {
+    var self = this;
+    Array.from(this.ghostMeshes.keys()).forEach(function (id) { self.removeGhost(id); });
+  };
+  VoxelBoardScene.prototype.removeGhost = function (id) {
+    var entry = this.ghostMeshes.get(id);
+    if (!entry) return;
+    if (entry.mesh) { this.ghostGroup.remove(entry.mesh); disposeObject(entry.mesh); }
+    if (entry.ring) { this.ghostGroup.remove(entry.ring); disposeObject(entry.ring); }
+    this.ghostMeshes.delete(id);
+  };
+  VoxelBoardScene.prototype.addGhost = function (placement) {
+    if (!isObj(placement)) return;
+    var id = txt(placement.unit_id);
+    var pos = coord(placement.pos);
+    if (!id || !pos) return;
+    if (this.ghostMeshes.has(id)) return;
+    var snapshot = isObj(placement.unit) ? placement.unit : { id: id, side: 'mech', kind: 'mech_a', pos: pos };
+    var kind = unitAssetKind(snapshot);
+    var mesh = createArticulatedUnit(kind);
+    mesh.userData = { id: id, kind: kind, ghost: true, gx: pos.x, gy: pos.y, snapshotKind: kind };
+    var p = gridToWorld(pos.x, pos.y);
+    mesh.position.set(p.x, 0, p.z);
+    mesh.rotation.y = 0;
+    mesh.traverse(function (node) {
+      if (!node.material) return;
+      var mats = Array.isArray(node.material) ? node.material : [node.material];
+      mats.forEach(function (mat) {
+        if (!mat) return;
+        mat.transparent = true;
+        mat.opacity = Math.min(mat.opacity === undefined ? 1 : mat.opacity, 0.34);
+        mat.depthWrite = false;
+      });
+    });
+    var ring = createOpeningGhostRing(p.x, p.z);
+    this.ghostGroup.add(mesh);
+    this.ghostGroup.add(ring);
+    this.ghostMeshes.set(id, { mesh: mesh, ring: ring, pos: { x: pos.x, y: pos.y }, kind: kind, snapshot: snapshot });
+  };
+  VoxelBoardScene.prototype.cancelOpening = function (syncFinal) {
+    var had = !!this.openingTimeline || this.ghostMeshes.size > 0;
+    this.openingToken += 1;
+    this.openingTimeline = null;
+    this.clearGhosts();
+    if (this.openingDebugInfo) {
+      this.openingDebugInfo = { active: false, stage: this.openingDebugInfo.stage || null, elapsedMs: 0, totalMs: 0 };
+    }
+    if (syncFinal && isObj(this.openingFinalState)) {
+      this.resetVisualPose();
+      this.syncState(this.openingFinalState);
+    }
+    this.openingFinalState = null;
+    return had;
+  };
+  VoxelBoardScene.prototype.resetVisualPose = function () {
+    this.activeTweens = [];
+    this.hitstop = 0;
+    this.shakeTime = 0;
+    this.shakeAmp = 0;
+    this.boardRoot.position.set(0, 0, 0);
+    while (this.fxGroup.children.length) this.fxGroup.remove(this.fxGroup.children[0]);
+    this.particles = [];
+    this.tempProps = [];
+    this.unitMeshes.forEach(function (mesh) { this.resetMeshPose(mesh); }, this);
+  };
+  VoxelBoardScene.prototype.animateOpeningReposition = function (mesh, toGx, toGy, dur) {
+    if (!mesh) return;
+    var startX = mesh.position.x;
+    var startZ = mesh.position.z;
+    var dst = gridToWorld(toGx, toGy);
+    if (Math.abs(dst.x - startX) < 0.001 && Math.abs(dst.z - startZ) < 0.001) {
+      mesh.position.set(dst.x, 0, dst.z);
+      mesh.userData.gx = toGx;
+      mesh.userData.gy = toGy;
+      return;
+    }
+    var startYaw = mesh.rotation.y;
+    var moveYaw = Math.atan2(dst.x - startX, dst.z - startZ);
+    this.addTween(Math.max(0.12, dur), function (t) {
+      var e = ease.inOutCubic(t);
+      mesh.position.x = startX + (dst.x - startX) * e;
+      mesh.position.z = startZ + (dst.z - startZ) * e;
+      mesh.position.y = 0;
+      mesh.rotation.y = ease.lerpAngle(startYaw, moveYaw, e);
+    }, function () {
+      mesh.position.set(dst.x, 0, dst.z);
+      mesh.userData.gx = toGx;
+      mesh.userData.gy = toGy;
+      mesh.userData.lastYaw = moveYaw;
+    });
+  };
+  VoxelBoardScene.prototype.fadeOpeningUnit = function (mesh, dur) {
+    if (!mesh) return;
+    var startScale = mesh.scale.x || 1;
+    this.addTween(Math.max(0.12, dur), function (t) {
+      mesh.scale.setScalar(Math.max(0.01, startScale * (1 - ease.outCubic(t))));
+      mesh.position.y = -0.05 * t;
+    }, function () { mesh.scale.setScalar(0.01); });
+  };
+  VoxelBoardScene.prototype.beginOpeningReposition = function (opening, duration) {
+    var self = this;
+    var beforeMap = openingUnitMap(opening.state_before_opening);
+    asList(opening.initial_enemies).forEach(function (enemy) {
+      var id = txt(enemy && enemy.unit_id);
+      var mesh = self.unitMeshes.get(id);
+      if (!mesh) return;
+      var target = beforeMap[id];
+      if (target) {
+        var tpos = coord(target.pos);
+        if (tpos) self.animateOpeningReposition(mesh, tpos.x, tpos.y, Math.max(0.14, duration * 0.9));
+      } else {
+        self.fadeOpeningUnit(mesh, Math.max(0.14, duration * 0.7));
+      }
+    });
+  };
+  VoxelBoardScene.prototype.beginOpeningHandoffMove = function (opening, finalState, duration) {
+    var self = this;
+    var finalMap = openingUnitMap(finalState);
+    unitsFromState(opening.state_after_opening).forEach(function (unit) {
+      if (!isObj(unit) || unit.side !== 'enemy') return;
+      var mesh = self.unitMeshes.get(txt(unit.id));
+      var fin = finalMap[txt(unit.id)];
+      if (!mesh || !fin) return;
+      var pos = coord(fin.pos);
+      if (pos && !openingSameCoord(unit.pos, pos)) {
+        self.animateOpeningReposition(mesh, pos.x, pos.y, Math.max(0.12, duration * 0.9));
+      }
+    });
+  };
+  VoxelBoardScene.prototype.startOpeningDrop = function (placements, playAudio) {
+    var self = this;
+    var list = asList(placements);
+    this.openingDrop = { items: [], landed: false, playAudio: !!playAudio };
+    list.forEach(function (placement) {
+      var id = txt(placement && placement.unit_id);
+      var pos = coord(placement && placement.pos);
+      if (!id || !pos) return;
+      var snapshot = isObj(placement.unit) ? placement.unit : { id: id, side: 'mech', kind: 'mech_a', pos: pos };
+      var kind = unitAssetKind(snapshot);
+      self.removeGhost(id);
+      var mesh = self.unitMeshes.get(id);
+      if (mesh && mesh.userData.kind !== kind) {
+        self.unitsGroup.remove(mesh);
+        disposeObject(mesh);
+        self.unitMeshes.delete(id);
+        mesh = null;
+      }
+      if (!mesh) {
+        mesh = createArticulatedUnit(kind);
+        mesh.userData = { id: id, kind: kind, gx: pos.x, gy: pos.y, idlePhase: Math.random() * 6.28, lastYaw: 0, hp: snapshot.hp, maxHp: snapshot.max_hp };
+        self.unitsGroup.add(mesh);
+        self.unitMeshes.set(id, mesh);
+      } else {
+        self.resetMeshPose(mesh);
+      }
+      var p = gridToWorld(pos.x, pos.y);
+      mesh.position.set(p.x, OPENING_DROP_HEIGHT, p.z);
+      mesh.rotation.y = 0;
+      mesh.scale.setScalar(snapshot.disabled ? 0.76 : 1);
+      mesh.userData.gx = pos.x;
+      mesh.userData.gy = pos.y;
+      mesh.userData.lastYaw = 0;
+      mesh.userData.hp = snapshot.hp;
+      mesh.userData.maxHp = snapshot.max_hp;
+      self.openingDrop.items.push({ id: id, mesh: mesh, pos: { x: pos.x, y: pos.y }, pivot: mesh.getObjectByName('bodyPivot') });
+    });
+  };
+  VoxelBoardScene.prototype.updateOpeningDrop = function (t) {
+    if (!this.openingDrop) return;
+    var fall = 0.78;
+    var p = Math.min(1, Math.max(0, t / fall));
+    var y = OPENING_DROP_HEIGHT * (1 - p * p);
+    var landed = t >= fall;
+    var landT = landed ? Math.min(1, (t - fall) / (1 - fall)) : 0;
+    var squash = landed ? Math.sin(landT * Math.PI) : 0;
+    for (var i = 0; i < this.openingDrop.items.length; i++) {
+      var item = this.openingDrop.items[i];
+      if (!item.mesh) continue;
+      item.mesh.position.y = landed ? 0 : y;
+      if (item.pivot) item.pivot.scale.set(1 + 0.16 * squash, 1 - 0.24 * squash, 1 + 0.16 * squash);
+    }
+    if (landed && !this.openingDrop.landed) {
+      this.openingDrop.landed = true;
+      for (var j = 0; j < this.openingDrop.items.length; j++) {
+        var it = this.openingDrop.items[j];
+        if (!it.mesh) continue;
+        var wp = gridToWorld(it.pos.x, it.pos.y);
+        this.spawnParticles(wp.x, 0.04, wp.z, 0xcbd5e1, 7, 1.15, 1.1, 0.04, 0.07);
+      }
+      this.triggerShake(0.10, 0.16, 1, 1);
+      if (this.openingDrop.playAudio) playSfx('land');
+    }
+  };
+  VoxelBoardScene.prototype.finishOpeningDrop = function () {
+    if (!this.openingDrop) return;
+    this.openingDrop.items.forEach(function (item) {
+      var mesh = item.mesh;
+      if (!mesh) return;
+      var p = gridToWorld(item.pos.x, item.pos.y);
+      mesh.position.set(p.x, 0, p.z);
+      if (item.pivot) item.pivot.scale.set(1, 1, 1);
+      mesh.userData.gx = item.pos.x;
+      mesh.userData.gy = item.pos.y;
+    });
+    this.openingDrop = null;
+  };
+  VoxelBoardScene.prototype.playOpeningAttack = function (info, playAudio) {
+    if (!isObj(info)) return;
+    var actorMesh = this.unitMeshes.get(txt(info.actorId));
+    if (!actorMesh) return;
+    if (!info.target) { this.flashUnit(actorMesh); return; }
+    var from = isObj(info.origin) ? info.origin : { x: actorMesh.userData.gx, y: actorMesh.userData.gy };
+    if (info.kindKey === 'melee') {
+      this.animateEnemyMelee(actorMesh, [info.target.x, info.target.y], playAudio, noop);
+    } else {
+      this.animateEnemyProjectile(actorMesh, [from.x, from.y], [info.target.x, info.target.y], playAudio, noop);
+    }
+  };
+  VoxelBoardScene.prototype.playOpeningImpact = function (info, playAudio) {
+    this.hitstop = 0;
+    if (!isObj(info)) return;
+    if (asList(info.victims).length) this.animateVictims(info.victims, playAudio, noop);
+    if (asList(info.terrainChanges).length) {
+      this.spawnTerrainImpactEffects(info.terrainChanges, info.target ? [info.target.x, info.target.y] : null, playAudio);
+    }
+  };
+  VoxelBoardScene.prototype.isOpeningActive = function () {
+    return !!(this.openingTimeline && this.openingTimeline.active);
+  };
+
   VoxelBoardScene.prototype.cancelAnimations = function () {
     this.seqToken += 1;
+    this.cancelOpening(false);
+    this.openingFinalState = null;
+    this.openingDrop = null;
     this.activeTweens = [];
     this.hitstop = 0;
     this.shakeTime = 0;
@@ -1020,20 +1285,24 @@
     if (!state) return;
     var deploying = isDeployState(state);
     var terminal = isTerminalStatus(state.status);
-    unitsFromState(state).forEach(function (unit) {
-      if (unit.side !== 'enemy') return;
-      var info = computeIntent(state, unit);
-      if (!info || !info.target) return;
-      if (info.hitType === 'edge') return;
-      if (info.kind === 'projectile') {
-        if (!asList(info.path).length) return;
-      } else if (info.kind === 'artillery') {
-        if (!info.target) return;
-      } else if (info.hitType !== 'unit' && info.hitType !== 'building') {
-        return;
-      }
-      this.markersGroup.add(createDangerMarker(info));
-    }, this);
+    if (!terminal) {
+      unitsFromState(state).forEach(function (unit) {
+        if (unit.side !== 'enemy') return;
+        var info = computeIntent(state, unit);
+        if (!info || !info.target) return;
+        if (info.hitType === 'edge') return;
+        if (info.kind === 'projectile') {
+          if (!asList(info.path).length) return;
+        } else if (info.kind === 'artillery') {
+          if (!info.target) return;
+        } else if (info.hitType !== 'unit' && info.hitType !== 'building') {
+          return;
+        }
+        var intentMarker = createDangerMarker(info);
+        intentMarker.name = 'intent-marker';
+        this.markersGroup.add(intentMarker);
+      }, this);
+    }
     var self = this;
     for (var y = 0; y < 6; y++) {
       for (var x = 0; x < 6; x++) {
@@ -1477,6 +1746,426 @@
   function isDeployState(state) {
     if (!isObj(state)) return false;
     return snakeKey(state.phase) === 'deploying' || state.turn === 0;
+  }
+
+  function cloneState(value) {
+    try { return JSON.parse(JSON.stringify(value)); } catch (error) { return null; }
+  }
+  function prefersReducedMotion() {
+    try {
+      if (!window.matchMedia) return false;
+      return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    } catch (error) { return false; }
+  }
+  function openingScale() { return prefersReducedMotion() ? 0.5 : 1; }
+  function openingTagsKey(state) {
+    return asList(state && state.tags).map(String).sort().join('|');
+  }
+  function openingUnitMap(state) {
+    var map = {};
+    unitsFromState(state).forEach(function (unit) {
+      var id = txt(unit && unit.id);
+      if (id) map[id] = unit;
+    });
+    return map;
+  }
+  function openingSameCoord(a, b) {
+    var ca = coord(a), cb = coord(b);
+    return !!ca && !!cb && ca.x === cb.x && ca.y === cb.y;
+  }
+  function canonicalValue(value) {
+    if (Array.isArray(value)) return value.map(canonicalValue);
+    if (isObj(value)) {
+      var out = {};
+      Object.keys(value).sort().forEach(function (key) { out[key] = canonicalValue(value[key]); });
+      return out;
+    }
+    return value;
+  }
+  function openingStateKey(state, ignoreStatus) {
+    var copy = cloneState(state);
+    if (!copy) return '';
+    if (ignoreStatus) delete copy.status;
+    return JSON.stringify(canonicalValue(copy));
+  }
+  function validateOpening(opening, finalState) {
+    if (!isObj(opening)) return { ok: false, reason: 'opening missing' };
+    if (!isInt(opening.version) || opening.version !== 1) return { ok: false, reason: 'unsupported opening version' };
+    if (!looksLikeBoardState(opening.state_before_opening)) return { ok: false, reason: 'state_before_opening invalid' };
+    if (!looksLikeBoardState(opening.state_after_opening)) return { ok: false, reason: 'state_after_opening invalid' };
+    if (!looksLikeBoardState(finalState)) return { ok: false, reason: 'final snapshot missing' };
+    if (!Array.isArray(opening.initial_enemies) || !Array.isArray(opening.placements) || !Array.isArray(opening.steps)) {
+      return { ok: false, reason: 'opening arrays invalid' };
+    }
+    var finalStatus = txt(opening.final_status).toUpperCase();
+    if (!finalStatus || finalStatus !== txt(finalState.status).toUpperCase()) {
+      return { ok: false, reason: 'final_status mismatch' };
+    }
+    if (txt(opening.state_after_opening.status).toUpperCase() !== finalStatus) {
+      return { ok: false, reason: 'state_after_opening status mismatch' };
+    }
+    var before = opening.state_before_opening;
+    var beforeUnits = unitsFromState(before);
+    var beforeById = openingUnitMap(before);
+    var beforeEnemies = beforeUnits.filter(function (unit) { return unit.side === 'enemy'; });
+    var seenEnemies = {};
+    for (var i = 0; i < opening.initial_enemies.length; i++) {
+      var enemy = opening.initial_enemies[i];
+      if (!isObj(enemy)) return { ok: false, reason: 'initial enemy invalid' };
+      var enemyId = txt(enemy.unit_id);
+      if (!enemyId || seenEnemies[enemyId]) return { ok: false, reason: 'initial enemy id invalid' };
+      var enemyPos = coord(enemy.pos);
+      if (!enemyPos || !inBounds(enemyPos.x, enemyPos.y)) return { ok: false, reason: 'initial enemy position invalid' };
+      if (!isInt(enemy.hp) || !isInt(enemy.max_hp) || enemy.hp < 0 || enemy.max_hp <= 0 || enemy.hp > enemy.max_hp) {
+        return { ok: false, reason: 'initial enemy hp invalid' };
+      }
+      var enemyUnit = beforeById[enemyId];
+      if (enemyUnit) {
+        if (enemyUnit.side !== 'enemy') return { ok: false, reason: 'initial enemy side mismatch' };
+        if (!isInt(enemyUnit.hp) || enemyUnit.hp !== enemy.hp || !isInt(enemyUnit.max_hp) || enemyUnit.max_hp !== enemy.max_hp) {
+          return { ok: false, reason: 'initial enemy hp mismatch' };
+        }
+        if (enemy.enemy_kind !== undefined && enemy.enemy_kind !== null
+          && normalizeEnemyKind(enemy.enemy_kind) !== normalizeEnemyKind(enemyUnit.enemy_kind)) {
+          return { ok: false, reason: 'initial enemy kind mismatch' };
+        }
+      }
+      seenEnemies[enemyId] = true;
+    }
+    for (var j = 0; j < beforeEnemies.length; j++) {
+      if (!seenEnemies[txt(beforeEnemies[j].id)]) return { ok: false, reason: 'initial enemy set mismatch' };
+    }
+    var placedIds = {};
+    var placedPositions = {};
+    for (var k = 0; k < opening.placements.length; k++) {
+      var placement = opening.placements[k];
+      if (!isObj(placement) || !isObj(placement.unit)) return { ok: false, reason: 'placement invalid' };
+      var placedId = txt(placement.unit_id);
+      var placedPos = coord(placement.pos);
+      if (!placedId || !placedPos || !inBounds(placedPos.x, placedPos.y)) return { ok: false, reason: 'placement position invalid' };
+      if (txt(placement.unit.id) !== placedId || !openingSameCoord(placement.unit.pos, placedPos)) {
+        return { ok: false, reason: 'placement unit mismatch' };
+      }
+      var posKey = placedPos.x + ',' + placedPos.y;
+      if (placedIds[placedId] || placedPositions[posKey]) return { ok: false, reason: 'duplicate placement' };
+      var placedBefore = beforeById[placedId];
+      if (!placedBefore || placedBefore.side !== 'mech' || !openingSameCoord(placedBefore.pos, placedPos)) {
+        return { ok: false, reason: 'placement missing from state' };
+      }
+      placedIds[placedId] = true;
+      placedPositions[posKey] = true;
+    }
+    for (var m = 0; m < beforeUnits.length; m++) {
+      var mech = beforeUnits[m];
+      if (mech.side === 'mech' && isInt(mech.hp) && mech.hp > 0 && !mech.disabled && !placedIds[txt(mech.id)]) {
+        return { ok: false, reason: 'active mech without placement' };
+      }
+    }
+    var effective = before;
+    for (var n = 0; n < opening.steps.length; n++) {
+      var step = opening.steps[n];
+      if (!isObj(step)) return { ok: false, reason: 'step invalid' };
+      var actorId = txt(step.actor_id);
+      if (!actorId) return { ok: false, reason: 'step actor invalid' };
+      if (step.intent !== null && step.intent !== undefined && !isObj(step.intent)) {
+        return { ok: false, reason: 'step intent invalid' };
+      }
+      var result = txt(step.result);
+      if (result === 'skipped') {
+        if (!txt(step.skip_reason)) return { ok: false, reason: 'step skip_reason missing' };
+        continue;
+      }
+      if (result !== 'resolved') return { ok: false, reason: 'step result invalid' };
+      if (!isObj(step.diff) || !looksLikeBoardState(step.state_after)) {
+        return { ok: false, reason: 'step state invalid' };
+      }
+      var arrays = ['damage', 'displacements', 'deaths', 'terrain_changes', 'unit_status_changes', 'tile_status_changes', 'spawned_units'];
+      for (var a = 0; a < arrays.length; a++) {
+        var field = step.diff[arrays[a]];
+        if (field !== undefined && !Array.isArray(field)) return { ok: false, reason: 'step diff invalid' };
+      }
+      if (!unitById(effective, actorId)) return { ok: false, reason: 'step actor missing from effective state' };
+      effective = step.state_after;
+    }
+    var afterOpening = opening.state_after_opening;
+    var terminalOpen = finalStatus !== 'PLAYING';
+    if (openingStateKey(effective, terminalOpen) !== openingStateKey(afterOpening, terminalOpen)) {
+      return { ok: false, reason: 'step chain does not match state_after_opening' };
+    }
+    var afterMap = openingUnitMap(afterOpening);
+    var finalMap = openingUnitMap(finalState);
+    var afterIds = Object.keys(afterMap);
+    var finalIds = Object.keys(finalMap);
+    if (afterIds.length !== finalIds.length) return { ok: false, reason: 'final units mismatch' };
+    for (var u = 0; u < afterIds.length; u++) {
+      var uid = afterIds[u];
+      var afterUnit = afterMap[uid];
+      var finUnit = finalMap[uid];
+      if (!finUnit) return { ok: false, reason: 'final units mismatch' };
+      if (txt(finUnit.side) !== txt(afterUnit.side) || txt(finUnit.kind) !== txt(afterUnit.kind)) {
+        return { ok: false, reason: 'final unit kind mismatch' };
+      }
+      if (!isInt(finUnit.hp) || !isInt(afterUnit.hp) || finUnit.hp !== afterUnit.hp
+        || !isInt(finUnit.max_hp) || !isInt(afterUnit.max_hp) || finUnit.max_hp !== afterUnit.max_hp) {
+        return { ok: false, reason: 'final unit hp mismatch' };
+      }
+      if (normalizeEnemyKind(finUnit.enemy_kind) !== normalizeEnemyKind(afterUnit.enemy_kind)) {
+        return { ok: false, reason: 'final unit kind mismatch' };
+      }
+      if (txt(finUnit.side) === 'mech' && !openingSameCoord(finUnit.pos, afterUnit.pos)) {
+        return { ok: false, reason: 'final mech position mismatch' };
+      }
+    }
+    if (terrainSignature(finalState) !== terrainSignature(afterOpening)) return { ok: false, reason: 'final terrain mismatch' };
+    if (num(finalState.grid_hp) !== null && num(afterOpening.grid_hp) !== null && finalState.grid_hp !== afterOpening.grid_hp) {
+      return { ok: false, reason: 'final grid hp mismatch' };
+    }
+    if (openingTagsKey(finalState) !== openingTagsKey(afterOpening)) return { ok: false, reason: 'final tags mismatch' };
+    return { ok: true, opening: opening };
+  }
+  function sanitizeOpeningState(state) {
+    if (!isObj(state) || !looksLikeBoardState(state)) return state;
+    var copy = cloneState(state);
+    if (!copy) return state;
+    copy.units.forEach(function (unit) {
+      if (isObj(unit) && unit.side === 'enemy') unit.intent = null;
+    });
+    return copy;
+  }
+  function buildOpeningRevealState(opening, finalState) {
+    var before = opening.state_before_opening;
+    var reveal = cloneState(before) || {};
+    var enemyById = {};
+    unitsFromState(before).forEach(function (unit) {
+      if (unit.side === 'enemy') enemyById[txt(unit.id)] = unit;
+    });
+    var units = [];
+    asList(opening.initial_enemies).forEach(function (enemy) {
+      var id = txt(enemy && enemy.unit_id);
+      var pos = coord(enemy && enemy.pos);
+      if (!id || !pos) return;
+      var base = isObj(enemyById[id]) ? cloneState(enemyById[id]) : null;
+      var unit = base || {};
+      unit.id = id;
+      unit.side = 'enemy';
+      unit.kind = 'enemy';
+      unit.hp = enemy.hp;
+      unit.max_hp = enemy.max_hp;
+      unit.pos = { x: pos.x, y: pos.y };
+      unit.moved = false;
+      unit.acted = false;
+      unit.intent = null;
+      if (enemy.enemy_kind !== undefined) unit.enemy_kind = enemy.enemy_kind;
+      else if (!unit.enemy_kind) unit.enemy_kind = null;
+      if (!Array.isArray(unit.traits)) unit.traits = [];
+      if (!Array.isArray(unit.statuses)) unit.statuses = [];
+      units.push(unit);
+    });
+    reveal.units = units;
+    var zone = Array.isArray(reveal.deploy_zone) ? reveal.deploy_zone
+      : (isObj(finalState) && Array.isArray(finalState.deploy_zone) ? finalState.deploy_zone : []);
+    if (zone.length) {
+      reveal.deploy_zone = zone;
+      reveal.phase = 'DEPLOYING';
+    }
+    return reveal;
+  }
+  function buildOpeningDroppedState(opening) {
+    var dropped = sanitizeOpeningState(opening.state_before_opening);
+    if (!isObj(dropped)) return dropped;
+    var initialById = {};
+    asList(opening.initial_enemies).forEach(function (enemy) {
+      initialById[txt(enemy.unit_id)] = enemy;
+    });
+    var known = {};
+    dropped.units.forEach(function (unit) {
+      if (!isObj(unit) || unit.side !== 'enemy') return;
+      var id = txt(unit.id);
+      known[id] = true;
+      var initial = initialById[id];
+      if (!initial) return;
+      var pos = coord(initial.pos);
+      if (pos) unit.pos = { x: pos.x, y: pos.y };
+      if (initial.enemy_kind !== undefined) unit.enemy_kind = initial.enemy_kind;
+    });
+    asList(opening.initial_enemies).forEach(function (enemy) {
+      var id = txt(enemy.unit_id);
+      if (!id || known[id]) return;
+      var pos = coord(enemy.pos);
+      if (!pos) return;
+      dropped.units.push({
+        id: id,
+        side: 'enemy',
+        kind: 'enemy',
+        hp: isInt(enemy.hp) ? enemy.hp : 1,
+        max_hp: isInt(enemy.max_hp) ? enemy.max_hp : 1,
+        pos: { x: pos.x, y: pos.y },
+        moved: false,
+        acted: false,
+        intent: null,
+        enemy_kind: enemy.enemy_kind !== undefined ? enemy.enemy_kind : null,
+        traits: [],
+        statuses: []
+      });
+    });
+    return dropped;
+  }
+  function buildOpeningStepPlan(prevState, step) {
+    var intent = isObj(step.intent) ? step.intent : {};
+    var actorId = txt(step.actor_id);
+    var actor = unitById(prevState, actorId);
+    var origin = actor ? coord(actor.pos) : null;
+    var kindKey = snakeKey(intent.kind);
+    if (kindKey !== 'melee' && kindKey !== 'projectile' && kindKey !== 'artillery') kindKey = '';
+    if (!kindKey && actor) {
+      var weapon = effectiveWeapon(actor);
+      if (weapon === 'artillery') kindKey = 'artillery';
+      else if (weapon === 'cannon' || weapon === 'laser') kindKey = 'projectile';
+      else kindKey = 'melee';
+    }
+    var dir = lookup(DIR_INFO, snakeKey(intent.dir));
+    if (!dir) dir = { dx: 0, dy: -1, yaw: Math.PI, label: '北', arrow: '↑' };
+    var target = null;
+    if (origin && kindKey) {
+      if (kindKey === 'artillery') {
+        var artTarget = coord(intent.target);
+        if (!artTarget) artTarget = { x: origin.x + dir.dx, y: origin.y + dir.dy };
+        if (inBounds(artTarget.x, artTarget.y)) target = { x: artTarget.x, y: artTarget.y };
+      } else if (kindKey === 'projectile') {
+        var hit = traceRayHit(prevState, origin, dir);
+        if (hit && hit.coord && inBounds(hit.coord.x, hit.coord.y)) {
+          if (!(hit.hitType === 'edge' && hit.coord.x === origin.x && hit.coord.y === origin.y)) {
+            target = { x: hit.coord.x, y: hit.coord.y };
+          }
+        }
+      } else {
+        var meleeTarget = { x: origin.x + dir.dx, y: origin.y + dir.dy };
+        if (inBounds(meleeTarget.x, meleeTarget.y)) target = meleeTarget;
+      }
+    }
+    var diff = isObj(step.diff) ? step.diff : {};
+    var fakePayload = { unit_id: actorId };
+    if (target) fakePayload.attack = target;
+    var victims = computeVictims(prevState, fakePayload, diff);
+    var maxVictim = 0.15;
+    victims.forEach(function (victim) {
+      if (victim.outcome === 'water') maxVictim = Math.max(maxVictim, 0.58);
+      else if (victim.outcome === 'bump') maxVictim = Math.max(maxVictim, 0.38);
+      else if (victim.outcome === 'slide') maxVictim = Math.max(maxVictim, 0.30);
+      else if (victim.killed || victim.outcome === 'shatter') maxVictim = Math.max(maxVictim, 0.24);
+      else maxVictim = Math.max(maxVictim, 0.20);
+    });
+    var attackDur = target ? (kindKey === 'melee' ? 0.29 : 0.53) : 0.14;
+    var impactDur = target ? maxVictim + 0.12 : 0.10;
+    return {
+      actorId: actorId,
+      actorKind: actor ? unitAssetKind(actor) : null,
+      kindKey: kindKey,
+      intent: intent,
+      origin: origin,
+      target: target,
+      dir: dir,
+      diff: diff,
+      victims: victims,
+      terrainChanges: asList(diff.terrain_changes),
+      attackDur: attackDur,
+      impactDur: impactDur
+    };
+  }
+  function openingRepositionNeeded(opening) {
+    var beforeById = openingUnitMap(opening.state_before_opening);
+    return asList(opening.initial_enemies).some(function (enemy) {
+      var unit = beforeById[txt(enemy.unit_id)];
+      if (!unit) return true;
+      return !openingSameCoord(unit.pos, enemy.pos);
+    });
+  }
+  function openingHandoffMoveNeeded(opening, finalState) {
+    var finalMap = openingUnitMap(finalState);
+    return unitsFromState(opening.state_after_opening).some(function (unit) {
+      if (!isObj(unit) || unit.side !== 'enemy') return false;
+      var fin = finalMap[txt(unit.id)];
+      return !!fin && !openingSameCoord(fin.pos, unit.pos);
+    });
+  }
+  function openingSchedule(opening, finalState) {
+    var scale = openingScale();
+    var schedule = {
+      reveal: 0.62 * scale,
+      placement: 0.42 * scale,
+      drop: 0.62 * scale,
+      land: 0.18 * scale,
+      reposition: openingRepositionNeeded(opening) ? 0.55 * scale : 0,
+      skipped: 0.20 * scale,
+      settle: 0.12 * scale,
+      openingSettle: 0.10 * scale,
+      handoffMove: openingHandoffMoveNeeded(opening, finalState) ? 0.42 * scale : 0,
+      handoff: 0.22 * scale,
+      steps: []
+    };
+    var effective = opening.state_before_opening;
+    asList(opening.steps).forEach(function (step, index) {
+      if (step.result === 'resolved') {
+        var info = buildOpeningStepPlan(effective, step);
+        schedule.steps.push({
+          kind: 'resolved',
+          index: index,
+          actorId: txt(step.actor_id),
+          info: info,
+          attack: info.attackDur * scale,
+          impact: info.impactDur * scale,
+          settle: schedule.settle
+        });
+        effective = step.state_after;
+      } else {
+        schedule.steps.push({
+          kind: 'skipped',
+          index: index,
+          actorId: txt(step.actor_id),
+          skipReason: txt(step.skip_reason)
+        });
+      }
+    });
+    return schedule;
+  }
+  function openingDurationMs(schedule, placementCount) {
+    var total = schedule.reveal + schedule.placement * placementCount + schedule.drop + schedule.land
+      + schedule.reposition + schedule.openingSettle + schedule.handoffMove + schedule.handoff;
+    schedule.steps.forEach(function (step) {
+      total += step.kind === 'resolved' ? step.attack + step.impact + step.settle : schedule.skipped;
+    });
+    return Math.round(total * 1000);
+  }
+  function openingBoundaries(opening, schedule) {
+    var time = 0;
+    var list = [];
+    function add(key, name, duration, extra) {
+      var start = time;
+      time += duration;
+      var entry = { key: key, name: name, startMs: Math.round(start * 1000), endMs: Math.round(time * 1000) };
+      if (extra) Object.keys(extra).forEach(function (k) { entry[k] = extra[k]; });
+      list.push(entry);
+    }
+    add('reveal', '虫群现身', schedule.reveal, {});
+    opening.placements.forEach(function (placement, index) {
+      add('placement', '部署轮廓', schedule.placement, { placementIndex: index, unitId: txt(placement.unit_id) });
+    });
+    add('drop', '空降降落', schedule.drop, {});
+    add('landed', '空降完成', schedule.land, {});
+    if (schedule.reposition > 0) add('reposition', '虫群就位', schedule.reposition, {});
+    schedule.steps.forEach(function (step) {
+      if (step.kind === 'resolved') {
+        add('step-attack', '开局行动', step.attack, { stepIndex: step.index, actorId: step.actorId, attackKind: step.info.kindKey });
+        add('step-impact', '命中', step.impact, { stepIndex: step.index, actorId: step.actorId, attackKind: step.info.kindKey });
+        add('step-settle', '结算', step.settle, { stepIndex: step.index, actorId: step.actorId, attackKind: step.info.kindKey });
+      } else {
+        add('step-skipped', '跳过', schedule.skipped, { stepIndex: step.index, actorId: step.actorId, skipReason: step.skipReason });
+      }
+    });
+    add('opening-settle', '开局结算', schedule.openingSettle, {});
+    if (schedule.handoffMove > 0) add('handoff-move', '回合交接', schedule.handoffMove, {});
+    add('handoff', '交接完成', schedule.handoff, {});
+    return list;
   }
 
   function applyDiffToState(beforeState, diff) {
@@ -1929,12 +2618,19 @@
     this.schedule(maxDur + 0.05, onDone || noop);
   };
 
-  VoxelBoardScene.prototype.applyPlan = function (plan, animate, playAudio) {
+  VoxelBoardScene.prototype.applyPlan = function (plan, animate, playAudio, hooks) {
     this.cancelAnimations();
     var displayState = plan && isObj(plan.displayState) ? plan.displayState : null;
     if (!displayState) { this.setEmpty(true); return; }
     this.setEmpty(false);
     if (!animate || !plan || plan.mode === 'plain') { this.syncState(displayState); return; }
+    if (plan.mode === 'opening') {
+      if (!isObj(plan.opening)) { this.syncState(displayState); return; }
+      var openingAfter = isObj(plan.afterState) ? plan.afterState : displayState;
+      this.openingFinalState = openingAfter;
+      this.openingTimeline = new OpeningTimeline(this, plan, playAudio, hooks);
+      return;
+    }
     var beforeState = isObj(plan.beforeState) ? plan.beforeState : displayState;
     var afterState = isObj(plan.afterState) ? plan.afterState : null;
     var self = this;
@@ -2095,6 +2791,258 @@
     this.syncState(displayState);
   };
 
+  function openingsSafe(placements) {
+    return asList(placements).filter(function (placement) {
+      return isObj(placement) && isObj(placement.pos) && txt(placement.unit_id);
+    });
+  }
+  function OpeningTimeline(scene, plan, playAudio, hooks) {
+    this.scene = scene;
+    this.plan = plan;
+    this.opening = plan.opening;
+    this.playAudio = !!playAudio;
+    this.hooks = hooks || {};
+    this.schedule = isObj(plan.openingSchedule) ? plan.openingSchedule : openingSchedule(plan.opening, plan.displayState);
+    this.totalMs = isInt(plan.openingDurationMs) ? plan.openingDurationMs : openingDurationMs(this.schedule, asList(plan.opening.placements).length);
+    this.active = false;
+    this.index = 0;
+    this.phaseTime = 0;
+    this.elapsed = 0;
+    this.currentStageState = null;
+    this.currentMeta = null;
+    this.token = ++scene.openingToken;
+    this.phases = this.buildPhases();
+    this.start();
+  }
+  OpeningTimeline.prototype.setStage = function (meta, state) {
+    this.currentMeta = meta;
+    this.currentStageState = state || null;
+    this.scene.openingDebugInfo = { active: this.active, stage: meta, elapsedMs: Math.round(this.elapsed * 1000), totalMs: this.totalMs };
+    if (this.hooks && this.hooks.onStage) this.hooks.onStage(meta, state);
+  };
+  OpeningTimeline.prototype.buildPhases = function () {
+    var scene = this.scene;
+    var self = this;
+    var plan = this.plan;
+    var opening = this.opening;
+    var schedule = this.schedule;
+    var phases = [];
+    var revealState = buildOpeningRevealState(opening, plan.displayState);
+    var droppedState = buildOpeningDroppedState(opening);
+    var beforeSanitized = sanitizeOpeningState(opening.state_before_opening);
+    var afterOpeningSanitized = sanitizeOpeningState(opening.state_after_opening);
+    var finalState = plan.displayState;
+    var placements = asList(opening.placements);
+    var stepTotal = schedule.steps.length;
+    var revealMeta = { key: 'reveal', name: '虫群现身', placementIndex: -1, enemyCount: asList(opening.initial_enemies).length };
+    phases.push({
+      key: 'reveal', duration: schedule.reveal, meta: revealMeta,
+      enter: function () {
+        scene.clearGhosts();
+        scene.resetVisualPose();
+        scene.syncState(revealState);
+        self.setStage(revealMeta, revealState);
+      }
+    });
+    placements.forEach(function (placement, index) {
+      var meta = {
+        key: 'placement', name: '部署轮廓',
+        placementIndex: index, placementTotal: placements.length,
+        unitId: txt(placement.unit_id), pos: coord(placement.pos)
+      };
+      phases.push({
+        key: 'placement', duration: schedule.placement, meta: meta,
+        enter: function () {
+          scene.addGhost(placement);
+          self.setStage(meta, revealState);
+        }
+      });
+    });
+    var dropMeta = { key: 'drop', name: '空降降落', placementIndex: placements.length - 1 };
+    phases.push({
+      key: 'drop', duration: schedule.drop, meta: dropMeta,
+      enter: function () {
+        scene.startOpeningDrop(openingsSafe(placements), self.playAudio);
+        self.setStage(dropMeta, revealState);
+      },
+      update: function (t) { scene.updateOpeningDrop(t); },
+      exit: function () {
+        scene.finishOpeningDrop();
+        scene.resetVisualPose();
+        scene.syncState(droppedState);
+      }
+    });
+    var landedMeta = { key: 'landed', name: '空降完成', placementIndex: placements.length - 1 };
+    phases.push({
+      key: 'landed', duration: schedule.land, meta: landedMeta,
+      enter: function () { self.setStage(landedMeta, droppedState); }
+    });
+    if (schedule.reposition > 0) {
+      var repositionMeta = { key: 'reposition', name: '虫群就位' };
+      phases.push({
+        key: 'reposition', duration: schedule.reposition, meta: repositionMeta,
+        enter: function () {
+          scene.beginOpeningReposition(opening, schedule.reposition);
+          self.setStage(repositionMeta, droppedState);
+        },
+        exit: function () {
+          scene.resetVisualPose();
+          scene.syncState(beforeSanitized);
+          self.setStage(repositionMeta, beforeSanitized);
+        }
+      });
+    }
+    var effective = opening.state_before_opening;
+    schedule.steps.forEach(function (stepSchedule) {
+      var step = opening.steps[stepSchedule.index];
+      if (stepSchedule.kind === 'skipped') {
+        var skipMeta = {
+          key: 'step-skipped', name: '跳过', actorId: stepSchedule.actorId,
+          skipReason: stepSchedule.skipReason, stepIndex: stepSchedule.index, stepTotal: stepTotal
+        };
+        phases.push({
+          key: 'step-skipped', duration: schedule.skipped, meta: skipMeta,
+          enter: function () { self.setStage(skipMeta, sanitizeOpeningState(effective)); }
+        });
+        return;
+      }
+      var prev = effective;
+      var prevSanitized = sanitizeOpeningState(prev);
+      var afterSanitized = sanitizeOpeningState(step.state_after);
+      var info = stepSchedule.info;
+      var attackMeta = {
+        key: 'step-attack', name: '开局行动', actorId: stepSchedule.actorId,
+        attackKind: info.kindKey, intent: info.intent,
+        stepIndex: stepSchedule.index, stepTotal: stepTotal
+      };
+      phases.push({
+        key: 'step-attack', duration: stepSchedule.attack, meta: attackMeta,
+        enter: function () {
+          self.setStage(attackMeta, prevSanitized);
+          scene.playOpeningAttack(info, self.playAudio);
+        }
+      });
+      var impactMeta = {
+        key: 'step-impact', name: '命中', actorId: stepSchedule.actorId,
+        attackKind: info.kindKey, stepIndex: stepSchedule.index, stepTotal: stepTotal
+      };
+      phases.push({
+        key: 'step-impact', duration: stepSchedule.impact, meta: impactMeta,
+        enter: function () {
+          self.setStage(impactMeta, prevSanitized);
+          scene.playOpeningImpact(info, self.playAudio);
+        }
+      });
+      var settleMeta = {
+        key: 'step-settle', name: '结算', actorId: stepSchedule.actorId,
+        stepIndex: stepSchedule.index, stepTotal: stepTotal
+      };
+      phases.push({
+        key: 'step-settle', duration: stepSchedule.settle, meta: settleMeta,
+        enter: function () { self.setStage(settleMeta, prevSanitized); },
+        exit: function () {
+          scene.resetVisualPose();
+          scene.syncState(afterSanitized);
+        }
+      });
+      effective = step.state_after;
+    });
+    var openingSettleMeta = { key: 'opening-settle', name: '开局结算' };
+    phases.push({
+      key: 'opening-settle', duration: schedule.openingSettle, meta: openingSettleMeta,
+      enter: function () {
+        scene.resetVisualPose();
+        scene.syncState(afterOpeningSanitized);
+        self.setStage(openingSettleMeta, afterOpeningSanitized);
+      }
+    });
+    if (schedule.handoffMove > 0) {
+      var handoffMoveMeta = { key: 'handoff-move', name: '回合交接' };
+      phases.push({
+        key: 'handoff-move', duration: schedule.handoffMove, meta: handoffMoveMeta,
+        enter: function () {
+          scene.beginOpeningHandoffMove(opening, finalState, schedule.handoffMove);
+          self.setStage(handoffMoveMeta, afterOpeningSanitized);
+        },
+        exit: function () { scene.resetVisualPose(); }
+      });
+    }
+    var terminal = isTerminalStatus(finalState.status);
+    var handoffMeta = {
+      key: 'handoff', name: '交接完成', handoff: true,
+      terminal: terminal, status: txt(finalState.status).toUpperCase()
+    };
+    phases.push({
+      key: 'handoff', duration: schedule.handoff, meta: handoffMeta,
+      enter: function () {
+        scene.resetVisualPose();
+        scene.syncState(finalState);
+        self.setStage(handoffMeta, finalState);
+      }
+    });
+    return phases;
+  };
+  OpeningTimeline.prototype.start = function () {
+    this.active = true;
+    if (!this.phases.length) { this.finish(); return; }
+    this.scene.openingTimeline = this;
+    this.enterPhase(0);
+  };
+  OpeningTimeline.prototype.enterPhase = function (index) {
+    this.index = index;
+    this.phaseTime = 0;
+    var phase = this.phases[index];
+    if (!phase) { this.finish(); return; }
+    phase._entered = true;
+    if (phase.enter) phase.enter();
+    if (!this.active) return;
+    this.scene.openingDebugInfo = { active: true, stage: phase.meta || this.currentMeta, elapsedMs: Math.round(this.elapsed * 1000), totalMs: this.totalMs };
+  };
+  OpeningTimeline.prototype.tick = function (dt) {
+    if (!this.active) return;
+    if (this.token !== this.scene.openingToken) { this.active = false; return; }
+    var remaining = Math.max(0, dt);
+    var guard = 0;
+    while (this.active && guard < 256) {
+      guard += 1;
+      var phase = this.phases[this.index];
+      if (!phase) { this.finish(); return; }
+      if (!phase._entered) this.enterPhase(this.index);
+      if (!this.active) return;
+      var dur = Math.max(0, phase.duration || 0);
+      if (dur > 0) {
+        var step = Math.min(remaining, dur - this.phaseTime);
+        this.phaseTime += step;
+        remaining -= step;
+        this.elapsed += step;
+        var t = Math.min(1, Math.max(0, this.phaseTime / dur));
+        if (phase.update) phase.update(t, this);
+        if (this.phaseTime < dur - 1e-9) {
+          this.scene.openingDebugInfo = { active: true, stage: phase.meta || this.currentMeta, elapsedMs: Math.round(this.elapsed * 1000), totalMs: this.totalMs };
+          return;
+        }
+      }
+      if (phase.exit) phase.exit(this);
+      if (!this.active) return;
+      this.index += 1;
+      if (this.index >= this.phases.length) { this.finish(); return; }
+      this.enterPhase(this.index);
+      if (!this.active) return;
+      if (remaining <= 0) {
+        this.scene.openingDebugInfo = { active: true, stage: this.currentMeta, elapsedMs: Math.round(this.elapsed * 1000), totalMs: this.totalMs };
+        return;
+      }
+    }
+  };
+  OpeningTimeline.prototype.finish = function () {
+    if (this._done) return;
+    this._done = true;
+    this.active = false;
+    if (this.scene.openingTimeline === this) this.scene.openingTimeline = null;
+    this.scene.openingDebugInfo = { active: false, stage: this.currentMeta, elapsedMs: this.totalMs, totalMs: this.totalMs };
+    if (this.hooks && this.hooks.onComplete) this.hooks.onComplete(this.currentMeta);
+  };
+
   VoxelBoardScene.prototype.tick = function (dt, elapsed) {
     if (this.shakeTime > 0) {
       this.shakeTime = Math.max(0, this.shakeTime - dt);
@@ -2106,6 +3054,7 @@
     }
     if (this.hitstop > 0) {
       this.hitstop = Math.max(0, this.hitstop - dt);
+      if (this.openingTimeline) this.openingTimeline.tick(dt);
       return;
     }
     for (var i = this.activeTweens.length - 1; i >= 0; i--) {
@@ -2128,6 +3077,7 @@
         }
       });
     }
+    if (this.openingTimeline) this.openingTimeline.tick(dt);
     this.markersGroup.children.forEach(function (marker, idx) {
       var arrow = marker.getObjectByName('hoverArrow');
       if (arrow) arrow.position.y = 0.16 + Math.sin(elapsed * 5.2 + idx) * 0.09;
@@ -2587,7 +3537,7 @@
     return spawns;
   }
   function buildPlanForFrame(frame, index) {
-    var plan = { frame: frame, mode: 'plain', displayState: null, beforeState: null, afterState: null, actorId: null, actorKind: null, weapon: null, repair: false, start: null, hit: null, move: null, attack: null, victims: [], shots: [], enemyMoves: [], endDeaths: [], spawns: [], win: false, diff: null };
+    var plan = { frame: frame, mode: 'plain', displayState: null, hudState: null, beforeState: null, afterState: null, actorId: null, actorKind: null, weapon: null, repair: false, start: null, hit: null, move: null, attack: null, victims: [], shots: [], enemyMoves: [], endDeaths: [], spawns: [], win: false, diff: null, opening: null, openingError: null, openingFallback: null, openingSchedule: null, openingDurationMs: 0, openingBoundaries: [] };
     var bi = frame && isInt(frame.board_index) && frame.board_index >= 0 && frame.board_index < boards.length ? frame.board_index : null;
     var displayState = bi !== null && boards[bi] && isObj(boards[bi].state) ? boards[bi].state : null;
     plan.displayState = displayState;
@@ -2650,6 +3600,34 @@
         plan.spawns = computeEndSpawns(displayState, diff);
         plan.win = txt(payload.outcome) === 'WIN' || txt(displayState.status) === 'WIN';
       }
+      return plan;
+    }
+    if (type === 'deploy') {
+      if (payload.opening !== undefined) {
+        if (payload.opening === null) {
+          plan.openingError = 'opening missing';
+        } else {
+          var validation = validateOpening(payload.opening, displayState);
+          if (validation.ok && frame.board_changed === true) {
+            plan.mode = 'opening';
+            plan.opening = validation.opening;
+            plan.beforeState = validation.opening.state_before_opening;
+            plan.afterState = displayState;
+            plan.diff = diff;
+            plan.openingSchedule = openingSchedule(validation.opening, displayState);
+            plan.openingDurationMs = openingDurationMs(plan.openingSchedule, validation.opening.placements.length);
+            plan.openingBoundaries = openingBoundaries(validation.opening, plan.openingSchedule);
+            plan.hudState = buildOpeningRevealState(validation.opening, displayState);
+          } else if (!validation.ok) {
+            plan.openingError = validation.reason;
+          } else {
+            plan.openingError = 'event snapshot missing';
+          }
+          if (plan.openingError) plan.openingFallback = plan.openingError;
+        }
+      }
+      plan.beforeState = prevState || displayState;
+      plan.afterState = displayState;
       return plan;
     }
     plan.beforeState = prevState || displayState;
@@ -3253,7 +4231,12 @@
       button.appendChild(seq);
       button.addEventListener('click', function () {
         setPlaying(false);
-        goToFrame(index, { animate: false, force: true });
+        var target = frames[index];
+        var hasOpening = !!(target && target.stream === 'engine' && isObj(target.engine)
+          && txt(target.engine.event_type) === 'deploy' && isObj(target.engine.payload)
+          && target.engine.payload.opening !== undefined);
+        if (hasOpening) goToFrame(index, { animate: true, forceAnimate: true, replayCurrent: true });
+        else goToFrame(index, { animate: false, force: true });
       });
       elTimelineList.appendChild(button);
       timelineItems.push(button);
@@ -3875,14 +4858,180 @@
     }
   }
   function updateAllForFrame(frame, plan) {
-    var state = plan && isObj(plan.displayState) ? plan.displayState : null;
-    updateHud(frame, plan);
+    var state = plan && isObj(plan.hudState) ? plan.hudState : (plan && isObj(plan.displayState) ? plan.displayState : null);
+    updateHud(frame, { displayState: state });
     renderFrameDetails(frame);
     renderBoardRoster(state);
     updateTimelineActive();
     updateThoughtBubbleContent(frame, state);
     updateQuadHud(frame, state);
   }
+  function skipReasonLabel(reason) {
+    var map = { dead: '已死亡', disabled: '已瘫痪', frozen: '冻结', smoke: '烟雾', no_intent: '无意图' };
+    return lookup(map, snakeKey(reason)) || txt(reason) || '跳过';
+  }
+  function intentBriefText(intent) {
+    if (!isObj(intent)) return '无意图';
+    var kind = snakeKey(intent.kind);
+    var kindLabel = kind === 'melee' ? '近战' : (kind === 'projectile' ? '远程' : (kind === 'artillery' ? '火炮' : '攻击'));
+    var dir = lookup(DIR_INFO, snakeKey(intent.dir));
+    var bits = [kindLabel + (dir ? ' ' + dir.arrow : '') + ' ' + (isInt(intent.damage) ? intent.damage : 0) + ' 伤'];
+    if (intent.target) bits.push('→ ' + coordText(intent.target));
+    if (intent.push) bits.push('push');
+    return bits.join(' ');
+  }
+  function openingStageTitle(stage) {
+    if (!isObj(stage)) return '开局';
+    var key = txt(stage.key);
+    if (key === 'step-attack') return '开局行动 · ' + txt(stage.actorId);
+    if (key === 'step-impact') return '命中 · ' + txt(stage.actorId);
+    if (key === 'step-settle') return '结算 · ' + txt(stage.actorId);
+    if (key === 'step-skipped') return '跳过 · ' + txt(stage.actorId);
+    return txt(stage.name) || '开局';
+  }
+  function openingStageCaption(plan, stage) {
+    if (!plan || !plan.opening || !isObj(stage)) return '';
+    var opening = plan.opening;
+    var key = txt(stage.key);
+    if (key === 'reveal') {
+      var list = asList(opening.initial_enemies).map(function (enemy) {
+        var label = enemyKindLabel({ side: 'enemy', enemy_kind: enemy.enemy_kind }) || 'Enemy';
+        return label + ' ' + coordText(enemy.pos);
+      });
+      return '虫群现身 · ' + list.join(' · ');
+    }
+    if (key === 'placement') {
+      var pl = opening.placements[stage.placementIndex] || {};
+      var unit = isObj(pl.unit) ? pl.unit : {};
+      return '部署轮廓 · ' + txt(pl.unit_id) + ' · ' + (unitKindLabel(unit) || 'Unit') + ' → ' + coordText(pl.pos)
+        + ' · ' + (stage.placementIndex + 1) + '/' + opening.placements.length;
+    }
+    if (key === 'drop') return '空降 · ' + opening.placements.length + ' 台机甲从上方坠落';
+    if (key === 'landed') return '空降完成 · 全部机甲落地就位';
+    if (key === 'reposition') return '虫群就位 · 进入开局站位';
+    if (key === 'step-skipped') return '跳过 · ' + txt(stage.actorId) + ' · ' + skipReasonLabel(stage.skipReason);
+    if (key === 'step-attack') return '开局行动 · ' + txt(stage.actorId) + ' · ' + intentBriefText(stage.intent);
+    if (key === 'step-impact') return '命中结算 · ' + txt(stage.actorId);
+    if (key === 'step-settle') return '结算 · ' + txt(stage.actorId);
+    if (key === 'opening-settle') return '开局结算 · 虫群行动完成';
+    if (key === 'handoff-move') return '回合交接 · 下一轮站位调整';
+    if (key === 'handoff') {
+      if (stage.terminal) return txt(stage.status) + ' · 终端结果 · 无可用操作';
+      return '回合交接完成 · 下一轮敌方意图已刷新';
+    }
+    return txt(stage.name);
+  }
+  function setOpeningLock(locked) {
+    var value = !!locked;
+    if (document.body) document.body.classList.toggle('opening-locked', value);
+    if (stageWrap && stageWrap.dataset) stageWrap.dataset.controlsLocked = value ? 'true' : 'false';
+    if (elOpeningLock) elOpeningLock.classList.toggle('hidden', !value);
+  }
+  function setTerminalFrame(terminal) {
+    if (document.body) document.body.classList.toggle('terminal-frame', !!terminal);
+  }
+  function hideOpeningOverlay() {
+    if (elOpeningOverlay) {
+      elOpeningOverlay.classList.add('hidden');
+      elOpeningOverlay.classList.remove('is-terminal');
+    }
+    if (elOpeningPlacements) clear(elOpeningPlacements);
+    if (elOpeningCaption) elOpeningCaption.textContent = '';
+    setOpeningLock(false);
+    setTerminalFrame(false);
+  }
+  function updateOpeningOverlay(plan, stage, state) {
+    if (!elOpeningOverlay || !plan || !plan.opening) return;
+    var opening = plan.opening;
+    var terminal = !!(stage && stage.terminal);
+    elOpeningOverlay.classList.remove('hidden');
+    elOpeningOverlay.classList.toggle('is-terminal', terminal);
+    if (elOpeningStage) elOpeningStage.textContent = openingStageTitle(stage);
+    if (elOpeningCount) {
+      if (stage && stage.key === 'placement') elOpeningCount.textContent = (stage.placementIndex + 1) + ' / ' + opening.placements.length;
+      else if (stage && stage.key === 'handoff') elOpeningCount.textContent = terminal ? txt(stage.status) : '完成';
+      else elOpeningCount.textContent = opening.placements.length ? (opening.placements.length + ' 台') : '';
+    }
+    if (elOpeningPlacements) {
+      clear(elOpeningPlacements);
+      var showCount = 0;
+      if (stage) {
+        if (stage.key === 'placement') showCount = stage.placementIndex + 1;
+        else if (stage.key !== 'reveal') showCount = opening.placements.length;
+      }
+      for (var i = 0; i < showCount; i++) {
+        var pl = opening.placements[i] || {};
+        var unit = isObj(pl.unit) ? pl.unit : {};
+        var chip = el('span', 'opening-placement');
+        chip.textContent = txt(pl.unit_id) + ' · ' + (unitKindLabel(unit) || 'Unit') + ' → ' + coordText(pl.pos);
+        if (stage.key === 'placement') chip.classList.add(i === stage.placementIndex ? 'is-current' : 'is-done');
+        else chip.classList.add('is-done');
+        elOpeningPlacements.appendChild(chip);
+      }
+    }
+    if (elOpeningCaption) elOpeningCaption.textContent = openingStageCaption(plan, stage);
+    setOpeningLock(!(stage && stage.key === 'handoff'));
+    setTerminalFrame(terminal);
+  }
+  function handleOpeningStage(frame, plan, stage, state) {
+    if (!isObj(stage)) return;
+    var viewState = isObj(state) ? state : (plan && plan.displayState);
+    updateHud(frame, { displayState: viewState });
+    renderBoardRoster(viewState);
+    updateQuadHud(frame, viewState);
+    updateOpeningOverlay(plan, stage, viewState);
+  }
+  function handleOpeningComplete(frame, plan, stage) {
+    playAccumulator = 0;
+    if (stage && stage.terminal) {
+      setOpeningLock(false);
+      setTerminalFrame(true);
+    } else {
+      hideOpeningOverlay();
+    }
+  }
+  function listActiveBoards() {
+    return viewMode === 'single' ? [sceneBoards[0]] : sceneBoards.slice(0, 4);
+  }
+  function anyOpeningActive() {
+    return listActiveBoards().some(function (board) { return board && board.isOpeningActive && board.isOpeningActive(); });
+  }
+  function cancelActiveOpenings() {
+    var changed = false;
+    listActiveBoards().forEach(function (board) {
+      if (board && board.isOpeningActive && board.isOpeningActive()) {
+        board.cancelOpening(true);
+        changed = true;
+      }
+    });
+    if (!changed) return false;
+    hideOpeningOverlay();
+    if (lastPlan && isObj(lastPlan.frame)) {
+      lastPlan.hudState = lastPlan.displayState;
+      updateAllForFrame(lastPlan.frame, lastPlan);
+      var statusKey = txt(lastPlan.displayState && lastPlan.displayState.status).toUpperCase();
+      setTerminalFrame(statusKey === 'LOSE' || statusKey === 'CIRCUIT_BROKEN');
+    }
+    return true;
+  }
+  function openingStateSnapshot() {
+    var board = sceneBoards[0];
+    var info = board && board.openingDebugInfo ? board.openingDebugInfo : { active: false, stage: null, elapsedMs: 0, totalMs: 0 };
+    var plan = lastPlan;
+    return {
+      active: !!info.active,
+      stage: info.stage || null,
+      elapsedMs: info.elapsedMs || 0,
+      totalMs: info.totalMs || 0,
+      mode: plan ? plan.mode : null,
+      hasOpening: !!(plan && plan.opening),
+      fallback: plan ? (plan.openingFallback || plan.openingError || null) : null,
+      controlsLocked: !!(stageWrap && stageWrap.dataset && stageWrap.dataset.controlsLocked === 'true'),
+      boundaries: plan && Array.isArray(plan.openingBoundaries) ? plan.openingBoundaries : [],
+      timeFrozen: timeFrozen
+    };
+  }
+
   function spawnBadgeForFrame(frame, plan) {
     clearTimeout(badgeTimer);
     clear(elBadgeHost);
@@ -3901,6 +5050,7 @@
     if (!frames.length) {
       currentFrameIdx = 0;
       if (renderer && sceneBoards[0]) sceneBoards[0].setEmpty(true);
+      hideOpeningOverlay();
       currentThought = null;
       elThoughtBubble.style.opacity = '0';
       elSlider.max = '0';
@@ -3920,14 +5070,21 @@
     var plan = buildPlanForFrame(frame, index);
     lastPlan = plan;
     var playAudio = animate && soundEnabled && hasAudioGesture && !isRecording;
+    var openingPlaying = !!(renderer && plan.mode === 'opening' && animate
+      && (viewMode === 'single' ? sceneBoards[0] : true));
+    if (!openingPlaying) plan.hudState = plan.displayState;
+    var openingHooks = openingPlaying ? {
+      onStage: function (stage, state) { handleOpeningStage(frame, plan, stage, state); },
+      onComplete: function (stage) { handleOpeningComplete(frame, plan, stage); }
+    } : null;
     if (renderer) {
       if (viewMode === 'single') {
-        if (sceneBoards[0]) sceneBoards[0].applyPlan(plan, animate, playAudio);
+        if (sceneBoards[0]) sceneBoards[0].applyPlan(plan, animate, playAudio, openingHooks);
       } else {
         ensureQuadBoards();
         applyQuadPresets();
         for (var i = 0; i < 4; i++) {
-          if (sceneBoards[i]) sceneBoards[i].applyPlan(plan, animate, i === 0 ? playAudio : false);
+          if (sceneBoards[i]) sceneBoards[i].applyPlan(plan, animate, i === 0 ? playAudio : false, i === 0 ? openingHooks : null);
         }
       }
     }
@@ -3936,11 +5093,18 @@
     elFrameLabel.textContent = (index + 1) + ' / ' + frames.length;
     elStageEmpty.classList.toggle('hidden', !(glFailed || !plan.displayState));
     updateAllForFrame(frame, plan);
-    if (animate && !isRecording) spawnBadgeForFrame(frame, plan);
+    if (openingPlaying) {
+    } else {
+      hideOpeningOverlay();
+      var statusKey = txt(plan.displayState && plan.displayState.status).toUpperCase();
+      setTerminalFrame(statusKey === 'LOSE' || statusKey === 'CIRCUIT_BROKEN');
+    }
+    if (animate && !isRecording && plan.mode !== 'opening') spawnBadgeForFrame(frame, plan);
     else { clearTimeout(badgeTimer); clear(elBadgeHost); }
   }
   function setPlaying(value) {
     if (isRecording) return;
+    if (anyOpeningActive()) cancelActiveOpenings();
     if (!frames.length) { isPlaying = false; updatePlayButton(); return; }
     var next = !!value;
     if (next && currentFrameIdx >= frames.length - 1) goToFrame(0, { animate: false, force: true });
@@ -3974,7 +5138,9 @@
   }
   function sceneIsBusy() {
     var list = viewMode === 'single' ? [sceneBoards[0]] : sceneBoards.slice(0, 4);
-    return list.some(function (board) { return board && (board.activeTweens.length > 0 || board.hitstop > 0); });
+    return list.some(function (board) {
+      return board && (board.activeTweens.length > 0 || board.hitstop > 0 || (board.isOpeningActive && board.isOpeningActive()));
+    });
   }
   async function waitForSceneIdle(maxMs) {
     var deadline = performance.now() + maxMs;
@@ -4059,10 +5225,18 @@
     try {
       recorder.start(200);
       for (var i = 0; i < frames.length; i++) {
-        if (i > 0) goToFrame(i, { animate: true, forceAnimate: true });
+        var planI = buildPlanForFrame(frames[i], i);
+        if (i === 0) {
+          if (planI && planI.mode === 'opening') goToFrame(0, { animate: true, forceAnimate: true, replayCurrent: true });
+        } else {
+          goToFrame(i, { animate: true, forceAnimate: true });
+        }
         var hold = i === 0 ? 1100 : frameHoldMs(frames[i]);
+        if (planI && planI.mode === 'opening' && planI.openingDurationMs > 0) {
+          hold = Math.max(hold, planI.openingDurationMs + 900);
+        }
         await wait(hold);
-        await waitForSceneIdle(2600);
+        await waitForSceneIdle(15000);
       }
       await wait(900);
       if (recorder.state !== 'inactive') recorder.stop();
@@ -4210,28 +5384,21 @@
       else if (event.key === 'Escape' && elDrawer.classList.contains('open')) { toggleDrawer(false); }
     });
   }
-  function animate(now) {
-    requestAnimationFrame(animate);
-    var rawDt = Math.min(0.25, (now - lastTime) / 1000);
-    lastTime = now;
-    elapsed += rawDt;
-    var dt = rawDt * playbackSpeed;
-    if (isPlaying && !isRecording && frames.length) {
-      playAccumulator += rawDt * 1000 * playbackSpeed;
-      var hold = frameHoldMs(frames[currentFrameIdx]);
-      if (playAccumulator >= hold && !sceneIsBusy()) {
-        playAccumulator = 0;
-        if (currentFrameIdx < frames.length - 1) goToFrame(currentFrameIdx + 1, { animate: true, forceAnimate: true });
-        else setPlaying(false);
-      }
+  function tickSceneBoards(dt) {
+    if (!renderer) return;
+    if (viewMode === 'single') {
+      if (sceneBoards[0]) sceneBoards[0].tick(dt, elapsed);
+    } else {
+      for (var i = 0; i < 4; i++) if (sceneBoards[i]) sceneBoards[i].tick(dt, elapsed);
     }
+  }
+  function renderStage() {
     if (!renderer) return;
     var width = stageWrap.clientWidth || window.innerWidth;
     var height = stageWrap.clientHeight || 400;
     if (viewMode === 'single') {
       var board = sceneBoards[0];
       if (!board) return;
-      board.tick(dt, elapsed);
       renderer.setScissorTest(false);
       renderer.setViewport(0, 0, width, height);
       renderer.render(board.scene, board.camera);
@@ -4243,13 +5410,31 @@
       var rects = [[0, hh, hw, height - hh], [hw, hh, width - hw, height - hh], [0, 0, hw, hh], [hw, 0, width - hw, hh]];
       for (var i = 0; i < 4; i++) {
         var b = sceneBoards[i];
-        b.tick(dt, elapsed);
         renderer.setViewport(rects[i][0], rects[i][1], rects[i][2], rects[i][3]);
         renderer.setScissor(rects[i][0], rects[i][1], rects[i][2], rects[i][3]);
         renderer.render(b.scene, b.camera);
       }
       if (elThoughtBubble) elThoughtBubble.style.opacity = '0';
     }
+  }
+  function animate(now) {
+    requestAnimationFrame(animate);
+    var rawDt = timeFrozen ? 0 : Math.min(0.25, (now - lastTime) / 1000);
+    lastTime = now;
+    if (!timeFrozen) elapsed += rawDt;
+    var dt = rawDt * playbackSpeed;
+    if (!timeFrozen && isPlaying && !isRecording && frames.length) {
+      playAccumulator += rawDt * 1000 * playbackSpeed;
+      var hold = frameHoldMs(frames[currentFrameIdx]);
+      if (playAccumulator >= hold && !sceneIsBusy()) {
+        playAccumulator = 0;
+        if (currentFrameIdx < frames.length - 1) goToFrame(currentFrameIdx + 1, { animate: true, forceAnimate: true });
+        else setPlaying(false);
+      }
+    }
+    if (!renderer) return;
+    tickSceneBoards(dt);
+    renderStage();
   }
   function init() {
     initRenderer();
@@ -4279,15 +5464,66 @@
   api.toggleDrawer = toggleDrawer;
   api.recordVideo = function () { markAudioGesture(); return recordReplayVideo(); };
   api.isRecording = function () { return isRecording; };
+  api.setTimeFrozen = function (value) { timeFrozen = !!value; lastTime = performance.now(); return timeFrozen; };
+  api.advanceTime = function (ms) {
+    var value = Math.max(0, Number(ms) || 0);
+    var dt = (value / 1000) * playbackSpeed;
+    elapsed += dt;
+    tickSceneBoards(dt);
+    renderStage();
+    return openingStateSnapshot();
+  };
+  api.openingState = openingStateSnapshot;
+  api.openingBoundaries = function () {
+    var plan = lastPlan;
+    return plan && Array.isArray(plan.openingBoundaries) ? plan.openingBoundaries : [];
+  };
   api.debugScene = function () {
     var b = sceneBoards[0];
+    if (!b) {
+      return { units: [], unitInfo: [], ghosts: [], ghostInfo: [], tweens: 0, tweenInfo: [], hitstop: 0, empty: null, currentUnits: [], currentState: [], currentStatus: null, intentMarkers: 0, markers: [], opening: openingStateSnapshot() };
+    }
+    var unitInfo = Array.from(b.unitMeshes.entries()).map(function (entry) {
+      var mesh = entry[1];
+      return {
+        id: entry[0], kind: mesh.userData.kind,
+        gx: mesh.userData.gx, gy: mesh.userData.gy,
+        x: Number(mesh.position.x.toFixed(3)), y: Number(mesh.position.y.toFixed(3)), z: Number(mesh.position.z.toFixed(3)),
+        scale: Number(mesh.scale.x.toFixed(3)), visible: !!mesh.parent
+      };
+    });
+    var ghostInfo = Array.from(b.ghostMeshes.entries()).map(function (entry) {
+      var info = entry[1];
+      return {
+        id: entry[0], kind: info.kind, gx: info.pos.x, gy: info.pos.y,
+        x: Number(info.mesh.position.x.toFixed(3)), y: Number(info.mesh.position.y.toFixed(3)), z: Number(info.mesh.position.z.toFixed(3))
+      };
+    });
+    var state = b.currentState;
+    var stateUnits = state ? unitsFromState(state).map(function (unit) {
+      return {
+        id: txt(unit.id), side: txt(unit.side), hp: unit.hp,
+        x: isObj(unit.pos) ? unit.pos.x : null, y: isObj(unit.pos) ? unit.pos.y : null,
+        intent: isObj(unit.intent)
+      };
+    }) : [];
+    var markers = b.markersGroup.children.map(function (marker) { return marker.name || 'marker'; });
+    var intentMarkers = b.markersGroup.children.filter(function (marker) { return marker.name === 'intent-marker'; }).length;
     return {
-      units: b ? Array.from(b.unitMeshes.keys()) : [],
-      tweens: b ? b.activeTweens.length : 0,
-      tweenInfo: b ? b.activeTweens.map(function (fn) { return fn._debug || null; }) : [],
-      hitstop: b ? b.hitstop : 0,
-      empty: b ? b.emptyFlag : null,
-      currentUnits: b && b.currentState ? unitsFromState(b.currentState).map(function (u) { return u.id; }) : []
+      units: Array.from(b.unitMeshes.keys()),
+      unitInfo: unitInfo,
+      ghosts: Array.from(b.ghostMeshes.keys()),
+      ghostInfo: ghostInfo,
+      tweens: b.activeTweens.length,
+      tweenInfo: b.activeTweens.map(function (fn) { return fn._debug || null; }),
+      hitstop: b.hitstop,
+      empty: b.emptyFlag,
+      currentUnits: state ? unitsFromState(state).map(function (u) { return u.id; }) : [],
+      currentState: stateUnits,
+      currentStatus: state ? txt(state.status) : null,
+      intentMarkers: intentMarkers,
+      markers: markers,
+      opening: openingStateSnapshot()
     };
   };
   window.__ITB_REPLAY__ = api;
