@@ -1,8 +1,10 @@
 use crate::format::format_coords;
 use crate::model::{
-    ActRequest, AttackKind, BattlePhase, Coord, CoreError, Direction, EnemyKind, GameState,
-    GameStatus, HazardEvent, Intent, Level, PendingSpawn, Side, SpawnConfig, StepOutcome, Tag,
-    Terrain, TileStatus, Unit, UnitKind, UnitStatus, UnitTrait, WeaponKind, BOARD_SIZE,
+    ActRequest, AttackKind, BattlePhase, Coord, CoreError, DeployOutcome, Direction, EnemyKind,
+    GameState, GameStatus, HazardEvent, Intent, Level, OpeningEnemy, OpeningPlacement,
+    OpeningReport, OpeningSkipReason, OpeningStep, OpeningStepOutcome, PendingSpawn, Side,
+    SpawnConfig, StepOutcome, Tag, Terrain, TileStatus, Unit, UnitKind, UnitStatus, UnitTrait,
+    WeaponKind, BOARD_SIZE, OPENING_REPORT_VERSION,
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -1361,10 +1363,10 @@ pub fn apply_act(state: &GameState, request: &ActRequest) -> Result<StepOutcome,
     })
 }
 
-pub fn apply_deploy(
+pub fn apply_deploy_with_opening(
     state: &GameState,
     placements: &BTreeMap<String, Coord>,
-) -> Result<StepOutcome, CoreError> {
+) -> Result<DeployOutcome, CoreError> {
     if state.status.is_terminal() {
         return Err(CoreError::GameOver(state.status));
     }
@@ -1422,6 +1424,18 @@ pub fn apply_deploy(
             }
         }
     }
+    let initial_enemies: Vec<OpeningEnemy> = state
+        .units
+        .iter()
+        .filter(|unit| unit.is_enemy())
+        .map(|unit| OpeningEnemy {
+            unit_id: unit.id.clone(),
+            enemy_kind: unit.enemy_kind,
+            pos: unit.pos,
+            hp: unit.hp,
+            max_hp: unit.max_hp,
+        })
+        .collect();
     let mut next = state.clone();
     next.phase = BattlePhase::Combat;
     next.turn = 1;
@@ -1438,11 +1452,66 @@ pub fn apply_deploy(
     next.active_spawns = spawns_for_turn(&next.spawn_schedule, 2);
     let pending = pending_hazards_for(&next.hazards, 1);
     next.pending_hazards = pending;
+    let state_before_opening = next.clone();
+    let placements_report: Vec<OpeningPlacement> = state_before_opening
+        .units
+        .iter()
+        .filter(|unit| unit.is_mech() && placements.contains_key(&unit.id))
+        .map(|unit| OpeningPlacement {
+            unit_id: unit.id.clone(),
+            pos: unit.pos,
+            unit: unit.clone(),
+        })
+        .collect();
+    let mut steps = Vec::new();
+    execute_enemy_phase(&mut next, |actor_id, after_state, activation| {
+        let intent = match &activation {
+            EnemyActivation::Resolved { intent } => Some(intent.clone()),
+            EnemyActivation::Skipped { intent, .. } => intent.clone(),
+        };
+        let outcome = match activation {
+            EnemyActivation::Resolved { .. } => OpeningStepOutcome::Resolved {
+                state_after: after_state.clone(),
+            },
+            EnemyActivation::Skipped { reason, .. } => OpeningStepOutcome::Skipped { reason },
+        };
+        steps.push(OpeningStep {
+            actor_id: actor_id.to_string(),
+            intent,
+            outcome,
+        });
+    });
+    let any_active_mech = next.units.iter().any(|unit| unit.is_active_mech());
+    if next.grid_hp <= 0 || !any_active_mech {
+        next.status = GameStatus::Lose;
+    }
+    let state_after_opening = next.clone();
+    let final_status = next.status;
+    if final_status == GameStatus::Playing {
+        refresh_intents_for_turn(&mut next, 1);
+    }
     let new_tags = next.tags.difference(&state.tags).cloned().collect();
-    Ok(StepOutcome {
+    let outcome = StepOutcome {
         state: next,
         new_tags,
-    })
+    };
+    let opening = OpeningReport {
+        version: OPENING_REPORT_VERSION,
+        initial_enemies,
+        placements: placements_report,
+        state_before_opening,
+        state_after_opening,
+        steps,
+        final_status,
+    };
+    Ok(DeployOutcome { outcome, opening })
+}
+
+pub fn apply_deploy(
+    state: &GameState,
+    placements: &BTreeMap<String, Coord>,
+) -> Result<StepOutcome, CoreError> {
+    apply_deploy_with_opening(state, placements).map(|deployed| deployed.outcome)
 }
 
 pub fn apply_undo_move(state: &GameState, unit_id: &str) -> Result<StepOutcome, CoreError> {
@@ -2185,6 +2254,94 @@ fn resolve_enemy_artillery(
     }
 }
 
+enum EnemyActivation {
+    Resolved {
+        intent: Intent,
+    },
+    Skipped {
+        reason: OpeningSkipReason,
+        intent: Option<Intent>,
+    },
+}
+
+fn enemy_activation_order(state: &GameState) -> Vec<(u32, usize, String)> {
+    let mut order: Vec<(u32, usize, String)> = state
+        .units
+        .iter()
+        .enumerate()
+        .filter(|(_, unit)| unit.is_enemy())
+        .map(|(index, unit)| {
+            (
+                unit.intent
+                    .as_ref()
+                    .map(|intent| intent.order)
+                    .unwrap_or(u32::MAX),
+                index,
+                unit.id.clone(),
+            )
+        })
+        .collect();
+    order.sort_by(|left, right| left.0.cmp(&right.0).then(left.1.cmp(&right.1)));
+    order
+}
+
+fn enemy_skip_reason(state: &GameState, enemy: &Unit) -> Option<OpeningSkipReason> {
+    if enemy.hp <= 0 {
+        return Some(OpeningSkipReason::Dead);
+    }
+    if enemy.disabled {
+        return Some(OpeningSkipReason::Disabled);
+    }
+    if enemy.statuses.contains(&UnitStatus::Frozen) {
+        return Some(OpeningSkipReason::Frozen);
+    }
+    if tile_has_status(state, enemy.pos, TileStatus::Smoke) {
+        return Some(OpeningSkipReason::Smoke);
+    }
+    if enemy.intent.is_none() {
+        return Some(OpeningSkipReason::NoIntent);
+    }
+    None
+}
+
+fn execute_enemy_phase<F>(state: &mut GameState, mut on_step: F)
+where
+    F: FnMut(&str, &GameState, EnemyActivation),
+{
+    for (_, _, enemy_id) in enemy_activation_order(state) {
+        let Some(index) = unit_index(state, &enemy_id) else {
+            on_step(
+                &enemy_id,
+                state,
+                EnemyActivation::Skipped {
+                    reason: OpeningSkipReason::Dead,
+                    intent: None,
+                },
+            );
+            continue;
+        };
+        let intent = state.units[index].intent.clone();
+        if let Some(reason) = enemy_skip_reason(state, &state.units[index]) {
+            on_step(
+                &enemy_id,
+                state,
+                EnemyActivation::Skipped { reason, intent },
+            );
+            continue;
+        }
+        let Some(intent) = intent else {
+            continue;
+        };
+        let origin = state.units[index].pos;
+        match intent.kind {
+            AttackKind::Melee => resolve_enemy_melee(state, origin, &intent),
+            AttackKind::Projectile => resolve_enemy_projectile(state, origin, &intent),
+            AttackKind::Artillery => resolve_enemy_artillery(state, &enemy_id, origin, &intent),
+        }
+        on_step(&enemy_id, state, EnemyActivation::Resolved { intent });
+    }
+}
+
 pub fn apply_end(state: &GameState) -> Result<StepOutcome, CoreError> {
     if state.status.is_terminal() {
         return Err(CoreError::GameOver(state.status));
@@ -2203,51 +2360,7 @@ pub fn apply_end(state: &GameState) -> Result<StepOutcome, CoreError> {
     for hazard in &current_hazards {
         resolve_hazard(&mut next, hazard);
     }
-    let mut order: Vec<(u32, usize, String)> = next
-        .units
-        .iter()
-        .enumerate()
-        .filter(|(_, unit)| unit.is_enemy())
-        .map(|(index, unit)| {
-            (
-                unit.intent
-                    .as_ref()
-                    .map(|intent| intent.order)
-                    .unwrap_or(u32::MAX),
-                index,
-                unit.id.clone(),
-            )
-        })
-        .collect();
-    order.sort_by(|left, right| left.0.cmp(&right.0).then(left.1.cmp(&right.1)));
-    for (_, _, enemy_id) in order {
-        let Some(index) = unit_index(&next, &enemy_id) else {
-            continue;
-        };
-        {
-            let enemy = &next.units[index];
-            if enemy.hp <= 0 || enemy.disabled {
-                continue;
-            }
-            if enemy.statuses.contains(&UnitStatus::Frozen) {
-                continue;
-            }
-            if tile_has_status(&next, enemy.pos, TileStatus::Smoke) {
-                continue;
-            }
-        }
-        let Some(intent) = next.units[index].intent.clone() else {
-            continue;
-        };
-        let origin = next.units[index].pos;
-        match intent.kind {
-            AttackKind::Melee => resolve_enemy_melee(&mut next, origin, &intent),
-            AttackKind::Projectile => resolve_enemy_projectile(&mut next, origin, &intent),
-            AttackKind::Artillery => {
-                resolve_enemy_artillery(&mut next, &enemy_id, origin, &intent)
-            }
-        }
-    }
+    execute_enemy_phase(&mut next, |_, _, _| {});
     let any_active_mech = next.units.iter().any(|unit| unit.is_active_mech());
     let any_alive_enemy = next.units.iter().any(|unit| unit.is_active_enemy());
     let future_spawn = !next.active_spawns.is_empty()

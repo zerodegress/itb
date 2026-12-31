@@ -945,6 +945,65 @@ pub struct StepOutcome {
     pub new_tags: Vec<Tag>,
 }
 
+pub const OPENING_REPORT_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpeningEnemy {
+    pub unit_id: String,
+    pub enemy_kind: Option<EnemyKind>,
+    pub pos: Coord,
+    pub hp: i32,
+    pub max_hp: i32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpeningPlacement {
+    pub unit_id: String,
+    pub pos: Coord,
+    pub unit: Unit,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OpeningSkipReason {
+    Dead,
+    Disabled,
+    Frozen,
+    Smoke,
+    NoIntent,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum OpeningStepOutcome {
+    Resolved { state_after: GameState },
+    Skipped { reason: OpeningSkipReason },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpeningStep {
+    pub actor_id: String,
+    pub intent: Option<Intent>,
+    pub outcome: OpeningStepOutcome,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpeningReport {
+    pub version: u32,
+    pub initial_enemies: Vec<OpeningEnemy>,
+    pub placements: Vec<OpeningPlacement>,
+    pub state_before_opening: GameState,
+    pub state_after_opening: GameState,
+    pub steps: Vec<OpeningStep>,
+    pub final_status: GameStatus,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeployOutcome {
+    pub outcome: StepOutcome,
+    pub opening: OpeningReport,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum CoreError {
     #[error("failed to parse level JSON: {0}")]

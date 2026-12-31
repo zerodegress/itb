@@ -1,6 +1,8 @@
-use crate::engine::{apply_act, apply_deploy, apply_end, apply_undo_move, new_game};
+use crate::engine::{
+    apply_act, apply_deploy, apply_deploy_with_opening, apply_end, apply_undo_move, new_game,
+};
 use crate::levels::parse_level;
-use crate::model::{ActRequest, Coord, CoreError, GameState, StepOutcome, Unit};
+use crate::model::{ActRequest, Coord, CoreError, DeployOutcome, GameState, StepOutcome, Unit};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
@@ -175,15 +177,18 @@ pub(crate) fn act_ok(
     act(state, unit_id, move_to, attack).expect("act should succeed")
 }
 
+pub(crate) fn placement_map(placements: &[(&str, (i32, i32))]) -> BTreeMap<String, Coord> {
+    placements
+        .iter()
+        .map(|(id, (x, y))| (id.to_string(), Coord::new(*x, *y)))
+        .collect()
+}
+
 pub(crate) fn deploy(
     state: &GameState,
     placements: &[(&str, (i32, i32))],
 ) -> Result<StepOutcome, CoreError> {
-    let map: BTreeMap<String, Coord> = placements
-        .iter()
-        .map(|(id, (x, y))| (id.to_string(), Coord::new(*x, *y)))
-        .collect();
-    apply_deploy(state, &map)
+    apply_deploy(state, &placement_map(placements))
 }
 
 pub(crate) fn deploy_ok(
@@ -191,6 +196,20 @@ pub(crate) fn deploy_ok(
     placements: &[(&str, (i32, i32))],
 ) -> StepOutcome {
     deploy(state, placements).expect("deploy should succeed")
+}
+
+pub(crate) fn deploy_with_opening(
+    state: &GameState,
+    placements: &[(&str, (i32, i32))],
+) -> Result<DeployOutcome, CoreError> {
+    apply_deploy_with_opening(state, &placement_map(placements))
+}
+
+pub(crate) fn deploy_with_opening_ok(
+    state: &GameState,
+    placements: &[(&str, (i32, i32))],
+) -> DeployOutcome {
+    deploy_with_opening(state, placements).expect("deploy should succeed")
 }
 
 pub(crate) fn undo(state: &GameState, unit_id: &str) -> Result<StepOutcome, CoreError> {
