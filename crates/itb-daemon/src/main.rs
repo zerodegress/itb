@@ -14,8 +14,9 @@ use clap::Parser;
 use diff::compute_diff;
 use events::{append_events, build_event};
 use itb_core::{
-    apply_act, apply_deploy, apply_end, apply_undo_move, builtin_levels, format_compact_state,
-    new_game, parse_level, ActRequest, Coord, GameState, GameStatus, Level,
+    apply_act, apply_deploy_with_opening, apply_end, apply_undo_move, builtin_levels,
+    format_compact_state, new_game, parse_level, ActRequest, Coord, DeployOutcome, GameState,
+    GameStatus, Level, OpeningReport, OpeningStepOutcome,
 };
 use score::score_json;
 use serde::Deserialize;
@@ -1042,6 +1043,52 @@ fn handle_undo(session: &mut Session, body: &[u8]) -> Response {
     )
 }
 
+fn build_opening_payload(report: &OpeningReport) -> (Value, Vec<Option<diff::Diff>>) {
+    let mut effective = &report.state_before_opening;
+    let mut steps = Vec::new();
+    let mut step_diffs = Vec::new();
+    for step in &report.steps {
+        match &step.outcome {
+            OpeningStepOutcome::Resolved { state_after } => {
+                let new_tags: Vec<String> = state_after
+                    .tags
+                    .difference(&effective.tags)
+                    .map(|tag| tag.as_str().to_string())
+                    .collect();
+                let diff = compute_diff(effective, state_after, &new_tags);
+                steps.push(json!({
+                    "actor_id": &step.actor_id,
+                    "intent": &step.intent,
+                    "result": "resolved",
+                    "diff": &diff,
+                    "state_after": state_after,
+                }));
+                step_diffs.push(Some(diff));
+                effective = state_after;
+            }
+            OpeningStepOutcome::Skipped { reason } => {
+                steps.push(json!({
+                    "actor_id": &step.actor_id,
+                    "intent": &step.intent,
+                    "result": "skipped",
+                    "skip_reason": reason,
+                }));
+                step_diffs.push(None);
+            }
+        }
+    }
+    let opening = json!({
+        "version": report.version,
+        "initial_enemies": &report.initial_enemies,
+        "placements": &report.placements,
+        "state_before_opening": &report.state_before_opening,
+        "state_after_opening": &report.state_after_opening,
+        "steps": steps,
+        "final_status": report.final_status,
+    });
+    (opening, step_diffs)
+}
+
 fn handle_deploy(session: &mut Session, body: &[u8]) -> Response {
     let request: DeployBody = match serde_json::from_slice(body) {
         Ok(request) => request,
@@ -1058,12 +1105,17 @@ fn handle_deploy(session: &mut Session, body: &[u8]) -> Response {
         placements,
         thought,
     } = request;
-    let outcome = match apply_deploy(&session.state, &placements) {
-        Ok(outcome) => outcome,
+    let deploy = match apply_deploy_with_opening(&session.state, &placements) {
+        Ok(deploy) => deploy,
         Err(error) => {
             return invalid_action(session, Endpoint::Deploy, &error.to_string(), body);
         }
     };
+    let DeployOutcome {
+        outcome,
+        opening: report,
+    } = deploy;
+    let (opening, step_diffs) = build_opening_payload(&report);
     let tags: Vec<String> = outcome
         .new_tags
         .iter()
@@ -1079,6 +1131,7 @@ fn handle_deploy(session: &mut Session, body: &[u8]) -> Response {
             "thought": &thought,
             "new_tags": &tags,
             "diff": &diff,
+            "opening": &opening,
         }),
         tags.clone(),
         Some(outcome.state.clone()),
@@ -1093,7 +1146,14 @@ fn handle_deploy(session: &mut Session, body: &[u8]) -> Response {
     session.state = outcome.state;
     session.consecutive_errors = 0;
     session.sim_calls_this_turn = 0;
-    let text = text::build_deploy_text(&placements, &diff, &session.state, event_seq);
+    let text = text::build_deploy_text(
+        &placements,
+        &diff,
+        &session.state,
+        &report,
+        &step_diffs,
+        event_seq,
+    );
     json_response(
         StatusCode::OK,
         json!({
@@ -1103,9 +1163,30 @@ fn handle_deploy(session: &mut Session, body: &[u8]) -> Response {
             "new_tags": &tags,
             "tags": &tags,
             "diff": &diff,
+            "opening": &opening,
             "text": text,
         }),
     )
+}
+
+#[cfg(test)]
+fn legacy_water_kill_level() -> Level {
+    const LEGACY_WATER_KILL_LEVEL: &str = r#"{
+  "id": "01_water_kill",
+  "name": "Water Kill",
+  "max_turns": 1,
+  "grid_hp": 3,
+  "terrain": ["......", "......", ".B....", "..W...", "......", "......"],
+  "mech_a": {"x": 2, "y": 0},
+  "mech_b": {"x": 5, "y": 5},
+  "enemies": [{
+    "id": "bug_1",
+    "hp": 3,
+    "pos": {"x": 2, "y": 2},
+    "intents": [{"order": 1, "kind": "melee", "damage": 1, "dir": "west"}]
+  }]
+}"#;
+    parse_level(LEGACY_WATER_KILL_LEVEL).expect("legacy water kill level parses")
 }
 
 #[cfg(test)]

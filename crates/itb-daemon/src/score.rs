@@ -80,9 +80,7 @@ pub fn score_json(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use itb_core::{
-        apply_act, apply_end, builtin_level, new_game, parse_level, ActRequest, Coord,
-    };
+    use itb_core::{apply_act, apply_end, new_game, parse_level, ActRequest, Coord};
 
     const THREE_MECH_LEVEL: &str = r#"{
       "id": "test_three_mech",
@@ -108,9 +106,7 @@ mod tests {
     }"#;
 
     fn level() -> itb_core::Level {
-        builtin_level("01_water_kill")
-            .expect("level loads")
-            .expect("level exists")
+        crate::legacy_water_kill_level()
     }
 
     #[test]

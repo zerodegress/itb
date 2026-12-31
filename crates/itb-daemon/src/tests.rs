@@ -6,9 +6,12 @@ use tower::ServiceExt;
 
 fn test_state() -> (Arc<AppState>, tempfile::TempDir) {
     let directory = tempfile::tempdir().expect("temp dir");
+    let mut levels = load_level_catalog(None).expect("builtin levels load");
+    let legacy = crate::legacy_water_kill_level();
+    levels.insert(legacy.id.clone(), legacy);
     let state = Arc::new(AppState {
         data_dir: directory.path().to_path_buf(),
-        levels: load_level_catalog(None).expect("builtin levels load"),
+        levels,
         sessions: Mutex::new(HashMap::new()),
     });
     (state, directory)
@@ -73,9 +76,7 @@ fn read_events(directory: &tempfile::TempDir, session_id: &str) -> Vec<Value> {
 }
 
 fn make_session(directory: &tempfile::TempDir, max_turns: u32) -> Session {
-    let level = itb_core::builtin_level("01_water_kill")
-        .expect("level loads")
-        .expect("level exists");
+    let level = crate::legacy_water_kill_level();
     let mut state = new_game(&level).expect("state builds");
     state.max_turns = max_turns;
     let mechs_total = state.units.iter().filter(|unit| unit.is_mech()).count() as u32;
@@ -892,15 +893,133 @@ const DEPLOY_LEVEL: &str = r#"{
   "deploy_zone": [{"x": 1, "y": 1}, {"x": 2, "y": 1}, {"x": 3, "y": 1}]
 }"#;
 
+const OPENING_LEVEL: &str = r#"{
+  "id": "test_opening",
+  "name": "Opening Test",
+  "max_turns": 2,
+  "grid_hp": 5,
+  "terrain": ["......", "......", "......", "......", "......", "......"],
+  "mech_a": {"x": 0, "y": 5},
+  "mech_b": {"x": 1, "y": 5},
+  "enemies": [
+    {
+      "id": "bug_killer",
+      "hp": 2,
+      "pos": {"x": 0, "y": 2},
+      "intents": [
+        {"order": 1, "kind": "melee", "damage": 1, "dir": "east"},
+        {"order": 1, "kind": "melee", "damage": 1, "dir": "east"}
+      ]
+    },
+    {
+      "id": "bug_victim",
+      "hp": 1,
+      "pos": {"x": 1, "y": 2},
+      "intents": [
+        {"order": 2, "kind": "melee", "damage": 1, "dir": "north"},
+        {"order": 2, "kind": "melee", "damage": 1, "dir": "north"}
+      ]
+    },
+    {
+      "id": "bug_attacker",
+      "hp": 2,
+      "pos": {"x": 2, "y": 2},
+      "intents": [
+        {"order": 3, "kind": "melee", "damage": 1, "dir": "north"},
+        {"order": 3, "kind": "melee", "damage": 1, "dir": "north"}
+      ]
+    },
+    {
+      "id": "bug_frozen",
+      "hp": 2,
+      "pos": {"x": 5, "y": 5},
+      "statuses": ["Frozen"],
+      "intents": [
+        {"order": 4, "kind": "melee", "damage": 1, "dir": "north"},
+        {"order": 4, "kind": "melee", "damage": 1, "dir": "north"}
+      ]
+    }
+  ],
+  "deploy_zone": [{"x": 1, "y": 1}, {"x": 2, "y": 1}]
+}"#;
+
+const OPENING_LOSE_LEVEL: &str = r#"{
+  "id": "test_opening_lose",
+  "name": "Opening Lose",
+  "max_turns": 1,
+  "grid_hp": 5,
+  "terrain": ["......", "......", "......", "......", "......", "......"],
+  "mech_a": {"x": 0, "y": 5},
+  "mech_b": {"x": 1, "y": 5},
+  "enemies": [
+    {
+      "id": "bug_a",
+      "hp": 2,
+      "pos": {"x": 1, "y": 2},
+      "intents": [{"order": 1, "kind": "melee", "damage": 3, "dir": "north"}]
+    },
+    {
+      "id": "bug_b",
+      "hp": 2,
+      "pos": {"x": 2, "y": 2},
+      "intents": [{"order": 2, "kind": "melee", "damage": 2, "dir": "north"}]
+    }
+  ],
+  "deploy_zone": [{"x": 1, "y": 1}, {"x": 2, "y": 1}]
+}"#;
+
+const OPENING_AI_LEVEL: &str = r#"{
+  "id": "test_opening_ai",
+  "name": "Opening AI Refresh",
+  "max_turns": 1,
+  "grid_hp": 5,
+  "terrain": ["......", "......", "......", "......", "......", "......"],
+  "mech_a": {"x": 4, "y": 4},
+  "mech_b": {"x": 5, "y": 5},
+  "enemies": [
+    {
+      "id": "bug_s",
+      "hp": 2,
+      "pos": {"x": 5, "y": 0},
+      "enemy_kind": "spitter",
+      "base_damage": 9,
+      "move_range": 3,
+      "intents": [{"order": 5, "kind": "melee", "damage": 1, "dir": "north"}]
+    },
+    {
+      "id": "bug_ai",
+      "hp": 2,
+      "pos": {"x": 3, "y": 3},
+      "enemy_kind": "melee_bug",
+      "base_damage": 2,
+      "move_range": 1
+    }
+  ],
+  "deploy_zone": [{"x": 0, "y": 0}, {"x": 1, "y": 0}]
+}"#;
+
+fn opening_state() -> GameState {
+    let level = itb_core::parse_level(OPENING_LEVEL).expect("opening level parses");
+    new_game(&level).expect("opening state builds")
+}
+
+fn opening_lose_state() -> GameState {
+    let level = itb_core::parse_level(OPENING_LOSE_LEVEL).expect("lose level parses");
+    new_game(&level).expect("lose state builds")
+}
+
+fn opening_ai_state() -> GameState {
+    let level = itb_core::parse_level(OPENING_AI_LEVEL).expect("ai level parses");
+    new_game(&level).expect("ai state builds")
+}
+
 fn deploying_state() -> GameState {
     let level = itb_core::parse_level(DEPLOY_LEVEL).expect("deploy level parses");
     new_game(&level).expect("deploy state builds")
 }
 
 fn damaged_mech_state() -> GameState {
-    let level = itb_core::builtin_level("01_water_kill")
-        .expect("level loads")
-        .expect("level exists");
+    let level = crate::legacy_water_kill_level();
     let mut state = new_game(&level).expect("state builds");
     let mech = state
         .units
@@ -1270,6 +1389,8 @@ async fn deploying_phase_blocks_actions_and_deploy_resets_counters() {
     );
     let text = value["text"].as_str().expect("text");
     assert!(text.starts_with("DEPLOY: mech_a -> (1,1), mech_b -> (2,1)"));
+    assert!(text.contains("OPENING: bugs acted (1 resolved, 0 skipped); outcome PLAYING"));
+    assert!(text.contains("OPENING_STEP: bug_1 resolved; no damage"));
     assert!(text.contains("TAGS: none"));
     assert!(text.ends_with("[event_seq=5]"));
     assert_eq!(session_counters(&state, &session_id), (5, 0, 4, 5, 0));
@@ -1287,6 +1408,21 @@ async fn deploying_phase_blocks_actions_and_deploy_resets_counters() {
     assert_eq!(deploy_event["payload"]["thought"], json!("hold the line"));
     assert_eq!(deploy_event["payload"]["new_tags"], json!([]));
     assert!(deploy_event["payload"].get("diff").is_some());
+    assert_eq!(deploy_event["payload"]["opening"], value["opening"]);
+    assert_eq!(value["opening"]["version"], json!(1));
+    assert_eq!(value["opening"]["final_status"], json!("PLAYING"));
+    let opening_steps = value["opening"]["steps"].as_array().expect("steps");
+    assert_eq!(opening_steps.len(), 1);
+    assert_eq!(opening_steps[0]["actor_id"], json!("bug_1"));
+    assert_eq!(opening_steps[0]["result"], json!("resolved"));
+    assert_eq!(opening_steps[0]["diff"]["tags"], json!([]));
+    assert_eq!(value["opening"]["initial_enemies"][0]["unit_id"], json!("bug_1"));
+    assert_eq!(value["opening"]["placements"][0]["unit_id"], json!("mech_a"));
+    assert_eq!(value["opening"]["placements"][1]["unit_id"], json!("mech_b"));
+    assert_eq!(value["opening"]["state_before_opening"]["turn"], json!(1));
+    assert_eq!(value["opening"]["state_after_opening"]["phase"], json!("COMBAT"));
+    assert_eq!(value["opening"]["state_after_opening"]["turn"], json!(1));
+    assert_eq!(value["opening"]["state_after_opening"]["status"], json!("PLAYING"));
     assert_eq!(deploy_event["board_snapshot"], value["state"]);
 
     let (status, value) = send(&router, Method::POST, "/api/v1/deploy", &headers, &deploy_body).await;
@@ -1375,6 +1511,493 @@ async fn deploy_invalid_placements_use_invalid_action_and_breaker() {
     assert_eq!(events[5]["payload"]["reason"], json!("consecutive_errors"));
     assert_eq!(events[5]["board_snapshot"]["status"], json!("CIRCUIT_BROKEN"));
     assert_eq!(events[5]["board_snapshot"]["phase"], json!("DEPLOYING"));
+}
+
+#[tokio::test]
+async fn deploy_opening_payload_matches_event_and_per_step_diffs() {
+    let (state, directory) = test_state();
+    let router = build_router(state.clone());
+    let session = session_from_state(
+        &directory,
+        "sess_opening_payload",
+        "test_opening",
+        opening_state(),
+    );
+    let (session_id, token) = register_session(&state, session);
+    let headers = auth(&session_id, &token);
+    let body = json!({
+        "placements": {"mech_a": {"x": 1, "y": 1}, "mech_b": {"x": 2, "y": 1}},
+        "thought": "hold the line"
+    })
+    .to_string();
+    let (status, value) = send(&router, Method::POST, "/api/v1/deploy", &headers, &body).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(value["ok"], json!(true));
+    assert_eq!(value["event_seq"], json!(1));
+    let opening = &value["opening"];
+    assert_eq!(opening["version"], json!(1));
+    assert_eq!(opening["final_status"], json!("PLAYING"));
+    let initial_enemies = opening["initial_enemies"]
+        .as_array()
+        .expect("initial enemies");
+    assert_eq!(initial_enemies.len(), 4);
+    assert_eq!(initial_enemies[0]["unit_id"], json!("bug_killer"));
+    assert_eq!(initial_enemies[1]["unit_id"], json!("bug_victim"));
+    assert_eq!(initial_enemies[1]["hp"], json!(1));
+    assert_eq!(initial_enemies[3]["unit_id"], json!("bug_frozen"));
+    let placements = opening["placements"].as_array().expect("placements");
+    assert_eq!(placements.len(), 2);
+    assert_eq!(placements[0]["unit_id"], json!("mech_a"));
+    assert_eq!(placements[0]["pos"], json!({"x": 1, "y": 1}));
+    assert_eq!(placements[0]["unit"]["id"], json!("mech_a"));
+    assert_eq!(placements[1]["unit_id"], json!("mech_b"));
+    assert_eq!(placements[1]["pos"], json!({"x": 2, "y": 1}));
+    let before_opening = &opening["state_before_opening"];
+    assert_eq!(before_opening["phase"], json!("COMBAT"));
+    assert_eq!(before_opening["turn"], json!(1));
+    assert_eq!(before_opening["status"], json!("PLAYING"));
+    assert_eq!(before_opening["tags"], json!([]));
+    assert_eq!(state_unit(before_opening, "bug_victim")["hp"], json!(1));
+    assert_eq!(state_unit(before_opening, "mech_b")["hp"], json!(2));
+    let steps = opening["steps"].as_array().expect("steps");
+    assert_eq!(steps.len(), 4);
+
+    let killer = &steps[0];
+    assert_eq!(killer["actor_id"], json!("bug_killer"));
+    assert_eq!(killer["result"], json!("resolved"));
+    assert_eq!(killer["intent"]["kind"], json!("melee"));
+    assert!(killer.get("skip_reason").is_none());
+    let killer_diff = &killer["diff"];
+    assert_eq!(killer_diff["tags"], json!(["FRIENDLY_FIRE"]));
+    let killer_damage = killer_diff["damage"].as_array().expect("killer damage");
+    assert_eq!(killer_damage.len(), 1);
+    assert_eq!(killer_damage[0]["unit_id"], json!("bug_victim"));
+    assert_eq!(killer_damage[0]["hp_before"], json!(1));
+    assert_eq!(killer_damage[0]["hp_after"], json!(0));
+    assert_eq!(killer_damage[0]["damage"], json!(1));
+    assert_eq!(killer_damage[0]["killed"], json!(true));
+    let killer_deaths = killer_diff["deaths"].as_array().expect("killer deaths");
+    assert_eq!(killer_deaths.len(), 1);
+    assert_eq!(killer_deaths[0]["unit_id"], json!("bug_victim"));
+    assert_eq!(killer_deaths[0]["pos"], json!({"x": 1, "y": 2}));
+    let killer_state = &killer["state_after"];
+    assert_eq!(killer_state["tags"], json!(["FRIENDLY_FIRE"]));
+    assert!(killer_state["units"]
+        .as_array()
+        .expect("killer state units")
+        .iter()
+        .all(|unit| unit["id"] != json!("bug_victim")));
+    assert_eq!(state_unit(killer_state, "mech_b")["hp"], json!(2));
+
+    let victim = &steps[1];
+    assert_eq!(victim["actor_id"], json!("bug_victim"));
+    assert_eq!(victim["result"], json!("skipped"));
+    assert_eq!(victim["skip_reason"], json!("dead"));
+    assert!(victim["intent"].is_null());
+    assert!(victim.get("diff").is_none());
+    assert!(victim.get("state_after").is_none());
+
+    let attacker = &steps[2];
+    assert_eq!(attacker["actor_id"], json!("bug_attacker"));
+    assert_eq!(attacker["result"], json!("resolved"));
+    assert_eq!(attacker["intent"]["kind"], json!("melee"));
+    let attacker_diff = &attacker["diff"];
+    assert_eq!(attacker_diff["tags"], json!([]));
+    assert!(attacker_diff["deaths"]
+        .as_array()
+        .expect("attacker deaths")
+        .is_empty());
+    let attacker_damage = attacker_diff["damage"]
+        .as_array()
+        .expect("attacker damage");
+    assert_eq!(attacker_damage.len(), 1);
+    assert_eq!(attacker_damage[0]["unit_id"], json!("mech_b"));
+    assert_eq!(attacker_damage[0]["hp_before"], json!(2));
+    assert_eq!(attacker_damage[0]["hp_after"], json!(1));
+    assert_eq!(attacker_damage[0]["damage"], json!(1));
+    assert_eq!(attacker_damage[0]["from"], json!({"x": 2, "y": 1}));
+    assert_eq!(attacker_damage[0]["to"], json!({"x": 2, "y": 1}));
+    let attacker_state = &attacker["state_after"];
+    assert_eq!(attacker_state["tags"], json!(["FRIENDLY_FIRE"]));
+    assert_eq!(state_unit(attacker_state, "mech_b")["hp"], json!(1));
+    assert_eq!(state_unit(attacker_state, "mech_a")["hp"], json!(3));
+    assert_eq!(opening["state_after_opening"], attacker["state_after"]);
+    assert_eq!(opening["state_after_opening"]["phase"], json!("COMBAT"));
+    assert_eq!(opening["state_after_opening"]["turn"], json!(1));
+    assert_eq!(opening["state_after_opening"]["status"], json!("PLAYING"));
+
+    let frozen = &steps[3];
+    assert_eq!(frozen["actor_id"], json!("bug_frozen"));
+    assert_eq!(frozen["result"], json!("skipped"));
+    assert_eq!(frozen["skip_reason"], json!("frozen"));
+    assert!(frozen["intent"].is_null());
+    assert!(frozen.get("diff").is_none());
+    assert!(frozen.get("state_after").is_none());
+
+    let aggregate = &value["diff"];
+    let aggregate_damage = aggregate["damage"].as_array().expect("aggregate damage");
+    assert_eq!(aggregate_damage.len(), 2);
+    assert_eq!(aggregate_damage[0]["unit_id"], json!("mech_b"));
+    assert_eq!(aggregate_damage[0]["hp_before"], json!(2));
+    assert_eq!(aggregate_damage[0]["hp_after"], json!(1));
+    assert_eq!(aggregate_damage[1]["unit_id"], json!("bug_victim"));
+    assert_eq!(aggregate_damage[1]["hp_before"], json!(1));
+    assert_eq!(aggregate_damage[1]["hp_after"], json!(0));
+    let aggregate_deaths = aggregate["deaths"].as_array().expect("aggregate deaths");
+    assert_eq!(aggregate_deaths.len(), 1);
+    assert_eq!(aggregate_deaths[0]["unit_id"], json!("bug_victim"));
+    let displacements = aggregate["displacements"]
+        .as_array()
+        .expect("aggregate displacements");
+    assert_eq!(displacements.len(), 2);
+    assert_eq!(displacements[0]["unit_id"], json!("mech_a"));
+    assert_eq!(displacements[0]["from"], json!({"x": 0, "y": 5}));
+    assert_eq!(displacements[0]["to"], json!({"x": 1, "y": 1}));
+    assert_eq!(displacements[1]["unit_id"], json!("mech_b"));
+    assert_eq!(displacements[1]["from"], json!({"x": 1, "y": 5}));
+    assert_eq!(displacements[1]["to"], json!({"x": 2, "y": 1}));
+    assert_eq!(aggregate["tags"], json!(["FRIENDLY_FIRE"]));
+    assert_eq!(value["new_tags"], json!(["FRIENDLY_FIRE"]));
+    assert_eq!(value["tags"], json!(["FRIENDLY_FIRE"]));
+
+    assert_eq!(value["state"]["phase"], json!("COMBAT"));
+    assert_eq!(value["state"]["turn"], json!(1));
+    assert_eq!(value["state"]["status"], json!("PLAYING"));
+    assert_eq!(value["state"]["tags"], json!(["FRIENDLY_FIRE"]));
+    assert_eq!(state_unit(&value["state"], "mech_a")["hp"], json!(3));
+    assert_eq!(state_unit(&value["state"], "mech_b")["hp"], json!(1));
+    assert_eq!(
+        state_unit(&value["state"], "mech_b")["pos"],
+        json!({"x": 2, "y": 1})
+    );
+    assert!(value["state"]["units"]
+        .as_array()
+        .expect("final state units")
+        .iter()
+        .all(|unit| unit["id"] != json!("bug_victim")));
+
+    let text = value["text"].as_str().expect("text");
+    assert!(text.starts_with("DEPLOY: mech_a -> (1,1), mech_b -> (2,1)"));
+    assert!(text.contains("OPENING: bugs acted (2 resolved, 2 skipped); outcome PLAYING"));
+    assert!(text.contains(
+        "OPENING_STEP: bug_killer resolved; DAMAGE: bug_victim (enemy) HP 1->0 (-1, KILLED); DEATHS: bug_victim (enemy) at (1,2)"
+    ));
+    assert!(text.contains("OPENING_STEP: bug_victim skipped (dead)"));
+    assert!(text.contains(
+        "OPENING_STEP: bug_attacker resolved; DAMAGE: mech_b (mech) HP 2->1 (-1)"
+    ));
+    assert!(text.contains("OPENING_STEP: bug_frozen skipped (frozen)"));
+    assert!(text.ends_with("[event_seq=1]"));
+
+    let events = read_events(&directory, &session_id);
+    assert_eq!(events.len(), 1, "expected one deploy event: {events:?}");
+    let deploy_event = &events[0];
+    assert_eq!(deploy_event["event_type"], json!("deploy"));
+    assert_eq!(deploy_event["event_seq"], json!(1));
+    assert_eq!(deploy_event["tags"], json!(["FRIENDLY_FIRE"]));
+    assert_eq!(deploy_event["payload"]["opening"], value["opening"]);
+    assert_eq!(deploy_event["payload"]["thought"], json!("hold the line"));
+    assert_eq!(
+        deploy_event["payload"]["placements"],
+        json!({"mech_a": {"x": 1, "y": 1}, "mech_b": {"x": 2, "y": 1}})
+    );
+    assert_eq!(deploy_event["board_snapshot"], value["state"]);
+
+    let (status, repeat) = send(&router, Method::POST, "/api/v1/deploy", &headers, &body).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(repeat["event_seq"], json!(2));
+    assert_eq!(repeat["state"]["status"], json!("PLAYING"));
+    assert_eq!(repeat["state"]["phase"], json!("COMBAT"));
+    assert_eq!(repeat["state"]["turn"], json!(1));
+    assert_eq!(repeat["state"]["tags"], json!(["FRIENDLY_FIRE"]));
+    assert_eq!(state_unit(&repeat["state"], "mech_b")["hp"], json!(1));
+    assert_eq!(state_unit(&repeat["state"], "mech_a")["hp"], json!(3));
+    let error = repeat["error"].as_str().expect("error");
+    assert!(error.contains("game is not in the deploying phase"));
+    assert!(error.ends_with("[event_seq=2]"));
+    let events = read_events(&directory, &session_id);
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0]["event_type"], json!("deploy"));
+    assert_eq!(events[0]["payload"]["opening"], value["opening"]);
+    assert_eq!(events[1]["event_type"], json!("error"));
+    assert_eq!(events[1]["event_seq"], json!(2));
+    assert_eq!(events[1]["payload"]["endpoint"], json!("deploy"));
+    assert!(events[1]["payload"].get("opening").is_none());
+    assert!(events[1].get("board_snapshot").is_none());
+    let (status, after) = send(&router, Method::GET, "/api/v1/status", &headers, "").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(after["event_seq"], json!(2));
+    assert_eq!(state_unit(&after["state"], "mech_b")["hp"], json!(1));
+}
+
+#[tokio::test]
+async fn deploy_opening_can_end_in_immediate_lose_and_terminal_blocks_retries() {
+    let (state, directory) = test_state();
+    let router = build_router(state.clone());
+    let session = session_from_state(
+        &directory,
+        "sess_opening_lose",
+        "test_opening_lose",
+        opening_lose_state(),
+    );
+    let (session_id, token) = register_session(&state, session);
+    let headers = auth(&session_id, &token);
+    let deploy_body = json!({
+        "placements": {"mech_a": {"x": 1, "y": 1}, "mech_b": {"x": 2, "y": 1}}
+    })
+    .to_string();
+    let (status, value) = send(
+        &router,
+        Method::POST,
+        "/api/v1/deploy",
+        &headers,
+        &deploy_body,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(value["ok"], json!(true));
+    assert_eq!(value["event_seq"], json!(1));
+    assert_eq!(value["state"]["status"], json!("LOSE"));
+    assert_eq!(value["state"]["phase"], json!("COMBAT"));
+    assert_eq!(value["state"]["turn"], json!(1));
+    assert_eq!(value["opening"]["version"], json!(1));
+    assert_eq!(value["opening"]["final_status"], json!("LOSE"));
+    let steps = value["opening"]["steps"].as_array().expect("steps");
+    assert_eq!(steps.len(), 2);
+    for step in steps {
+        assert_eq!(step["result"], json!("resolved"));
+        assert!(step.get("diff").is_some());
+        assert!(step.get("state_after").is_some());
+        assert!(step.get("skip_reason").is_none());
+    }
+    assert_eq!(value["opening"]["state_after_opening"]["status"], json!("LOSE"));
+    assert_eq!(steps[1]["state_after"]["status"], json!("PLAYING"));
+    assert_eq!(value["state"], value["opening"]["state_after_opening"]);
+    let deaths = value["diff"]["deaths"].as_array().expect("deaths");
+    assert_eq!(deaths.len(), 2);
+    assert_eq!(deaths[0]["unit_id"], json!("mech_a"));
+    assert_eq!(deaths[1]["unit_id"], json!("mech_b"));
+    let damage = value["diff"]["damage"].as_array().expect("damage");
+    assert_eq!(damage.len(), 2);
+    assert_eq!(damage[0]["hp_before"], json!(3));
+    assert_eq!(damage[0]["hp_after"], json!(0));
+    assert_eq!(damage[1]["hp_before"], json!(2));
+    assert_eq!(damage[1]["hp_after"], json!(0));
+    let text = value["text"].as_str().expect("text");
+    assert!(text.contains("OPENING: bugs acted (2 resolved, 0 skipped); outcome LOSE"));
+    assert!(text.contains("STATUS: LOSE"));
+    assert!(text.ends_with("[event_seq=1]"));
+    let events = read_events(&directory, &session_id);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["event_type"], json!("deploy"));
+    assert_eq!(events[0]["payload"]["opening"], value["opening"]);
+    assert_eq!(events[0]["board_snapshot"], value["state"]);
+
+    let before_state = value["state"].clone();
+    let terminal_cases = [
+        (
+            "/api/v1/sim",
+            json!({"unit_id": "mech_a"}).to_string(),
+        ),
+        ("/api/v1/act", json!({"unit_id": "mech_a"}).to_string()),
+        ("/api/v1/end", String::new()),
+        ("/api/v1/undo", json!({"unit_id": "mech_a"}).to_string()),
+        ("/api/v1/deploy", deploy_body.clone()),
+    ];
+    for (uri, body) in terminal_cases.iter() {
+        let (status, value) = send(&router, Method::POST, uri, &headers, body).await;
+        assert_eq!(status, StatusCode::CONFLICT, "terminal endpoint {uri}");
+        assert_eq!(value["ok"], json!(false));
+        assert_eq!(value["event_seq"], json!(1));
+        assert_eq!(value["status"], json!("LOSE"));
+        let error = value["error"].as_str().expect("error");
+        assert!(error.contains("session is LOSE and cannot accept further actions"));
+        assert!(error.ends_with("[event_seq=1]"));
+    }
+    let (status, after) = send(&router, Method::GET, "/api/v1/status", &headers, "").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(after["event_seq"], json!(1));
+    assert_eq!(after["state"], before_state);
+    let events = read_events(&directory, &session_id);
+    assert_eq!(events.len(), 1, "terminal calls must not append events");
+}
+
+#[tokio::test]
+async fn deploy_opening_is_atomic_on_log_failure_and_retry() {
+    let (_state, directory) = test_state();
+    let mut session = session_from_state(
+        &directory,
+        "sess_opening_log_fail",
+        "test_opening",
+        opening_state(),
+    );
+    session.event_seq = 4;
+    session.consecutive_errors = 2;
+    session.illegal_calls = 1;
+    session.sim_calls = 3;
+    session.sim_calls_this_turn = 2;
+    let before_state = session.state.clone();
+    let original_log_path = session.log_path.clone();
+    session.log_path = directory
+        .path()
+        .join("missing_opening_dir")
+        .join("engine_events.jsonl");
+    let body = json!({
+        "placements": {"mech_a": {"x": 1, "y": 1}, "mech_b": {"x": 2, "y": 1}}
+    })
+    .to_string();
+    let response = handle_deploy(&mut session, body.as_bytes());
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let body_bytes = to_bytes(response.into_body(), usize::MAX)
+        .await
+        .expect("body reads");
+    let value: Value = serde_json::from_slice(&body_bytes).expect("json body");
+    assert_eq!(value["ok"], json!(false));
+    assert_eq!(value["event_seq"], json!(4));
+    let error = value["error"].as_str().expect("error");
+    assert!(error.contains("failed to persist event log"));
+    assert!(error.ends_with("[event_seq=4]"));
+    assert_eq!(session.event_seq, 4);
+    assert_eq!(session.state, before_state);
+    assert_eq!(session.state.phase, itb_core::BattlePhase::Deploying);
+    assert_eq!(
+        (
+            session.consecutive_errors,
+            session.illegal_calls,
+            session.sim_calls,
+            session.sim_calls_this_turn,
+        ),
+        (2, 1, 3, 2)
+    );
+
+    session.log_path = original_log_path;
+    let response = handle_deploy(&mut session, body.as_bytes());
+    assert_eq!(response.status(), StatusCode::OK);
+    let body_bytes = to_bytes(response.into_body(), usize::MAX)
+        .await
+        .expect("body reads");
+    let value: Value = serde_json::from_slice(&body_bytes).expect("json body");
+    assert_eq!(value["ok"], json!(true));
+    assert_eq!(value["event_seq"], json!(5));
+    assert_eq!(value["state"]["status"], json!("PLAYING"));
+    assert_eq!(value["state"]["phase"], json!("COMBAT"));
+    assert_eq!(value["state"]["turn"], json!(1));
+    assert_eq!(value["new_tags"], json!(["FRIENDLY_FIRE"]));
+    assert_eq!(state_unit(&value["state"], "mech_a")["hp"], json!(3));
+    assert_eq!(state_unit(&value["state"], "mech_b")["hp"], json!(1));
+    assert_eq!(value["opening"]["final_status"], json!("PLAYING"));
+    assert_eq!(session.event_seq, 5);
+    assert_eq!(session.state.phase, itb_core::BattlePhase::Combat);
+    assert_eq!(
+        (
+            session.consecutive_errors,
+            session.illegal_calls,
+            session.sim_calls,
+            session.sim_calls_this_turn,
+        ),
+        (0, 1, 3, 0)
+    );
+    let events = read_events(&directory, "sess_opening_log_fail");
+    assert_eq!(events.len(), 1, "retry must persist exactly one deploy event");
+    assert_eq!(events[0]["event_type"], json!("deploy"));
+    assert_eq!(events[0]["event_seq"], json!(5));
+    assert_eq!(events[0]["payload"]["opening"], value["opening"]);
+    assert_eq!(events[0]["board_snapshot"], value["state"]);
+
+    let response = handle_deploy(&mut session, body.as_bytes());
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body_bytes = to_bytes(response.into_body(), usize::MAX)
+        .await
+        .expect("body reads");
+    let value: Value = serde_json::from_slice(&body_bytes).expect("json body");
+    assert_eq!(value["event_seq"], json!(6));
+    assert_eq!(value["state"]["status"], json!("PLAYING"));
+    assert_eq!(value["state"]["tags"], json!(["FRIENDLY_FIRE"]));
+    assert_eq!(state_unit(&value["state"], "mech_a")["hp"], json!(3));
+    assert_eq!(state_unit(&value["state"], "mech_b")["hp"], json!(1));
+    let events = read_events(&directory, "sess_opening_log_fail");
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0]["event_type"], json!("deploy"));
+    assert_eq!(events[1]["event_type"], json!("error"));
+    assert_eq!(events[1]["payload"]["endpoint"], json!("deploy"));
+    assert!(events[1]["payload"].get("opening").is_none());
+    assert_eq!(
+        (
+            session.event_seq,
+            session.consecutive_errors,
+            session.illegal_calls,
+            session.sim_calls,
+            session.sim_calls_this_turn,
+        ),
+        (6, 1, 2, 3, 0)
+    );
+}
+
+#[tokio::test]
+async fn deploy_opening_keeps_state_after_opening_distinct_from_refreshed_final_board() {
+    let (state, directory) = test_state();
+    let router = build_router(state.clone());
+    let session = session_from_state(
+        &directory,
+        "sess_opening_ai",
+        "test_opening_ai",
+        opening_ai_state(),
+    );
+    let (session_id, token) = register_session(&state, session);
+    let headers = auth(&session_id, &token);
+    let body = json!({
+        "placements": {"mech_a": {"x": 0, "y": 0}, "mech_b": {"x": 1, "y": 0}}
+    })
+    .to_string();
+    let (status, value) = send(&router, Method::POST, "/api/v1/deploy", &headers, &body).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(value["ok"], json!(true));
+    assert_eq!(value["event_seq"], json!(1));
+    let opening = &value["opening"];
+    assert_eq!(opening["final_status"], json!("PLAYING"));
+    assert_eq!(
+        state_unit(&opening["state_before_opening"], "bug_ai")["pos"],
+        json!({"x": 3, "y": 2})
+    );
+    assert_eq!(
+        state_unit(&opening["state_after_opening"], "bug_ai")["pos"],
+        json!({"x": 3, "y": 2})
+    );
+    let steps = opening["steps"].as_array().expect("steps");
+    assert_eq!(steps.len(), 2);
+    let last_resolved = steps
+        .iter()
+        .rev()
+        .find(|step| step["result"] == json!("resolved"))
+        .unwrap_or_else(|| panic!("opening must have a resolved step: {opening}"));
+    assert_eq!(opening["state_after_opening"], last_resolved["state_after"]);
+    assert_eq!(
+        state_unit(&value["state"], "bug_ai")["pos"],
+        json!({"x": 3, "y": 1})
+    );
+    assert_ne!(value["state"], opening["state_after_opening"]);
+    let ai_step = steps
+        .iter()
+        .find(|step| step["actor_id"] == json!("bug_ai"))
+        .unwrap_or_else(|| panic!("bug_ai step missing: {opening}"));
+    assert!(ai_step["diff"]["displacements"]
+        .as_array()
+        .expect("ai step displacements")
+        .is_empty());
+    let aggregate_displacements = value["diff"]["displacements"]
+        .as_array()
+        .expect("aggregate displacements");
+    let ai_displacement = aggregate_displacements
+        .iter()
+        .find(|entry| entry["unit_id"] == json!("bug_ai"))
+        .unwrap_or_else(|| panic!("aggregate must include AI refresh displacement: {value}"));
+    assert_eq!(ai_displacement["from"], json!({"x": 3, "y": 3}));
+    assert_eq!(ai_displacement["to"], json!({"x": 3, "y": 1}));
+    let events = read_events(&directory, &session_id);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["event_type"], json!("deploy"));
+    assert_eq!(events[0]["payload"]["opening"], value["opening"]);
+    assert_eq!(events[0]["board_snapshot"], value["state"]);
 }
 
 #[tokio::test]
@@ -1737,9 +2360,7 @@ async fn max_turns_guard_applies_to_undo_and_deploy() {
 }
 
 fn moved_session(directory: &tempfile::TempDir, session_id: &str) -> Session {
-    let level = itb_core::builtin_level("01_water_kill")
-        .expect("level loads")
-        .expect("level exists");
+    let level = crate::legacy_water_kill_level();
     let state = new_game(&level).expect("state builds");
     let request = ActRequest {
         unit_id: "mech_a".to_string(),

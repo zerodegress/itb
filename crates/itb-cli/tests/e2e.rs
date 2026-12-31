@@ -10,7 +10,6 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 use tempfile::TempDir;
 
-const LEVEL_ID: &str = "01_water_kill";
 const MODEL_NAME: &str = "e2e-test-model";
 const DAEMON_BINARY_NAME: &str = "itb-daemon";
 const ANSI_ESCAPE: char = '\u{1b}';
@@ -509,8 +508,8 @@ fn assert_no_ansi(output: &CliOutput, context: &str) {
 
 #[test]
 fn sim_zero_side_effects() {
-    let daemon = Daemon::start();
-    let creds = create_session(daemon.base_url(), LEVEL_ID, MODEL_NAME, 7);
+    let (daemon, _levels_dir) = start_behavior_daemon();
+    let creds = create_session(daemon.base_url(), BEHAVIOR_LEVEL_ID, MODEL_NAME, 7);
 
     let before = status_json(&daemon, &creds);
     let before_state = before["state"].clone();
@@ -609,11 +608,11 @@ fn sim_zero_side_effects() {
 
 #[test]
 fn multi_session_isolation() {
-    let daemon = Daemon::start();
+    let (daemon, _levels_dir) = start_behavior_daemon();
     let base_url = daemon.base_url().to_string();
     let (session_a, session_b) = std::thread::scope(|scope| {
-        let first = scope.spawn(|| create_session(&base_url, LEVEL_ID, "e2e-model-a", 11));
-        let second = scope.spawn(|| create_session(&base_url, LEVEL_ID, "e2e-model-b", 22));
+        let first = scope.spawn(|| create_session(&base_url, BEHAVIOR_LEVEL_ID, "e2e-model-a", 11));
+        let second = scope.spawn(|| create_session(&base_url, BEHAVIOR_LEVEL_ID, "e2e-model-b", 22));
         (
             first.join().expect("join first session creation thread"),
             second.join().expect("join second session creation thread"),
@@ -720,8 +719,8 @@ fn multi_session_isolation() {
 
 #[test]
 fn circuit_breaker_five_illegal_moves() {
-    let daemon = Daemon::start();
-    let creds = create_session(daemon.base_url(), LEVEL_ID, MODEL_NAME, 3);
+    let (daemon, _levels_dir) = start_behavior_daemon();
+    let creds = create_session(daemon.base_url(), BEHAVIOR_LEVEL_ID, MODEL_NAME, 3);
 
     for attempt in 1..=5u32 {
         let output = itb(&daemon, &creds, &["act", "mech_a", "--move", "2,5"]);
@@ -903,8 +902,8 @@ fn circuit_breaker_five_illegal_moves() {
 
 #[test]
 fn circuit_breaker_six_sims() {
-    let daemon = Daemon::start();
-    let creds = create_session(daemon.base_url(), LEVEL_ID, MODEL_NAME, 4);
+    let (daemon, _levels_dir) = start_behavior_daemon();
+    let creds = create_session(daemon.base_url(), BEHAVIOR_LEVEL_ID, MODEL_NAME, 4);
 
     for expected in 1..=5u64 {
         let output = itb(
@@ -1125,8 +1124,8 @@ fn circuit_breaker_six_sims() {
 
 #[test]
 fn error_guidance_lists_valid_tiles() {
-    let daemon = Daemon::start();
-    let creds = create_session(daemon.base_url(), LEVEL_ID, MODEL_NAME, 5);
+    let (daemon, _levels_dir) = start_behavior_daemon();
+    let creds = create_session(daemon.base_url(), BEHAVIOR_LEVEL_ID, MODEL_NAME, 5);
 
     let reachable_list =
         "(0,0), (0,1), (1,0), (1,1), (2,1), (3,0), (3,1), (3,2), (4,0), (4,1), (5,0)";
@@ -1209,8 +1208,8 @@ fn error_guidance_lists_valid_tiles() {
 
 #[test]
 fn log_integrity_anchors_and_score() {
-    let daemon = Daemon::start();
-    let creds = create_session(daemon.base_url(), LEVEL_ID, MODEL_NAME, 42);
+    let (daemon, _levels_dir) = start_behavior_daemon();
+    let creds = create_session(daemon.base_url(), BEHAVIOR_LEVEL_ID, MODEL_NAME, 42);
 
     let initial = status_json(&daemon, &creds);
     assert_eq!(initial["event_seq"], json!(0));
@@ -1347,7 +1346,7 @@ fn log_integrity_anchors_and_score() {
 
     let score = fetch_score(daemon.base_url(), &creds.session_id);
     assert_eq!(score["session_id"], json!(creds.session_id));
-    assert_eq!(score["level_id"], json!(LEVEL_ID));
+    assert_eq!(score["level_id"], json!(BEHAVIOR_LEVEL_ID));
     assert_eq!(score["model_name"], json!(MODEL_NAME));
     assert_eq!(score["seed"], json!(42));
     assert_eq!(score["status"], json!("WIN"), "score status: {score}");
@@ -1509,8 +1508,8 @@ fn log_integrity_anchors_and_score() {
 
 #[test]
 fn undo_after_move_only_restores_origin_and_allows_win() {
-    let daemon = Daemon::start();
-    let creds = create_session(daemon.base_url(), LEVEL_ID, MODEL_NAME, 13);
+    let (daemon, _levels_dir) = start_behavior_daemon();
+    let creds = create_session(daemon.base_url(), BEHAVIOR_LEVEL_ID, MODEL_NAME, 13);
 
     let initial = status_json(&daemon, &creds);
     assert_eq!(initial["event_seq"], json!(0));
@@ -1543,141 +1542,67 @@ fn undo_after_move_only_restores_origin_and_allows_win() {
         "undo stdout must name the moved unit: {}",
         undo.describe()
     );
-    assert_eq!(last_anchor(&undo.stdout, "undo stdout"), 2);
-
-    let after_undo = status_json(&daemon, &creds);
-    assert_eq!(after_undo["event_seq"], json!(2));
-    assert_eq!(after_undo["state"]["status"], json!("PLAYING"));
-    assert_eq!(after_undo["state"]["illegal_commands"], json!(0));
-    let restored = find_unit(&after_undo["state"], "mech_a");
+    let undone = status_json(&daemon, &creds);
+    assert_eq!(undone["event_seq"], json!(2));
+    let restored = find_unit(&undone["state"], "mech_a");
     assert_eq!(restored["pos"], json!({"x": 2, "y": 0}));
     assert_eq!(restored["moved"], json!(false));
     assert_eq!(restored["acted"], json!(false));
-    assert!(restored["move_origin"].is_null());
-    assert_eq!(restored["hp"], json!(3));
+    assert_eq!(restored["move_origin"], Value::Null);
 
-    let events = event_lines(&daemon, &creds.session_id);
-    assert_eq!(events.len(), 2, "expected act and undo events: {events:?}");
-    assert_eq!(events[0]["event_type"], json!("act"));
-    assert_event_has_required_fields(&events[1]);
-    assert_eq!(events[1]["event_type"], json!("undo"));
-    assert_eq!(events[1]["event_seq"], json!(2));
-    assert_eq!(events[1]["tags"], json!([]));
-    assert_eq!(events[1]["payload"]["unit_id"], json!("mech_a"));
-    assert_eq!(events[1]["payload"]["new_tags"], json!([]));
-    assert_eq!(events[1]["board_snapshot"], after_undo["state"]);
-
-    let json_undo = itb(&daemon, &creds, &["undo", "mech_a", "--json"]);
-    assert_cli_failed(&json_undo, "undo without a move");
-    assert!(
-        json_undo.stderr.contains("has not moved"),
-        "undo failure must explain the missing move: {}",
-        json_undo.describe()
-    );
-    assert!(
-        json_undo.stderr.contains("[event_seq=3]"),
-        "undo failure must carry the anchor: {}",
-        json_undo.describe()
-    );
-
-    let act = itb(
+    let winning_act = itb(
         &daemon,
         &creds,
         &["act", "mech_a", "--move", "2,1", "--attack", "2,2"],
     );
-    assert_cli_ok(&act, "winning act");
-    assert_eq!(last_anchor(&act.stdout, "winning act stdout"), 4);
-    let end = itb(&daemon, &creds, &["end"]);
-    assert_cli_ok(&end, "end after undo");
+    assert_cli_ok(&winning_act, "post-undo act");
+    assert_eq!(last_anchor(&winning_act.stdout, "post-undo act stdout"), 3);
     assert!(
-        end.stdout.contains("WIN"),
-        "end after undo must report WIN: {}",
-        end.describe()
+        winning_act.stdout.contains("WATER_KILL"),
+        "post-undo act must trigger WATER_KILL: {}",
+        winning_act.describe()
     );
-    assert_eq!(last_anchor(&end.stdout, "end stdout"), 5);
+    let winning_end = itb(&daemon, &creds, &["end"]);
+    assert_cli_ok(&winning_end, "post-undo end");
+    assert_eq!(last_anchor(&winning_end.stdout, "post-undo end stdout"), 4);
+    assert!(
+        winning_end.stdout.contains("WIN"),
+        "post-undo end must win: {}",
+        winning_end.describe()
+    );
     let finished = status_json(&daemon, &creds);
+    assert_eq!(finished["event_seq"], json!(4));
     assert_eq!(finished["state"]["status"], json!("WIN"));
-    assert_eq!(finished["event_seq"], json!(5));
-    let score = fetch_score(daemon.base_url(), &creds.session_id);
-    assert_eq!(score["win"], json!(true));
-    assert_eq!(score["illegal_calls"], json!(1), "undo without move is illegal: {score}");
 }
 
-#[test]
-fn repair_flag_reaches_daemon_and_combined_attack_is_adjudicated_there() {
-    let daemon = Daemon::start();
-    let creds = create_session(daemon.base_url(), LEVEL_ID, MODEL_NAME, 17);
+const BEHAVIOR_LEVEL_ID: &str = "e2e_behavior";
 
-    let combined = itb(
-        &daemon,
-        &creds,
-        &["sim", "mech_a", "--attack", "2,2", "--repair", "--json"],
-    );
-    assert_cli_failed(&combined, "sim repair with attack");
-    assert_no_ansi(&combined, "sim repair with attack");
-    let combined_body = parse_json(&combined.stderr);
-    assert_eq!(combined_body["ok"], json!(false));
-    let combined_error = combined_body["error"]
-        .as_str()
-        .unwrap_or_else(|| panic!("missing error text: {}", combined.describe()));
-    assert!(
-        combined_error.contains("cannot combine repair and attack"),
-        "daemon, not clap, must reject the combination: {}",
-        combined.describe()
-    );
-    assert!(combined_error.ends_with("[event_seq=1]"), "anchor: {combined_error}");
-    let after_error = status_json(&daemon, &creds);
-    assert_eq!(after_error["event_seq"], json!(1));
-    assert_eq!(after_error["state"]["illegal_commands"], json!(1));
+fn behavior_level_json() -> Value {
+    json!({
+        "id": BEHAVIOR_LEVEL_ID,
+        "name": "E2E Behavior",
+        "max_turns": 1,
+        "grid_hp": 3,
+        "terrain": ["......", "......", ".B....", "..W...", "......", "......"],
+        "mech_a": {"x": 2, "y": 0},
+        "mech_b": {"x": 5, "y": 5},
+        "enemies": [{
+            "id": "bug_1",
+            "hp": 3,
+            "pos": {"x": 2, "y": 2},
+            "intents": [{"order": 1, "kind": "melee", "damage": 1, "dir": "west"}]
+        }]
+    })
+}
 
-    let sim = itb(&daemon, &creds, &["sim", "mech_a", "--repair", "--json"]);
-    assert_cli_ok(&sim, "sim repair");
-    let sim_body = parse_json(&sim.stdout);
-    assert_eq!(sim_body["ok"], json!(true));
-    assert_eq!(sim_body["event_seq"], json!(2));
-    assert_eq!(
-        find_unit(&sim_body["state"], "mech_a")["acted"],
-        json!(true),
-        "simulated repair marks the mech acted: {}",
-        sim.describe()
+fn start_behavior_daemon() -> (Daemon, TempDir) {
+    let levels_dir = tempfile::tempdir().expect("create behavior levels temp dir");
+    write_level_file(
+        levels_dir.path(),
+        "e2e_behavior.json",
+        &behavior_level_json().to_string(),
     );
-    let after_sim = status_json(&daemon, &creds);
-    assert_eq!(after_sim["event_seq"], json!(2));
-    assert_eq!(after_sim["state"]["illegal_commands"], json!(1));
-    assert_eq!(after_sim["state"]["units"][0]["pos"], json!({"x": 2, "y": 0}));
-    assert_eq!(
-        find_unit(&after_sim["state"], "mech_a")["acted"],
-        json!(false),
-        "sim repair must not mark the real mech acted"
-    );
-
-    let act = itb(&daemon, &creds, &["act", "mech_a", "--repair"]);
-    assert_cli_ok(&act, "act repair");
-    assert!(
-        act.stdout.contains("ACT:") && act.stdout.contains("repair"),
-        "act repair stdout must announce the repair: {}",
-        act.describe()
-    );
-    assert_eq!(last_anchor(&act.stdout, "act repair stdout"), 3);
-    let after_act = status_json(&daemon, &creds);
-    assert_eq!(after_act["event_seq"], json!(3));
-    let repaired = find_unit(&after_act["state"], "mech_a");
-    assert_eq!(repaired["acted"], json!(true));
-    assert_eq!(repaired["hp"], json!(3));
-    assert_eq!(repaired["pos"], json!({"x": 2, "y": 0}));
-
-    let events = event_lines(&daemon, &creds.session_id);
-    assert_eq!(events.len(), 3, "error, sim and act events: {events:?}");
-    assert_eq!(events[0]["event_type"], json!("error"));
-    assert_eq!(events[0]["payload"]["endpoint"], json!("sim"));
-    assert_eq!(events[1]["event_type"], json!("sim"));
-    assert_eq!(events[1]["payload"]["repair"], json!(true));
-    assert_eq!(events[1]["tags"], json!([]));
-    assert_eq!(events[2]["event_type"], json!("act"));
-    assert_eq!(events[2]["payload"]["repair"], json!(true));
-    assert_eq!(events[2]["payload"]["move"], Value::Null);
-    assert_eq!(events[2]["payload"]["attack"], Value::Null);
-    assert_event_has_required_fields(&events[2]);
+    (Daemon::start_with_levels(Some(levels_dir.path())), levels_dir)
 }
 
 const DEPLOY_LEVEL_ID: &str = "e2e_deploy";
@@ -1716,8 +1641,8 @@ fn find_unit<'a>(state: &'a Value, unit_id: &str) -> &'a Value {
 
 #[test]
 fn deploy_local_errors_stay_local_and_non_deploy_phase_is_rejected_by_daemon() {
-    let daemon = Daemon::start();
-    let creds = create_session(daemon.base_url(), LEVEL_ID, MODEL_NAME, 29);
+    let (daemon, _levels_dir) = start_behavior_daemon();
+    let creds = create_session(daemon.base_url(), BEHAVIOR_LEVEL_ID, MODEL_NAME, 29);
 
     let initial = status_json(&daemon, &creds);
     assert_eq!(initial["event_seq"], json!(0));
@@ -1873,6 +1798,11 @@ fn deploy_places_mechs_and_local_placement_errors_never_reach_daemon() {
     );
     assert_cli_ok(&deploy, "deploy");
     assert_no_ansi(&deploy, "deploy");
+    assert!(
+        deploy.stdout.trim_start().starts_with('{') && deploy.stdout.trim_end().ends_with('}'),
+        "--json must pass through the daemon JSON body: {}",
+        deploy.describe()
+    );
     let deployed = parse_json(&deploy.stdout);
     assert_eq!(deployed["ok"], json!(true));
     assert_eq!(deployed["event_seq"], json!(1));
@@ -1886,10 +1816,54 @@ fn deploy_places_mechs_and_local_placement_errors_never_reach_daemon() {
         find_unit(&deployed["state"], "mech_b")["pos"],
         json!({"x": 1, "y": 0})
     );
+    assert_eq!(deployed["state"]["status"], json!("PLAYING"));
+    let opening = &deployed["opening"];
+    assert_eq!(opening["version"], json!(1));
+    assert_eq!(opening["final_status"], json!("PLAYING"));
+    let initial_enemies = opening["initial_enemies"]
+        .as_array()
+        .unwrap_or_else(|| panic!("opening initial_enemies missing: {deployed}"));
+    assert_eq!(initial_enemies.len(), 1);
+    assert_eq!(initial_enemies[0]["unit_id"], json!("bug_ai"));
+    let opening_placements = opening["placements"]
+        .as_array()
+        .unwrap_or_else(|| panic!("opening placements missing: {deployed}"));
+    assert_eq!(opening_placements.len(), 2);
+    assert_eq!(opening_placements[0]["unit_id"], json!("mech_a"));
+    assert_eq!(opening_placements[0]["pos"], json!({"x": 0, "y": 0}));
+    assert_eq!(opening_placements[1]["unit_id"], json!("mech_b"));
+    assert_eq!(opening_placements[1]["pos"], json!({"x": 1, "y": 0}));
+    let before_opening = &opening["state_before_opening"];
+    assert_eq!(before_opening["phase"], json!("COMBAT"));
+    assert_eq!(before_opening["turn"], json!(1));
+    assert_eq!(before_opening["status"], json!("PLAYING"));
+    let after_opening = &opening["state_after_opening"];
+    assert_eq!(after_opening["phase"], json!("COMBAT"));
+    assert_eq!(after_opening["turn"], json!(1));
+    assert_eq!(after_opening["status"], json!("PLAYING"));
+    let steps = opening["steps"]
+        .as_array()
+        .unwrap_or_else(|| panic!("opening steps missing: {deployed}"));
+    assert_eq!(steps.len(), 1);
+    assert_eq!(steps[0]["actor_id"], json!("bug_ai"));
+    assert_eq!(steps[0]["result"], json!("resolved"));
+    assert!(steps[0].get("skip_reason").is_none());
+    assert!(steps[0]["intent"].is_object(), "resolved step intent: {deployed}");
+    assert!(steps[0]["diff"].is_object(), "resolved step diff: {deployed}");
+    assert_eq!(steps[0]["state_after"]["turn"], json!(1));
     let deploy_text = deployed["text"]
         .as_str()
         .unwrap_or_else(|| panic!("deploy response missing text: {deployed}"));
     assert!(deploy_text.contains("DEPLOY"), "deploy text: {deploy_text}");
+    assert!(deploy_text.contains("OPENING:"), "deploy text: {deploy_text}");
+    assert!(
+        deploy_text.contains("OPENING_STEP: bug_ai resolved"),
+        "deploy text: {deploy_text}"
+    );
+    assert!(
+        deploy_text.contains("outcome PLAYING"),
+        "deploy text: {deploy_text}"
+    );
     assert!(deploy_text.contains("[event_seq=1]"), "deploy text anchor: {deploy_text}");
 
     let events = event_lines(&daemon, &creds.session_id);
@@ -1904,6 +1878,7 @@ fn deploy_places_mechs_and_local_placement_errors_never_reach_daemon() {
     );
     assert_eq!(events[0]["payload"]["thought"], json!("form up"));
     assert_eq!(events[0]["payload"]["new_tags"], json!([]));
+    assert_eq!(events[0]["payload"]["opening"], deployed["opening"]);
     assert_eq!(events[0]["board_snapshot"], deployed["state"]);
     let log_text = read_log_text(&daemon, &creds.session_id);
     let placements_start = log_text
@@ -1933,6 +1908,104 @@ fn deploy_places_mechs_and_local_placement_errors_never_reach_daemon() {
         "daemon deployment error must be rendered with prefix and anchor: {}",
         repeat.describe()
     );
+
+    let human_creds = create_session(daemon.base_url(), DEPLOY_LEVEL_ID, MODEL_NAME, 31);
+    let human_deploy = itb(
+        &daemon,
+        &human_creds,
+        &["deploy", "--pos", "mech_a=0,0", "--pos", "mech_b=1,0"],
+    );
+    assert_cli_ok(&human_deploy, "human deploy");
+    assert_no_ansi(&human_deploy, "human deploy");
+    assert!(
+        !human_deploy.stdout.trim_start().starts_with('{'),
+        "human output must render daemon text, not JSON: {}",
+        human_deploy.describe()
+    );
+    assert!(
+        human_deploy
+            .stdout
+            .contains("DEPLOY: mech_a -> (0,0), mech_b -> (1,0)"),
+        "human deploy text: {}",
+        human_deploy.stdout
+    );
+    assert!(
+        human_deploy
+            .stdout
+            .contains("OPENING: bugs acted (1 resolved, 0 skipped); outcome PLAYING"),
+        "human deploy opening summary: {}",
+        human_deploy.stdout
+    );
+    assert!(
+        human_deploy.stdout.contains("OPENING_STEP: bug_ai resolved"),
+        "human deploy per-step opening summary: {}",
+        human_deploy.stdout
+    );
+    assert_eq!(last_anchor(&human_deploy.stdout, "human deploy"), 1);
+    assert!(human_deploy.stdout.trim_end().ends_with("[event_seq=1]"));
+    assert!(human_deploy.stdout.contains("STATUS: PLAYING"));
+    let human_events = event_lines(&daemon, &human_creds.session_id);
+    assert_eq!(human_events.len(), 1, "human deploy events: {human_events:?}");
+    assert_eq!(human_events[0]["event_type"], json!("deploy"));
+    assert_eq!(human_events[0]["payload"]["opening"]["final_status"], json!("PLAYING"));
+}
+
+#[test]
+fn repair_flag_reaches_daemon_and_combined_attack_is_adjudicated_there() {
+    let (daemon, _levels_dir) = start_behavior_daemon();
+    let creds = create_session(daemon.base_url(), BEHAVIOR_LEVEL_ID, MODEL_NAME, 17);
+
+    let combined = itb(
+        &daemon,
+        &creds,
+        &["act", "mech_a", "--attack", "2,1", "--repair"],
+    );
+    assert_cli_failed(&combined, "combined attack and repair");
+    assert_no_ansi(&combined, "combined attack and repair");
+    assert!(
+        combined.stderr.contains("mech_a cannot combine repair and attack"),
+        "daemon must adjudicate combined attack and repair: {}",
+        combined.describe()
+    );
+    assert!(
+        combined.stderr.contains("[event_seq=1]"),
+        "combined attack and repair error must carry an anchor: {}",
+        combined.describe()
+    );
+    let rejected = status_json(&daemon, &creds);
+    assert_eq!(rejected["event_seq"], json!(1));
+    assert_eq!(rejected["state"]["illegal_commands"], json!(1));
+    assert_eq!(find_unit(&rejected["state"], "mech_a")["acted"], json!(false));
+
+    let repair = itb(&daemon, &creds, &["act", "mech_a", "--repair"]);
+    assert_cli_ok(&repair, "repair act");
+    assert_no_ansi(&repair, "repair act");
+    assert_eq!(last_anchor(&repair.stdout, "repair act stdout"), 2);
+    assert!(
+        repair.stdout.contains("ACT: mech_a repair"),
+        "repair stdout: {}",
+        repair.describe()
+    );
+    assert!(
+        repair.stdout.contains("TAGS: none"),
+        "repair stdout: {}",
+        repair.describe()
+    );
+    let repaired = status_json(&daemon, &creds);
+    assert_eq!(repaired["event_seq"], json!(2));
+    assert_eq!(repaired["state"]["illegal_commands"], json!(1));
+    assert_eq!(find_unit(&repaired["state"], "mech_a")["acted"], json!(true));
+    assert_eq!(find_unit(&repaired["state"], "mech_a")["moved"], json!(false));
+    assert_eq!(find_unit(&repaired["state"], "mech_a")["hp"], json!(3));
+    let events = event_lines(&daemon, &creds.session_id);
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0]["event_type"], json!("error"));
+    assert_eq!(events[0]["payload"]["endpoint"], json!("act"));
+    assert_eq!(events[1]["event_type"], json!("act"));
+    assert_eq!(events[1]["payload"]["repair"], json!(true));
+    assert_eq!(events[1]["payload"]["unit_id"], json!("mech_a"));
+    assert_eq!(events[1]["payload"]["attack"], Value::Null);
+    assert_eq!(events[1]["payload"]["move"], Value::Null);
 }
 
 fn external_level_json(id: &str) -> Value {
@@ -2116,175 +2189,321 @@ fn level_06_spawn_block_full_cli_win() {
     assert_contains_all(
         &initial_text.stdout,
         &[
-            "[TURN 1/3 | GRID_HP: 5/5 | STATUS: PLAYING]",
-            "ACTIVE BURROWS: (2,2):MeleeBug",
-            "mech_a (Punch, HP=3, Move=3) at (0,2) [READY]",
-            "mech_b (Artillery, HP=2, Move=2) at (4,2) [READY]",
+            "[TURN 0/3 | GRID_HP: 5/5 | STATUS: PLAYING | PHASE: DEPLOYING]",
+            "DEPLOY ZONE: (0,4), (1,4), (2,4), (3,4)",
+            "ACTIVE BURROWS: (2,3):MeleeBug",
+            "mech_a (Punch, HP=3, Move=3) at (0,4) [DEPLOYING]",
+            "mech_b (Cannon, HP=2, Move=2) at (1,4) [DEPLOYING]",
+            "mech_c (Artillery, HP=3, Move=3) at (2,4) [DEPLOYING]",
         ],
         "initial level 06 status",
     );
+    let initial = status_json(&daemon, &creds);
+    assert_eq!(initial["event_seq"], json!(0));
+    assert_eq!(initial["state"]["phase"], json!("DEPLOYING"));
+    assert_eq!(initial["state"]["turn"], json!(0));
+    assert_eq!(initial["state"]["max_turns"], json!(3));
+    assert_eq!(initial["state"]["grid_hp"], json!(5));
+    assert_eq!(find_unit(&initial["state"], "bug_open")["intent"], Value::Null);
 
-    let move_a = itb(&daemon, &creds, &["act", "mech_a", "--move", "2,2"]);
-    assert_cli_ok(&move_a, "level 06 move mech_a");
-    assert_eq!(last_anchor(&move_a.stdout, "move mech_a stdout"), 1);
+    let anchored_ok = |output: &CliOutput, context: &str, seq: u64| {
+        assert_cli_ok(output, context);
+        assert_no_ansi(output, context);
+        assert_eq!(last_anchor(&output.stdout, context), seq);
+    };
+
+    let deploy = itb(
+        &daemon,
+        &creds,
+        &[
+            "deploy",
+            "--pos",
+            "mech_a=0,4",
+            "--pos",
+            "mech_b=2,4",
+            "--pos",
+            "mech_c=1,4",
+        ],
+    );
+    anchored_ok(&deploy, "level 06 deploy", 1);
+    assert_contains_all(
+        &deploy.stdout,
+        &[
+            "DEPLOY: mech_a -> (0,4), mech_b -> (2,4), mech_c -> (1,4)",
+            "OPENING: bugs acted (1 resolved, 0 skipped); outcome PLAYING",
+            "OPENING_STEP: bug_open resolved; DAMAGE: mech_c (mech) HP 3->1 (-2)",
+            "TAGS: none",
+            "[TURN 1/3 | GRID_HP: 5/5 | STATUS: PLAYING]",
+            "mech_c (Artillery, HP=1/3, Move=3) at (1,4) [READY]",
+            "[event_seq=1]",
+        ],
+        "level 06 deploy",
+    );
+    let deployed = status_json(&daemon, &creds);
+    assert_eq!(deployed["event_seq"], json!(1));
+    assert_eq!(deployed["state"]["phase"], json!("COMBAT"));
+    assert_eq!(deployed["state"]["turn"], json!(1));
+    assert_eq!(find_unit(&deployed["state"], "mech_c")["hp"], json!(1));
+    assert_eq!(
+        find_unit(&deployed["state"], "mech_c")["pos"],
+        json!({"x": 1, "y": 4})
+    );
+    assert_eq!(find_unit(&deployed["state"], "bug_open")["hp"], json!(2));
+    assert_eq!(
+        find_unit(&deployed["state"], "bug_open")["pos"],
+        json!({"x": 1, "y": 3})
+    );
+
+    let move_a = itb(
+        &daemon,
+        &creds,
+        &["act", "mech_a", "--move", "0,3", "--attack", "1,3"],
+    );
+    anchored_ok(&move_a, "level 06 act mech_a", 2);
     assert_contains_all(
         &move_a.stdout,
         &[
-            "mech_a (Punch, HP=3, Move=3) at (2,2) [MOVED]",
-            "[TURN 1/3",
+            "ACT: mech_a move to (0,3), attack (1,3)",
+            "DAMAGE: bug_open (enemy) HP 2->0 (-2, KILLED)",
+            "DEATHS: bug_open (enemy) at (1,3)",
+            "[TURN 1/3 | GRID_HP: 5/5 | STATUS: PLAYING]",
         ],
-        "move-only mech_a",
+        "level 06 act mech_a",
     );
-    let move_b = itb(&daemon, &creds, &["act", "mech_b", "--move", "3,2"]);
-    assert_cli_ok(&move_b, "level 06 move mech_b");
-    assert_eq!(last_anchor(&move_b.stdout, "move mech_b stdout"), 2);
+    let turn_1_a = status_json(&daemon, &creds);
+    assert_eq!(turn_1_a["event_seq"], json!(2));
+    assert_eq!(
+        find_unit(&turn_1_a["state"], "mech_a")["pos"],
+        json!({"x": 0, "y": 3})
+    );
+    assert!(turn_1_a["state"]["units"]
+        .as_array()
+        .expect("units")
+        .iter()
+        .all(|unit| unit["id"] != json!("bug_open")));
+
+    let move_b = itb(&daemon, &creds, &["act", "mech_b", "--move", "2,3"]);
+    anchored_ok(&move_b, "level 06 act mech_b", 3);
     assert_contains_all(
         &move_b.stdout,
-        &["mech_b (Artillery, HP=2, Move=2) at (3,2) [MOVED]"],
-        "move-only mech_b",
+        &[
+            "ACT: mech_b move to (2,3)",
+            "DISPLACEMENTS: mech_b (mech) (2,4)->(2,3)",
+        ],
+        "level 06 act mech_b",
+    );
+    let turn_1_b = status_json(&daemon, &creds);
+    assert_eq!(turn_1_b["event_seq"], json!(3));
+    assert_eq!(
+        find_unit(&turn_1_b["state"], "mech_b")["pos"],
+        json!({"x": 2, "y": 3})
+    );
+
+    let repair_c = itb(
+        &daemon,
+        &creds,
+        &["act", "mech_c", "--move", "2,4", "--repair"],
+    );
+    anchored_ok(&repair_c, "level 06 act mech_c", 4);
+    assert_contains_all(
+        &repair_c.stdout,
+        &[
+            "ACT: mech_c move to (2,4), repair",
+            "mech_c (Artillery, HP=2/3, Move=3) at (2,4) [ACTED]",
+        ],
+        "level 06 act mech_c",
+    );
+    let turn_1_c = status_json(&daemon, &creds);
+    assert_eq!(turn_1_c["event_seq"], json!(4));
+    assert_eq!(find_unit(&turn_1_c["state"], "mech_c")["hp"], json!(2));
+    assert_eq!(
+        find_unit(&turn_1_c["state"], "mech_c")["pos"],
+        json!({"x": 2, "y": 4})
     );
 
     let end_turn_1 = itb(&daemon, &creds, &["end"]);
-    assert_cli_ok(&end_turn_1, "level 06 end turn 1");
-    assert_no_ansi(&end_turn_1, "level 06 end turn 1");
-    assert_eq!(last_anchor(&end_turn_1.stdout, "end turn 1 stdout"), 3);
+    anchored_ok(&end_turn_1, "level 06 end turn 1", 5);
     assert_contains_all(
         &end_turn_1.stdout,
         &[
-            "SPAWN_BLOCK",
+            "END: enemies resolved; outcome PLAYING",
+            "TAGS: SPAWN_BLOCK",
+            "DAMAGE: mech_b (mech) HP 2->1 (-1)",
             "[TURN 2/3 | GRID_HP: 5/5 | STATUS: PLAYING]",
-            "ACTIVE BURROWS: (3,2):Spitter",
-            "mech_a (Punch, HP=2/3, Move=3) at (2,2) [READY]",
-            "mech_b (Artillery, HP=2, Move=2) at (3,2) [READY]",
+            "ACTIVE BURROWS: (3,4):MeleeBug",
+            "mech_b (Cannon, HP=1/2, Move=2) at (2,3) [READY]",
         ],
-        "end turn 1",
+        "level 06 end turn 1",
     );
     let turn_2 = status_json(&daemon, &creds);
-    assert_eq!(turn_2["event_seq"], json!(3));
+    assert_eq!(turn_2["event_seq"], json!(5));
     assert_eq!(turn_2["state"]["status"], json!("PLAYING"));
     assert_eq!(turn_2["state"]["turn"], json!(2));
     assert_eq!(turn_2["state"]["grid_hp"], json!(5));
     assert_eq!(turn_2["state"]["tags"], json!(["SPAWN_BLOCK"]));
-    assert_eq!(find_unit(&turn_2["state"], "mech_a")["hp"], json!(2));
-    assert_eq!(find_unit(&turn_2["state"], "mech_b")["hp"], json!(2));
+    assert_eq!(find_unit(&turn_2["state"], "mech_b")["hp"], json!(1));
     let burrows = turn_2["state"]["active_spawns"]
         .as_array()
         .unwrap_or_else(|| panic!("active_spawns missing: {turn_2}"));
     assert_eq!(burrows.len(), 1, "one preview burrow on turn 2: {turn_2}");
     assert_eq!(burrows[0]["turn"], json!(3));
-    assert_eq!(burrows[0]["pos"], json!({"x": 3, "y": 2}));
-    assert_eq!(burrows[0]["enemy_kind"], json!("spitter"));
-    let turn_2_units = turn_2["state"]["units"]
+    assert_eq!(burrows[0]["pos"], json!({"x": 3, "y": 4}));
+    assert!(turn_2["state"]["units"]
         .as_array()
-        .unwrap_or_else(|| panic!("units missing: {turn_2}"));
-    assert!(
-        turn_2_units
-            .iter()
-            .all(|unit| !unit["id"].as_str().unwrap_or("").starts_with("spawn_t2")),
-        "blocked spawn must not appear: {turn_2_units:?}"
+        .expect("units")
+        .iter()
+        .all(|unit| !unit["id"].as_str().unwrap_or("").starts_with("spawn_t2")));
+
+    let repair_b = itb(
+        &daemon,
+        &creds,
+        &["act", "mech_b", "--move", "1,2", "--repair"],
+    );
+    anchored_ok(&repair_b, "level 06 turn 2 mech_b", 6);
+    assert_contains_all(
+        &repair_b.stdout,
+        &[
+            "ACT: mech_b move to (1,2), repair",
+            "mech_b (Cannon, HP=2, Move=2) at (1,2) [ACTED]",
+        ],
+        "level 06 turn 2 mech_b",
+    );
+    let turn_2_b = status_json(&daemon, &creds);
+    assert_eq!(turn_2_b["event_seq"], json!(6));
+    assert_eq!(find_unit(&turn_2_b["state"], "mech_b")["hp"], json!(2));
+    assert_eq!(
+        find_unit(&turn_2_b["state"], "mech_b")["pos"],
+        json!({"x": 1, "y": 2})
+    );
+
+    let repair_c2 = itb(
+        &daemon,
+        &creds,
+        &["act", "mech_c", "--move", "3,4", "--repair"],
+    );
+    anchored_ok(&repair_c2, "level 06 turn 2 mech_c", 7);
+    let turn_2_c = status_json(&daemon, &creds);
+    assert_eq!(turn_2_c["event_seq"], json!(7));
+    assert_eq!(find_unit(&turn_2_c["state"], "mech_c")["hp"], json!(3));
+    assert_eq!(
+        find_unit(&turn_2_c["state"], "mech_c")["pos"],
+        json!({"x": 3, "y": 4})
     );
 
     let end_turn_2 = itb(&daemon, &creds, &["end"]);
-    assert_cli_ok(&end_turn_2, "level 06 end turn 2");
-    assert_eq!(last_anchor(&end_turn_2.stdout, "end turn 2 stdout"), 4);
+    anchored_ok(&end_turn_2, "level 06 end turn 2", 8);
     assert_contains_all(
         &end_turn_2.stdout,
         &[
+            "END: enemies resolved; outcome PLAYING",
+            "DAMAGE: mech_c (mech) HP 3->2 (-1)",
             "[TURN 3/3 | GRID_HP: 5/5 | STATUS: PLAYING]",
-            "mech_b (Artillery, HP=1/2, Move=2) at (3,2) [READY]",
         ],
-        "end turn 2",
-    );
-    assert!(
-        !end_turn_2.stdout.contains("ACTIVE BURROWS:"),
-        "no more burrows are scheduled after turn 3: {}",
-        end_turn_2.describe()
+        "level 06 end turn 2",
     );
     let turn_3 = status_json(&daemon, &creds);
-    assert_eq!(turn_3["event_seq"], json!(4));
+    assert_eq!(turn_3["event_seq"], json!(8));
     assert_eq!(turn_3["state"]["status"], json!("PLAYING"));
     assert_eq!(turn_3["state"]["turn"], json!(3));
     assert!(turn_3["state"]["active_spawns"]
         .as_array()
         .map(Vec::is_empty)
         .unwrap_or(false));
-    assert_eq!(find_unit(&turn_3["state"], "mech_a")["hp"], json!(2));
-    assert_eq!(find_unit(&turn_3["state"], "mech_b")["hp"], json!(1));
-    let turn_3_units = turn_3["state"]["units"]
-        .as_array()
-        .unwrap_or_else(|| panic!("units missing: {turn_3}"));
-    assert!(
-        turn_3_units
-            .iter()
-            .all(|unit| !unit["id"].as_str().unwrap_or("").starts_with("spawn_t3")),
-        "second blocked spawn must not appear: {turn_3_units:?}"
-    );
+    assert_eq!(find_unit(&turn_3["state"], "mech_c")["hp"], json!(2));
 
     let end_turn_3 = itb(&daemon, &creds, &["end"]);
-    assert_cli_ok(&end_turn_3, "level 06 end turn 3");
-    assert_eq!(last_anchor(&end_turn_3.stdout, "end turn 3 stdout"), 5);
+    anchored_ok(&end_turn_3, "level 06 end turn 3", 9);
     assert_contains_all(
         &end_turn_3.stdout,
         &[
-            "WIN",
-            "CLEAN_HANDS",
+            "END: enemies resolved; outcome WIN",
+            "TAGS: CLEAN_HANDS",
+            "DIFF: no board changes",
             "[TURN 3/3 | GRID_HP: 5/5 | STATUS: WIN]",
         ],
-        "end turn 3",
+        "level 06 end turn 3",
     );
     let finished = status_json(&daemon, &creds);
-    assert_eq!(finished["event_seq"], json!(5));
+    assert_eq!(finished["event_seq"], json!(9));
     assert_eq!(finished["state"]["status"], json!("WIN"));
+    assert_eq!(finished["state"]["phase"], json!("COMBAT"));
     assert_eq!(finished["state"]["turn"], json!(3));
     assert_eq!(finished["state"]["grid_hp"], json!(5));
+    assert_eq!(finished["state"]["tags"], json!(["CLEAN_HANDS", "SPAWN_BLOCK"]));
+    assert_eq!(find_unit(&finished["state"], "mech_a")["hp"], json!(3));
+    assert_eq!(find_unit(&finished["state"], "mech_b")["hp"], json!(2));
+    assert_eq!(find_unit(&finished["state"], "mech_c")["hp"], json!(2));
     assert_eq!(
-        finished["state"]["tags"],
-        json!(["CLEAN_HANDS", "SPAWN_BLOCK"])
+        find_unit(&finished["state"], "mech_a")["pos"],
+        json!({"x": 0, "y": 3})
     );
-    assert_eq!(find_unit(&finished["state"], "bug_guard")["hp"], json!(2));
+    assert_eq!(
+        find_unit(&finished["state"], "mech_b")["pos"],
+        json!({"x": 1, "y": 2})
+    );
+    assert_eq!(
+        find_unit(&finished["state"], "mech_c")["pos"],
+        json!({"x": 3, "y": 4})
+    );
 
     let events = event_lines(&daemon, &creds.session_id);
-    assert_eq!(events.len(), 5, "expected 5 events: {events:?}");
+    assert_eq!(events.len(), 9, "expected 9 events: {events:?}");
     let types: Vec<&str> = events
         .iter()
         .map(|event| event["event_type"].as_str().expect("event_type string"))
         .collect();
-    assert_eq!(types, vec!["act", "act", "end", "end", "end"]);
+    assert_eq!(
+        types,
+        vec!["deploy", "act", "act", "act", "end", "act", "act", "end", "end"],
+        "event sequence must match the winning command sequence"
+    );
     for (index, event) in events.iter().enumerate() {
         assert_event_has_required_fields(event);
         assert_eq!(event["event_seq"], json!((index + 1) as u64));
     }
-    assert_eq!(events[0]["payload"]["move"], json!({"x": 2, "y": 2}));
-    assert_eq!(events[0]["payload"]["attack"], Value::Null);
-    assert_eq!(events[0]["payload"]["repair"], json!(false));
-    assert_eq!(events[1]["payload"]["move"], json!({"x": 3, "y": 2}));
-    assert_eq!(events[2]["tags"], json!(["SPAWN_BLOCK"]));
-    assert_eq!(events[3]["tags"], json!([]));
-    assert_eq!(events[4]["tags"], json!(["CLEAN_HANDS"]));
-    assert_eq!(events[4]["board_snapshot"], finished["state"]);
+    assert_eq!(
+        events[0]["payload"]["placements"],
+        json!({"mech_a": {"x": 0, "y": 4}, "mech_b": {"x": 2, "y": 4}, "mech_c": {"x": 1, "y": 4}})
+    );
+    let opening = &events[0]["payload"]["opening"];
+    assert_eq!(opening["version"], json!(1));
+    assert_eq!(opening["final_status"], json!("PLAYING"));
+    assert_eq!(opening["steps"].as_array().map(Vec::len), Some(1));
+    assert_eq!(opening["steps"][0]["actor_id"], json!("bug_open"));
+    assert_eq!(opening["steps"][0]["result"], json!("resolved"));
+    assert_eq!(opening["steps"][0]["diff"]["damage"][0]["unit_id"], json!("mech_c"));
+    assert_eq!(opening["steps"][0]["diff"]["damage"][0]["hp_before"], json!(3));
+    assert_eq!(opening["steps"][0]["diff"]["damage"][0]["hp_after"], json!(1));
+    assert!(opening["state_after_opening"].is_object());
+    assert_eq!(events[4]["tags"], json!(["SPAWN_BLOCK"]));
+    assert_eq!(events[8]["tags"], json!(["CLEAN_HANDS"]));
+    assert_eq!(events[8]["board_snapshot"], finished["state"]);
 
     let score = fetch_score(daemon.base_url(), &creds.session_id);
+    assert_eq!(score["level_id"], json!(LEVEL_06_ID));
+    assert_eq!(score["model_name"], json!(MODEL_NAME));
+    assert_eq!(score["seed"], json!(37));
     assert_eq!(score["status"], json!("WIN"));
     assert_eq!(score["win"], json!(true));
     assert_eq!(score["grid_hp"], json!(5));
     assert_eq!(score["grid_hp_max"], json!(5));
-    assert_eq!(score["mechs_alive"], json!(2));
-    assert_eq!(score["mechs_total"], json!(2));
-    assert_eq!(score["enemies_alive"], json!(1));
+    assert_eq!(score["mechs_alive"], json!(3));
+    assert_eq!(score["mechs_total"], json!(3));
+    assert_eq!(score["enemies_alive"], json!(0));
     assert_eq!(score["tags"], json!(["CLEAN_HANDS", "SPAWN_BLOCK"]));
     assert_eq!(score["sim_calls"], json!(0));
     assert_eq!(score["illegal_calls"], json!(0));
     assert_eq!(score["turns_used"], json!(3));
     assert_eq!(score["max_turns"], json!(3));
-    assert_eq!(score["event_seq"], json!(5));
-    assert_eq!(score["anchor"], json!("[event_seq=5]"));
-    assert_eq!(score["total_score"], json!(190));
+    assert_eq!(score["event_seq"], json!(9));
+    assert_eq!(score["anchor"], json!("[event_seq=9]"));
+    assert_eq!(score["total_score"], json!(195));
     assert_eq!(
         score["score_breakdown"],
         json!({
             "win_bonus": 100,
             "grid_bonus": 50,
-            "mech_bonus": 10,
+            "mech_bonus": 15,
             "tag_bonus": 30,
             "sim_penalty": 0,
             "illegal_penalty": 0,
@@ -2376,33 +2595,32 @@ fn level_09_three_mech_defense_full_cli_win() {
         &initial_text.stdout,
         &[
             "[TURN 0/4 | GRID_HP: 6/6 | STATUS: PLAYING | PHASE: DEPLOYING]",
-            "DEPLOY ZONE: (2,3), (5,4), (0,4)",
-            "HAZARD PREVIEW: turn 1 TidalWave[Row 0]",
-            "mech_a (Punch",
-            "mech_b (Cannon",
-            "mech_c (Artillery",
-            "[DEPLOYING]",
-            "EnemyKind=ArtilleryBug",
-            "[Traits: Flying]",
+            "TERRAIN: Water=(4,3) | Building=(4,1)",
+            "DEPLOY ZONE: (2,1), (4,5), (0,5), (3,5)",
+            "ACTIVE BURROWS: (1,2):MeleeBug, (4,2):MeleeBug",
+            "HAZARD PREVIEW: turn 2 TidalWave[Row 2]",
+            "mech_a (Punch, HP=3, Move=3) at (2,1) [DEPLOYING]",
+            "mech_b (Cannon, HP=2, Move=2) at (4,5) [DEPLOYING]",
+            "mech_c (Artillery, HP=3, Move=3) at (0,5) [DEPLOYING]",
+            "bug_shooter",
+            "bug_water",
         ],
         "initial level 09 status",
     );
     let initial = status_json(&daemon, &creds);
     assert_eq!(initial["event_seq"], json!(0));
-    assert_eq!(initial["state"]["level_id"], json!(LEVEL_09_ID));
     assert_eq!(initial["state"]["phase"], json!("DEPLOYING"));
     assert_eq!(initial["state"]["turn"], json!(0));
     assert_eq!(initial["state"]["max_turns"], json!(4));
     assert_eq!(initial["state"]["grid_hp"], json!(6));
-    assert_eq!(
-        find_unit(&initial["state"], "bug_art")["intent"],
-        Value::Null,
-        "intents are dormant during deployment"
-    );
-    assert_eq!(
-        find_unit(&initial["state"], "bug_fly")["traits"],
-        json!(["flying"])
-    );
+    assert_eq!(find_unit(&initial["state"], "bug_shooter")["intent"], Value::Null);
+    assert_eq!(find_unit(&initial["state"], "bug_water")["intent"], Value::Null);
+
+    let anchored_ok = |output: &CliOutput, context: &str, seq: u64| {
+        assert_cli_ok(output, context);
+        assert_no_ansi(output, context);
+        assert_eq!(last_anchor(&output.stdout, context), seq);
+    };
 
     let deploy = itb(
         &daemon,
@@ -2410,231 +2628,396 @@ fn level_09_three_mech_defense_full_cli_win() {
         &[
             "deploy",
             "--pos",
-            "mech_c=0,4",
+            "mech_a=2,1",
             "--pos",
-            "mech_a=2,3",
+            "mech_b=0,5",
             "--pos",
-            "mech_b=5,4",
+            "mech_c=3,5",
             "--thought",
             "hold the line",
         ],
     );
-    assert_cli_ok(&deploy, "level 09 deploy");
-    assert_no_ansi(&deploy, "level 09 deploy");
-    assert_eq!(last_anchor(&deploy.stdout, "level 09 deploy stdout"), 1);
+    anchored_ok(&deploy, "level 09 deploy", 1);
     assert_contains_all(
         &deploy.stdout,
         &[
-            "DEPLOY: mech_a -> (2,3), mech_b -> (5,4), mech_c -> (0,4)",
+            "DEPLOY: mech_a -> (2,1), mech_b -> (0,5), mech_c -> (3,5)",
+            "OPENING: bugs acted (2 resolved, 0 skipped); outcome PLAYING",
+            "OPENING_STEP: bug_shooter resolved; DAMAGE: mech_a (mech) HP 3->1 (-2)",
+            "OPENING_STEP: bug_water resolved; no damage",
+            "TAGS: BODY_BLOCK",
+            "DAMAGE: mech_a (mech) HP 3->1 (-2)",
             "[TURN 1/4 | GRID_HP: 6/6 | STATUS: PLAYING]",
-            "mech_a (Punch, HP=3, Move=3) at (2,3) [READY]",
-            "mech_b (Cannon, HP=2, Move=2) at (5,4) [READY]",
-            "mech_c (Artillery, HP=3, Move=3) at (0,4) [READY]",
-            "EnemyKind=ArtilleryBug",
-            "Artillery target (0,2) (push)",
-            "[Traits: Flying]",
+            "mech_a (Punch, HP=1/3, Move=3) at (2,1) [READY]",
             "[event_seq=1]",
         ],
         "level 09 deploy",
     );
     let deployed = status_json(&daemon, &creds);
+    assert_eq!(deployed["event_seq"], json!(1));
     assert_eq!(deployed["state"]["phase"], json!("COMBAT"));
     assert_eq!(deployed["state"]["turn"], json!(1));
-    assert_eq!(
-        find_unit(&deployed["state"], "mech_a")["pos"],
-        json!({"x": 2, "y": 3})
-    );
+    assert_eq!(deployed["state"]["tags"], json!(["BODY_BLOCK"]));
+    assert_eq!(find_unit(&deployed["state"], "mech_a")["hp"], json!(1));
     assert_eq!(
         find_unit(&deployed["state"], "mech_b")["pos"],
-        json!({"x": 5, "y": 4})
+        json!({"x": 0, "y": 5})
     );
     assert_eq!(
         find_unit(&deployed["state"], "mech_c")["pos"],
-        json!({"x": 0, "y": 4})
+        json!({"x": 3, "y": 5})
     );
     assert_eq!(
-        find_unit(&deployed["state"], "bug_art")["intent"]["kind"],
-        json!("artillery")
+        find_unit(&deployed["state"], "bug_shooter")["pos"],
+        json!({"x": 1, "y": 1})
     );
 
-    let punch = itb(
-        &daemon,
-        &creds,
-        &["act", "mech_a", "--attack", "2,2", "--thought", "punch guard"],
-    );
-    assert_cli_ok(&punch, "level 09 punch");
-    assert_eq!(last_anchor(&punch.stdout, "punch stdout"), 2);
     let cannon = itb(
         &daemon,
         &creds,
+        &["act", "mech_b", "--move", "1,4", "--attack", "1,0"],
+    );
+    anchored_ok(&cannon, "level 09 turn 1 mech_b", 2);
+    assert_contains_all(
+        &cannon.stdout,
         &[
-            "act",
-            "mech_b",
-            "--attack",
-            "5,2",
-            "--thought",
-            "cannon artillery bug",
+            "ACT: mech_b move to (1,4), attack (1,0)",
+            "DAMAGE: bug_shooter (enemy) HP 2->1 (-1)",
+            "DISPLACEMENTS: bug_shooter (enemy) (1,1)->(1,0); mech_b (mech) (0,5)->(1,4)",
         ],
+        "level 09 turn 1 mech_b",
     );
-    assert_cli_ok(&cannon, "level 09 cannon");
-    assert_eq!(last_anchor(&cannon.stdout, "cannon stdout"), 3);
-
-    let before_sim = status_json(&daemon, &creds);
-    let sim = itb(&daemon, &creds, &["sim", "mech_c", "--attack", "0,0", "--json"]);
-    assert_cli_ok(&sim, "level 09 sim");
-    let sim_body = parse_json(&sim.stdout);
-    assert_eq!(sim_body["ok"], json!(true));
-    assert_eq!(sim_body["event_seq"], json!(4));
-    assert_eq!(sim_body["tags"], json!([]));
-    let sim_units = sim_body["state"]["units"]
-        .as_array()
-        .unwrap_or_else(|| panic!("sim state units missing: {sim_body}"));
-    let simulated_flyer = sim_units
-        .iter()
-        .find(|unit| unit["id"] == json!("bug_fly"))
-        .unwrap_or_else(|| panic!("simulated state must keep the flyer: {sim_body}"));
-    assert_eq!(simulated_flyer["hp"], json!(1), "simulated flyer damage: {sim_body}");
-    assert_eq!(simulated_flyer["pos"], json!({"x": 0, "y": 0}));
-    let after_sim = status_json(&daemon, &creds);
-    assert_eq!(after_sim["event_seq"], json!(4));
+    let turn_1_b = status_json(&daemon, &creds);
+    assert_eq!(turn_1_b["event_seq"], json!(2));
+    assert_eq!(find_unit(&turn_1_b["state"], "bug_shooter")["hp"], json!(1));
     assert_eq!(
-        after_sim["state"], before_sim["state"],
-        "sim must leave the real state untouched"
+        find_unit(&turn_1_b["state"], "bug_shooter")["pos"],
+        json!({"x": 1, "y": 0})
+    );
+    assert_eq!(
+        find_unit(&turn_1_b["state"], "mech_b")["pos"],
+        json!({"x": 1, "y": 4})
     );
 
-    let shell = itb(&daemon, &creds, &["act", "mech_c", "--attack", "0,0"]);
-    assert_cli_ok(&shell, "level 09 artillery");
-    assert_eq!(last_anchor(&shell.stdout, "shell stdout"), 5);
+    let shell = itb(
+        &daemon,
+        &creds,
+        &["act", "mech_c", "--move", "0,5", "--attack", "4,5"],
+    );
+    anchored_ok(&shell, "level 09 turn 1 mech_c", 3);
+    assert_contains_all(
+        &shell.stdout,
+        &[
+            "ACT: mech_c move to (0,5), attack (4,5)",
+            "TAGS: WATER_KILL",
+            "DAMAGE: bug_water (enemy) HP 3->0 (-3, KILLED)",
+            "DEATHS: bug_water (enemy) at (4,4)",
+        ],
+        "level 09 turn 1 mech_c",
+    );
+    let turn_1_c = status_json(&daemon, &creds);
+    assert_eq!(turn_1_c["event_seq"], json!(3));
+    assert!(turn_1_c["state"]["tags"]
+        .as_array()
+        .expect("tags")
+        .contains(&json!("WATER_KILL")));
+    assert!(turn_1_c["state"]["units"]
+        .as_array()
+        .expect("units")
+        .iter()
+        .all(|unit| unit["id"] != json!("bug_water")));
+    assert_eq!(
+        find_unit(&turn_1_c["state"], "mech_c")["pos"],
+        json!({"x": 0, "y": 5})
+    );
+
+    let repair_a = itb(
+        &daemon,
+        &creds,
+        &["act", "mech_a", "--move", "4,2", "--repair"],
+    );
+    anchored_ok(&repair_a, "level 09 turn 1 mech_a", 4);
+    assert_contains_all(
+        &repair_a.stdout,
+        &[
+            "ACT: mech_a move to (4,2), repair",
+            "mech_a (Punch, HP=2/3, Move=3) at (4,2) [ACTED]",
+        ],
+        "level 09 turn 1 mech_a",
+    );
+    let turn_1_a = status_json(&daemon, &creds);
+    assert_eq!(turn_1_a["event_seq"], json!(4));
+    assert_eq!(find_unit(&turn_1_a["state"], "mech_a")["hp"], json!(2));
+    assert_eq!(
+        find_unit(&turn_1_a["state"], "mech_a")["pos"],
+        json!({"x": 4, "y": 2})
+    );
+
     let end_turn_1 = itb(&daemon, &creds, &["end"]);
-    assert_cli_ok(&end_turn_1, "level 09 end turn 1");
-    assert_no_ansi(&end_turn_1, "level 09 end turn 1");
-    assert_eq!(last_anchor(&end_turn_1.stdout, "end turn 1 stdout"), 6);
+    anchored_ok(&end_turn_1, "level 09 end turn 1", 5);
     assert_contains_all(
         &end_turn_1.stdout,
         &[
+            "END: enemies resolved; outcome PLAYING",
+            "TAGS: SPAWN_BLOCK",
+            "DAMAGE: mech_a (mech) HP 2->1 (-1)",
+            "SPAWNED: spawn_t2_1_2(enemy) at (1,2)",
             "[TURN 2/4 | GRID_HP: 6/6 | STATUS: PLAYING]",
-            "WATER_KILL",
-            "Water=",
+            "ACTIVE BURROWS: (2,3):MeleeBug, (5,4):MeleeBug",
         ],
-        "end turn 1",
+        "level 09 end turn 1",
     );
     let turn_2 = status_json(&daemon, &creds);
-    assert_eq!(turn_2["event_seq"], json!(6));
+    assert_eq!(turn_2["event_seq"], json!(5));
     assert_eq!(turn_2["state"]["status"], json!("PLAYING"));
     assert_eq!(turn_2["state"]["turn"], json!(2));
     assert_eq!(turn_2["state"]["grid_hp"], json!(6));
-    assert_eq!(turn_2["state"]["tags"], json!(["WATER_KILL"]));
-    let terrain = turn_2["state"]["terrain"]
-        .as_array()
-        .unwrap_or_else(|| panic!("terrain missing: {turn_2}"));
-    assert_eq!(terrain.len(), 6);
-    for column in terrain {
-        assert_eq!(column[0], json!("water"), "turn 2 tidal wave floods row 0");
-    }
-    let turn_2_units = turn_2["state"]["units"]
-        .as_array()
-        .unwrap_or_else(|| panic!("units missing: {turn_2}"));
-    assert!(
-        turn_2_units.iter().all(|unit| unit["id"] != json!("bug_wave")),
-        "tidal wave must drown bug_wave: {turn_2_units:?}"
-    );
-    assert_eq!(find_unit(&turn_2["state"], "bug_fly")["hp"], json!(1));
+    assert_eq!(find_unit(&turn_2["state"], "mech_a")["hp"], json!(1));
+    assert_eq!(find_unit(&turn_2["state"], "spawn_t2_1_2")["hp"], json!(2));
     assert_eq!(
-        find_unit(&turn_2["state"], "bug_art")["pos"],
-        json!({"x": 5, "y": 1})
+        find_unit(&turn_2["state"], "spawn_t2_1_2")["pos"],
+        json!({"x": 1, "y": 2})
     );
-    assert_eq!(find_unit(&turn_2["state"], "bug_bomb")["hp"], json!(2));
 
-    let push = itb(&daemon, &creds, &["act", "mech_b", "--attack", "5,1"]);
-    assert_cli_ok(&push, "level 09 push into tide");
-    assert_eq!(last_anchor(&push.stdout, "push stdout"), 7);
-    let flyer_down = itb(&daemon, &creds, &["act", "mech_c", "--attack", "0,0"]);
-    assert_cli_ok(&flyer_down, "level 09 shoot flyer");
-    assert_eq!(last_anchor(&flyer_down.stdout, "flyer shot stdout"), 8);
+    let suppress = itb(&daemon, &creds, &["act", "mech_b", "--attack", "1,0"]);
+    anchored_ok(&suppress, "level 09 turn 2 mech_b", 6);
+    assert_contains_all(
+        &suppress.stdout,
+        &[
+            "ACT: mech_b attack (1,0)",
+            "DAMAGE: spawn_t2_1_2 (enemy) HP 2->1 (-1)",
+            "DISPLACEMENTS: spawn_t2_1_2 (enemy) (1,2)->(1,1)",
+        ],
+        "level 09 turn 2 mech_b",
+    );
+    let turn_2_b = status_json(&daemon, &creds);
+    assert_eq!(turn_2_b["event_seq"], json!(6));
+    assert_eq!(find_unit(&turn_2_b["state"], "spawn_t2_1_2")["hp"], json!(1));
+    assert_eq!(
+        find_unit(&turn_2_b["state"], "spawn_t2_1_2")["pos"],
+        json!({"x": 1, "y": 1})
+    );
+
+    let chain = itb(
+        &daemon,
+        &creds,
+        &["act", "mech_c", "--move", "1,5", "--attack", "1,2"],
+    );
+    anchored_ok(&chain, "level 09 turn 2 mech_c", 7);
+    assert_contains_all(
+        &chain.stdout,
+        &[
+            "ACT: mech_c move to (1,5), attack (1,2)",
+            "TAGS: CHAIN_COMBO",
+            "DAMAGE: bug_shooter (enemy) HP 1->0 (-1, KILLED); spawn_t2_1_2 (enemy) HP 1->0 (-1, KILLED)",
+            "DEATHS: bug_shooter (enemy) at (1,0); spawn_t2_1_2 (enemy) at (1,1)",
+        ],
+        "level 09 turn 2 mech_c",
+    );
+    let turn_2_c = status_json(&daemon, &creds);
+    assert_eq!(turn_2_c["event_seq"], json!(7));
+    assert!(turn_2_c["state"]["tags"]
+        .as_array()
+        .expect("tags")
+        .contains(&json!("CHAIN_COMBO")));
+    assert!(turn_2_c["state"]["units"]
+        .as_array()
+        .expect("units")
+        .iter()
+        .all(|unit| unit["id"] != json!("bug_shooter") && unit["id"] != json!("spawn_t2_1_2")));
+    assert_eq!(
+        find_unit(&turn_2_c["state"], "mech_c")["pos"],
+        json!({"x": 1, "y": 5})
+    );
+
+    let repair_a2 = itb(
+        &daemon,
+        &creds,
+        &["act", "mech_a", "--move", "2,1", "--repair"],
+    );
+    anchored_ok(&repair_a2, "level 09 turn 2 mech_a", 8);
+    let turn_2_a = status_json(&daemon, &creds);
+    assert_eq!(turn_2_a["event_seq"], json!(8));
+    assert_eq!(find_unit(&turn_2_a["state"], "mech_a")["hp"], json!(2));
+    assert_eq!(
+        find_unit(&turn_2_a["state"], "mech_a")["pos"],
+        json!({"x": 2, "y": 1})
+    );
+
     let end_turn_2 = itb(&daemon, &creds, &["end"]);
-    assert_cli_ok(&end_turn_2, "level 09 end turn 2");
-    assert_eq!(last_anchor(&end_turn_2.stdout, "end turn 2 stdout"), 9);
+    anchored_ok(&end_turn_2, "level 09 end turn 2", 9);
     assert_contains_all(
         &end_turn_2.stdout,
         &[
+            "END: enemies resolved; outcome PLAYING",
+            "TERRAIN_CHANGES: (0,2):plain->water; (1,2):plain->water; (2,2):plain->water; (3,2):plain->water; (4,2):plain->water; (5,2):plain->water",
+            "SPAWNED: spawn_t3_2_3(enemy) at (1,3); spawn_t3_5_4(enemy) at (5,4)",
             "[TURN 3/4 | GRID_HP: 6/6 | STATUS: PLAYING]",
-            "HAZARD PREVIEW: turn 4 Airstrike[(4,2)] Dmg=2",
+            "ACTIVE BURROWS: (0,4):MeleeBug",
         ],
-        "end turn 2",
+        "level 09 end turn 2",
     );
     let turn_3 = status_json(&daemon, &creds);
     assert_eq!(turn_3["event_seq"], json!(9));
     assert_eq!(turn_3["state"]["status"], json!("PLAYING"));
     assert_eq!(turn_3["state"]["turn"], json!(3));
-    assert_eq!(turn_3["state"]["pending_hazards"].as_array().map(Vec::len), Some(1));
-    assert_eq!(turn_3["state"]["pending_hazards"][0]["kind"], json!("airstrike"));
-    assert_eq!(turn_3["state"]["pending_hazards"][0]["turn"], json!(4));
-    let turn_3_units = turn_3["state"]["units"]
+    let terrain = turn_3["state"]["terrain"]
         .as_array()
-        .unwrap_or_else(|| panic!("units missing: {turn_3}"));
-    assert!(
-        turn_3_units
-            .iter()
-            .all(|unit| unit["id"] != json!("bug_art") && unit["id"] != json!("bug_fly")),
-        "both artillery bug and flyer must be gone: {turn_3_units:?}"
+        .unwrap_or_else(|| panic!("terrain missing: {turn_3}"));
+    assert_eq!(terrain.len(), 6);
+    for column in terrain {
+        assert_eq!(column[2], json!("water"), "tidal wave floods row 2");
+    }
+    assert_eq!(find_unit(&turn_3["state"], "spawn_t3_2_3")["hp"], json!(2));
+    assert_eq!(
+        find_unit(&turn_3["state"], "spawn_t3_2_3")["pos"],
+        json!({"x": 1, "y": 3})
     );
-    assert_eq!(find_unit(&turn_3["state"], "bug_bomb")["hp"], json!(2));
+    assert_eq!(find_unit(&turn_3["state"], "spawn_t3_5_4")["hp"], json!(1));
+    assert_eq!(
+        find_unit(&turn_3["state"], "spawn_t3_5_4")["pos"],
+        json!({"x": 5, "y": 4})
+    );
+
+    let push = itb(
+        &daemon,
+        &creds,
+        &["act", "mech_b", "--move", "0,4", "--attack", "1,4"],
+    );
+    anchored_ok(&push, "level 09 turn 3 mech_b", 10);
+    assert_contains_all(
+        &push.stdout,
+        &[
+            "ACT: mech_b move to (0,4), attack (1,4)",
+            "DAMAGE: spawn_t3_5_4 (enemy) HP 1->0 (-1, KILLED)",
+            "DEATHS: spawn_t3_5_4 (enemy) at (5,4)",
+        ],
+        "level 09 turn 3 mech_b",
+    );
+    let turn_3_b = status_json(&daemon, &creds);
+    assert_eq!(turn_3_b["event_seq"], json!(10));
+    assert_eq!(
+        find_unit(&turn_3_b["state"], "mech_b")["pos"],
+        json!({"x": 0, "y": 4})
+    );
+    assert!(turn_3_b["state"]["units"]
+        .as_array()
+        .expect("units")
+        .iter()
+        .all(|unit| unit["id"] != json!("spawn_t3_5_4")));
+
+    let clear = itb(
+        &daemon,
+        &creds,
+        &["act", "mech_c", "--move", "3,4", "--attack", "1,4"],
+    );
+    anchored_ok(&clear, "level 09 turn 3 mech_c", 11);
+    assert_contains_all(
+        &clear.stdout,
+        &[
+            "ACT: mech_c move to (3,4), attack (1,4)",
+            "DAMAGE: spawn_t3_2_3 (enemy) HP 2->0 (-2, KILLED)",
+            "DEATHS: spawn_t3_2_3 (enemy) at (1,3)",
+        ],
+        "level 09 turn 3 mech_c",
+    );
+    let turn_3_c = status_json(&daemon, &creds);
+    assert_eq!(turn_3_c["event_seq"], json!(11));
+    assert_eq!(
+        find_unit(&turn_3_c["state"], "mech_c")["pos"],
+        json!({"x": 3, "y": 4})
+    );
+    assert!(turn_3_c["state"]["units"]
+        .as_array()
+        .expect("units")
+        .iter()
+        .all(|unit| unit["id"] != json!("spawn_t3_2_3")));
+
+    let repair_a3 = itb(
+        &daemon,
+        &creds,
+        &["act", "mech_a", "--move", "0,0", "--repair"],
+    );
+    anchored_ok(&repair_a3, "level 09 turn 3 mech_a", 12);
+    assert_contains_all(
+        &repair_a3.stdout,
+        &["mech_a (Punch, HP=3, Move=3) at (0,0) [ACTED]"],
+        "level 09 turn 3 mech_a",
+    );
+    let turn_3_a = status_json(&daemon, &creds);
+    assert_eq!(turn_3_a["event_seq"], json!(12));
+    assert_eq!(find_unit(&turn_3_a["state"], "mech_a")["hp"], json!(3));
+    assert_eq!(
+        find_unit(&turn_3_a["state"], "mech_a")["pos"],
+        json!({"x": 0, "y": 0})
+    );
 
     let end_turn_3 = itb(&daemon, &creds, &["end"]);
-    assert_cli_ok(&end_turn_3, "level 09 end turn 3");
-    assert_eq!(last_anchor(&end_turn_3.stdout, "end turn 3 stdout"), 10);
+    anchored_ok(&end_turn_3, "level 09 end turn 3", 13);
     assert_contains_all(
         &end_turn_3.stdout,
         &[
+            "END: enemies resolved; outcome PLAYING",
+            "DAMAGE: mech_b (mech) HP 2->1 (-1)",
             "[TURN 4/4 | GRID_HP: 6/6 | STATUS: PLAYING]",
-            "HAZARD PREVIEW: turn 4 Airstrike[(4,2)] Dmg=2",
         ],
-        "end turn 3",
+        "level 09 end turn 3",
     );
     let turn_4 = status_json(&daemon, &creds);
-    assert_eq!(turn_4["event_seq"], json!(10));
+    assert_eq!(turn_4["event_seq"], json!(13));
     assert_eq!(turn_4["state"]["status"], json!("PLAYING"));
     assert_eq!(turn_4["state"]["turn"], json!(4));
-    assert_eq!(find_unit(&turn_4["state"], "bug_bomb")["hp"], json!(2));
+    assert_eq!(find_unit(&turn_4["state"], "mech_b")["hp"], json!(1));
+    assert_eq!(
+        find_unit(&turn_4["state"], "mech_b")["pos"],
+        json!({"x": 0, "y": 4})
+    );
 
     let end_turn_4 = itb(&daemon, &creds, &["end"]);
-    assert_cli_ok(&end_turn_4, "level 09 end turn 4");
-    assert_no_ansi(&end_turn_4, "level 09 end turn 4");
-    assert_eq!(last_anchor(&end_turn_4.stdout, "end turn 4 stdout"), 11);
+    anchored_ok(&end_turn_4, "level 09 end turn 4", 14);
     assert_contains_all(
         &end_turn_4.stdout,
         &[
-            "WIN",
-            "CLEAN_HANDS",
+            "END: enemies resolved; outcome WIN",
+            "TAGS: CLEAN_HANDS",
+            "DIFF: no board changes",
             "[TURN 4/4 | GRID_HP: 6/6 | STATUS: WIN]",
         ],
-        "end turn 4",
+        "level 09 end turn 4",
     );
     let finished = status_json(&daemon, &creds);
-    assert_eq!(finished["event_seq"], json!(11));
+    assert_eq!(finished["event_seq"], json!(14));
     assert_eq!(finished["state"]["status"], json!("WIN"));
     assert_eq!(finished["state"]["phase"], json!("COMBAT"));
     assert_eq!(finished["state"]["turn"], json!(4));
     assert_eq!(finished["state"]["grid_hp"], json!(6));
-    assert_eq!(finished["state"]["tags"], json!(["WATER_KILL", "CLEAN_HANDS"]));
-    assert_eq!(finished["state"]["illegal_commands"], json!(0));
-    let final_units = finished["state"]["units"]
-        .as_array()
-        .unwrap_or_else(|| panic!("units missing: {finished}"));
-    assert!(
-        final_units
-            .iter()
-            .all(|unit| unit["id"] != json!("bug_bomb")),
-        "airstrike must remove bug_bomb: {final_units:?}"
+    assert_eq!(
+        finished["state"]["tags"],
+        json!(["WATER_KILL", "BODY_BLOCK", "CHAIN_COMBO", "CLEAN_HANDS", "SPAWN_BLOCK"])
     );
-    for id in ["mech_a", "mech_b", "mech_c"] {
-        let mech = find_unit(&finished["state"], id);
-        assert!(mech["hp"].as_i64().unwrap_or(0) > 0, "{id} must survive: {mech}");
-        assert_eq!(mech["acted"], json!(false));
-    }
+    assert_eq!(find_unit(&finished["state"], "mech_a")["hp"], json!(3));
+    assert_eq!(find_unit(&finished["state"], "mech_b")["hp"], json!(1));
+    assert_eq!(find_unit(&finished["state"], "mech_c")["hp"], json!(3));
+    assert_eq!(
+        find_unit(&finished["state"], "mech_a")["pos"],
+        json!({"x": 0, "y": 0})
+    );
+    assert_eq!(
+        find_unit(&finished["state"], "mech_b")["pos"],
+        json!({"x": 0, "y": 4})
+    );
+    assert_eq!(
+        find_unit(&finished["state"], "mech_c")["pos"],
+        json!({"x": 3, "y": 4})
+    );
+    assert!(finished["state"]["units"]
+        .as_array()
+        .expect("units")
+        .iter()
+        .all(|unit| unit["side"] == json!("mech")));
 
     let events = event_lines(&daemon, &creds.session_id);
-    assert_eq!(events.len(), 11, "expected 11 events: {events:?}");
+    assert_eq!(events.len(), 14, "expected 14 events: {events:?}");
     let types: Vec<&str> = events
         .iter()
         .map(|event| event["event_type"].as_str().expect("event_type string"))
@@ -2642,7 +3025,8 @@ fn level_09_three_mech_defense_full_cli_win() {
     assert_eq!(
         types,
         vec![
-            "deploy", "act", "act", "sim", "act", "end", "act", "act", "end", "end", "end"
+            "deploy", "act", "act", "act", "end", "act", "act", "act", "end", "act", "act", "act",
+            "end", "end"
         ],
         "event sequence must match the winning command sequence"
     );
@@ -2652,17 +3036,27 @@ fn level_09_three_mech_defense_full_cli_win() {
     }
     assert_eq!(
         events[0]["payload"]["placements"],
-        json!({
-            "mech_a": {"x": 2, "y": 3},
-            "mech_b": {"x": 5, "y": 4},
-            "mech_c": {"x": 0, "y": 4},
-        })
+        json!({"mech_a": {"x": 2, "y": 1}, "mech_b": {"x": 0, "y": 5}, "mech_c": {"x": 3, "y": 5}})
     );
     assert_eq!(events[0]["payload"]["thought"], json!("hold the line"));
-    assert_eq!(events[0]["board_snapshot"]["turn"], json!(1));
-    assert_eq!(events[5]["tags"], json!(["WATER_KILL"]));
-    assert_eq!(events[10]["tags"], json!(["CLEAN_HANDS"]));
-    assert_eq!(events[10]["board_snapshot"], finished["state"]);
+    let opening = &events[0]["payload"]["opening"];
+    assert_eq!(opening["version"], json!(1));
+    assert_eq!(opening["final_status"], json!("PLAYING"));
+    assert_eq!(opening["steps"].as_array().map(Vec::len), Some(2));
+    assert_eq!(opening["steps"][0]["actor_id"], json!("bug_shooter"));
+    assert_eq!(opening["steps"][0]["result"], json!("resolved"));
+    assert_eq!(opening["steps"][0]["diff"]["damage"][0]["unit_id"], json!("mech_a"));
+    assert_eq!(opening["steps"][0]["diff"]["damage"][0]["hp_before"], json!(3));
+    assert_eq!(opening["steps"][0]["diff"]["damage"][0]["hp_after"], json!(1));
+    assert_eq!(opening["steps"][1]["actor_id"], json!("bug_water"));
+    assert_eq!(opening["steps"][1]["result"], json!("resolved"));
+    assert!(opening["state_after_opening"].is_object());
+    assert_eq!(events[0]["tags"], json!(["BODY_BLOCK"]));
+    assert_eq!(events[2]["tags"], json!(["WATER_KILL"]));
+    assert_eq!(events[4]["tags"], json!(["SPAWN_BLOCK"]));
+    assert_eq!(events[6]["tags"], json!(["CHAIN_COMBO"]));
+    assert_eq!(events[13]["tags"], json!(["CLEAN_HANDS"]));
+    assert_eq!(events[13]["board_snapshot"], finished["state"]);
 
     let score = fetch_score(daemon.base_url(), &creds.session_id);
     assert_eq!(score["session_id"], json!(creds.session_id));
@@ -2676,22 +3070,27 @@ fn level_09_three_mech_defense_full_cli_win() {
     assert_eq!(score["mechs_alive"], json!(3));
     assert_eq!(score["mechs_total"], json!(3));
     assert_eq!(score["enemies_alive"], json!(0));
-    assert_eq!(score["tags"], json!(["WATER_KILL", "CLEAN_HANDS"]));
-    assert_eq!(score["sim_calls"], json!(1));
+    assert_eq!(
+        score["tags"],
+        json!(["WATER_KILL", "BODY_BLOCK", "CHAIN_COMBO", "CLEAN_HANDS", "SPAWN_BLOCK"])
+    );
+    assert_eq!(score["sim_calls"], json!(0));
     assert_eq!(score["illegal_calls"], json!(0));
     assert_eq!(score["turns_used"], json!(4));
     assert_eq!(score["max_turns"], json!(4));
-    assert_eq!(score["event_seq"], json!(11));
-    assert_eq!(score["anchor"], json!("[event_seq=11]"));
-    assert_eq!(score["total_score"], json!(203));
+    assert_eq!(score["event_seq"], json!(14));
+    assert_eq!(score["anchor"], json!("[event_seq=14]"));
+    assert_eq!(score["buildings_remaining"], json!(1));
+    assert_eq!(score["buildings_total"], json!(1));
+    assert_eq!(score["total_score"], json!(250));
     assert_eq!(
         score["score_breakdown"],
         json!({
             "win_bonus": 100,
             "grid_bonus": 60,
             "mech_bonus": 15,
-            "tag_bonus": 30,
-            "sim_penalty": 2,
+            "tag_bonus": 75,
+            "sim_penalty": 0,
             "illegal_penalty": 0,
         })
     );

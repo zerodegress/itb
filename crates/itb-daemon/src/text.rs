@@ -1,6 +1,7 @@
 use crate::diff::Diff;
 use itb_core::{
-    format_compact_state, Coord, GameState, GameStatus, Side, Terrain, TileStatus, UnitStatus,
+    format_compact_state, Coord, GameState, GameStatus, OpeningReport, OpeningSkipReason,
+    OpeningStepOutcome, Side, Terrain, TileStatus, UnitStatus,
 };
 use std::collections::BTreeMap;
 
@@ -265,10 +266,73 @@ pub fn build_undo_text(
     text
 }
 
+fn skip_reason_label(reason: OpeningSkipReason) -> &'static str {
+    match reason {
+        OpeningSkipReason::Dead => "dead",
+        OpeningSkipReason::Disabled => "disabled",
+        OpeningSkipReason::Frozen => "frozen",
+        OpeningSkipReason::Smoke => "smoke",
+        OpeningSkipReason::NoIntent => "no_intent",
+    }
+}
+
+fn opening_summary_lines(opening: &OpeningReport, step_diffs: &[Option<Diff>]) -> Vec<String> {
+    let resolved = opening
+        .steps
+        .iter()
+        .filter(|step| matches!(step.outcome, OpeningStepOutcome::Resolved { .. }))
+        .count();
+    let skipped = opening.steps.len() - resolved;
+    let acted = if resolved > 0 {
+        "bugs acted"
+    } else {
+        "no bugs acted"
+    };
+    let mut lines = vec![format!(
+        "OPENING: {acted} ({resolved} resolved, {skipped} skipped); outcome {}",
+        opening.final_status.as_str()
+    )];
+    for (step, diff) in opening.steps.iter().zip(step_diffs.iter()) {
+        match &step.outcome {
+            OpeningStepOutcome::Resolved { .. } => {
+                let mut detail: Vec<String> = match diff {
+                    Some(diff) => format_diff_lines(diff)
+                        .into_iter()
+                        .filter(|line| {
+                            line.starts_with("DAMAGE:")
+                                || line.starts_with("DEATHS:")
+                                || line.starts_with("GRID_HP:")
+                        })
+                        .collect(),
+                    None => Vec::new(),
+                };
+                if detail.is_empty() {
+                    detail.push("no damage".to_string());
+                }
+                lines.push(format!(
+                    "OPENING_STEP: {} resolved; {}",
+                    step.actor_id,
+                    detail.join("; ")
+                ));
+            }
+            OpeningStepOutcome::Skipped { reason } => {
+                lines.push(format!(
+                    "OPENING_STEP: {} skipped ({})",
+                    step.actor_id,
+                    skip_reason_label(*reason)
+                ));
+            }
+        }
+    }
+    lines
+}
+
 pub fn build_deploy_text(
     placements: &BTreeMap<String, Coord>,
     diff: &Diff,
     state: &GameState,
+    opening: &OpeningReport,
+    step_diffs: &[Option<Diff>],
     event_seq: u64,
 ) -> String {
     let placed: Vec<String> = placements
@@ -281,6 +345,10 @@ pub fn build_deploy_text(
         placed.join(", ")
     };
     let mut text = format!("DEPLOY: {listing}");
+    for line in opening_summary_lines(opening, step_diffs) {
+        text.push('\n');
+        text.push_str(&line);
+    }
     text.push_str(&format!("\nTAGS: {}", format_tags(&diff.tags)));
     push_diff_section(&mut text, diff);
     text.push('\n');
@@ -307,7 +375,7 @@ mod tests {
     use super::*;
     use crate::diff::compute_diff;
     use itb_core::{
-        apply_act, apply_deploy, apply_end, apply_undo_move, builtin_level, new_game, parse_level,
+        apply_act, apply_deploy_with_opening, apply_end, apply_undo_move, new_game, parse_level,
         ActRequest, EnemyKind,
     };
     use std::collections::BTreeSet;
@@ -334,10 +402,40 @@ mod tests {
       "deploy_zone": [{"x": 1, "y": 1}, {"x": 2, "y": 1}, {"x": 3, "y": 1}]
     }"#;
 
+    const OPENING_TEXT_LEVEL: &str = r#"{
+      "id": "test_opening_text",
+      "name": "Opening Text",
+      "max_turns": 2,
+      "grid_hp": 3,
+      "terrain": ["......", "......", "......", "......", "......", "......"],
+      "mech_a": {"x": 0, "y": 5},
+      "mech_b": {"x": 1, "y": 5},
+      "enemies": [
+        {
+          "id": "bug_biter",
+          "hp": 2,
+          "pos": {"x": 1, "y": 2},
+          "intents": [
+            {"order": 1, "kind": "melee", "damage": 1, "dir": "north"},
+            {"order": 1, "kind": "melee", "damage": 1, "dir": "north"}
+          ]
+        },
+        {
+          "id": "bug_frozen",
+          "hp": 2,
+          "pos": {"x": 5, "y": 5},
+          "statuses": ["Frozen"],
+          "intents": [
+            {"order": 2, "kind": "melee", "damage": 1, "dir": "north"},
+            {"order": 2, "kind": "melee", "damage": 1, "dir": "north"}
+          ]
+        }
+      ],
+      "deploy_zone": [{"x": 1, "y": 1}, {"x": 2, "y": 1}]
+    }"#;
+
     fn water_kill_level() -> itb_core::Level {
-        builtin_level("01_water_kill")
-            .expect("level loads")
-            .expect("level exists")
+        crate::legacy_water_kill_level()
     }
 
     fn water_kill_states() -> (GameState, GameState, Vec<String>) {
@@ -478,13 +576,53 @@ mod tests {
         let mut placements = BTreeMap::new();
         placements.insert("mech_a".to_string(), Coord::new(1, 1));
         placements.insert("mech_b".to_string(), Coord::new(2, 1));
-        let outcome = apply_deploy(&before, &placements).expect("deploy succeeds");
+        let deploy = apply_deploy_with_opening(&before, &placements).expect("deploy succeeds");
+        let outcome = deploy.outcome;
         let diff = compute_diff(&before, &outcome.state, &[]);
-        let text = build_deploy_text(&placements, &diff, &outcome.state, 3);
+        let (_, step_diffs) = crate::build_opening_payload(&deploy.opening);
+        let text = build_deploy_text(
+            &placements,
+            &diff,
+            &outcome.state,
+            &deploy.opening,
+            &step_diffs,
+            3,
+        );
         assert!(text.starts_with("DEPLOY: mech_a -> (1,1), mech_b -> (2,1)"));
+        assert!(text.contains("OPENING: bugs acted (1 resolved, 0 skipped); outcome PLAYING"));
+        assert!(text.contains("OPENING_STEP: bug_1 resolved; no damage"));
         assert!(text.contains("TAGS: none"));
         assert!(text.contains("STATUS: PLAYING"));
         assert!(text.ends_with("[event_seq=3]"));
+        assert!(!text.ends_with('\n'));
+    }
+
+    #[test]
+    fn deploy_text_summarizes_opening_damage_and_skipped_steps() {
+        let level = parse_level(OPENING_TEXT_LEVEL).expect("opening level parses");
+        let before = new_game(&level).expect("state builds");
+        let mut placements = BTreeMap::new();
+        placements.insert("mech_a".to_string(), Coord::new(1, 1));
+        placements.insert("mech_b".to_string(), Coord::new(2, 1));
+        let deploy = apply_deploy_with_opening(&before, &placements).expect("deploy succeeds");
+        let outcome = deploy.outcome;
+        let diff = compute_diff(&before, &outcome.state, &[]);
+        let (_, step_diffs) = crate::build_opening_payload(&deploy.opening);
+        let text = build_deploy_text(
+            &placements,
+            &diff,
+            &outcome.state,
+            &deploy.opening,
+            &step_diffs,
+            4,
+        );
+        assert!(text.contains("OPENING: bugs acted (1 resolved, 1 skipped); outcome PLAYING"));
+        assert!(text.contains(
+            "OPENING_STEP: bug_biter resolved; DAMAGE: mech_a (mech) HP 3->2 (-1)"
+        ));
+        assert!(text.contains("OPENING_STEP: bug_frozen skipped (frozen)"));
+        assert!(text.contains("DAMAGE: mech_a (mech) HP 3->2 (-1)"));
+        assert!(text.ends_with("[event_seq=4]"));
         assert!(!text.ends_with('\n'));
     }
 

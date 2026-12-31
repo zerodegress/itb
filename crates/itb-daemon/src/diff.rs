@@ -240,13 +240,11 @@ pub fn compute_diff(before: &GameState, after: &GameState, new_tags: &[String]) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use itb_core::{apply_act, builtin_level, new_game, ActRequest, Tag};
+    use itb_core::{apply_act, new_game, ActRequest, Tag};
     use std::collections::BTreeSet;
 
     fn initial_state() -> GameState {
-        let level = builtin_level("01_water_kill")
-            .expect("level loads")
-            .expect("level exists");
+        let level = crate::legacy_water_kill_level();
         new_game(&level).expect("state builds")
     }
 
