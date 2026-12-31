@@ -2851,7 +2851,7 @@ fn level_09_three_mech_defense_full_cli_win() {
         &[
             "END: enemies resolved; outcome PLAYING",
             "TERRAIN_CHANGES: (0,2):plain->water; (1,2):plain->water; (2,2):plain->water; (3,2):plain->water; (4,2):plain->water; (5,2):plain->water",
-            "SPAWNED: spawn_t3_2_3(enemy) at (1,3); spawn_t3_5_4(enemy) at (5,4)",
+            "SPAWNED: spawn_t3_2_3(enemy) at (2,3); spawn_t3_5_4(enemy) at (5,4)",
             "[TURN 3/4 | GRID_HP: 6/6 | STATUS: PLAYING]",
             "ACTIVE BURROWS: (0,4):MeleeBug",
         ],
@@ -2871,7 +2871,7 @@ fn level_09_three_mech_defense_full_cli_win() {
     assert_eq!(find_unit(&turn_3["state"], "spawn_t3_2_3")["hp"], json!(2));
     assert_eq!(
         find_unit(&turn_3["state"], "spawn_t3_2_3")["pos"],
-        json!({"x": 1, "y": 3})
+        json!({"x": 2, "y": 3})
     );
     assert_eq!(find_unit(&turn_3["state"], "spawn_t3_5_4")["hp"], json!(1));
     assert_eq!(
@@ -2882,13 +2882,13 @@ fn level_09_three_mech_defense_full_cli_win() {
     let push = itb(
         &daemon,
         &creds,
-        &["act", "mech_b", "--move", "0,4", "--attack", "1,4"],
+        &["act", "mech_b", "--move", "2,4", "--attack", "5,4"],
     );
     anchored_ok(&push, "level 09 turn 3 mech_b", 10);
     assert_contains_all(
         &push.stdout,
         &[
-            "ACT: mech_b move to (0,4), attack (1,4)",
+            "ACT: mech_b move to (2,4), attack (5,4)",
             "DAMAGE: spawn_t3_5_4 (enemy) HP 1->0 (-1, KILLED)",
             "DEATHS: spawn_t3_5_4 (enemy) at (5,4)",
         ],
@@ -2898,7 +2898,7 @@ fn level_09_three_mech_defense_full_cli_win() {
     assert_eq!(turn_3_b["event_seq"], json!(10));
     assert_eq!(
         find_unit(&turn_3_b["state"], "mech_b")["pos"],
-        json!({"x": 0, "y": 4})
+        json!({"x": 2, "y": 4})
     );
     assert!(turn_3_b["state"]["units"]
         .as_array()
@@ -2909,15 +2909,15 @@ fn level_09_three_mech_defense_full_cli_win() {
     let clear = itb(
         &daemon,
         &creds,
-        &["act", "mech_c", "--move", "3,4", "--attack", "1,4"],
+        &["act", "mech_c", "--move", "0,4", "--attack", "2,4"],
     );
     anchored_ok(&clear, "level 09 turn 3 mech_c", 11);
     assert_contains_all(
         &clear.stdout,
         &[
-            "ACT: mech_c move to (3,4), attack (1,4)",
-            "DAMAGE: spawn_t3_2_3 (enemy) HP 2->0 (-2, KILLED)",
-            "DEATHS: spawn_t3_2_3 (enemy) at (1,3)",
+            "ACT: mech_c move to (0,4), attack (2,4)",
+            "DAMAGE: mech_b (mech) HP 2->1 (-1); spawn_t3_2_3 (enemy) HP 2->0 (-2, KILLED)",
+            "DEATHS: spawn_t3_2_3 (enemy) at (2,3)",
         ],
         "level 09 turn 3 mech_c",
     );
@@ -2925,7 +2925,7 @@ fn level_09_three_mech_defense_full_cli_win() {
     assert_eq!(turn_3_c["event_seq"], json!(11));
     assert_eq!(
         find_unit(&turn_3_c["state"], "mech_c")["pos"],
-        json!({"x": 3, "y": 4})
+        json!({"x": 0, "y": 4})
     );
     assert!(turn_3_c["state"]["units"]
         .as_array()
@@ -2958,7 +2958,7 @@ fn level_09_three_mech_defense_full_cli_win() {
         &end_turn_3.stdout,
         &[
             "END: enemies resolved; outcome PLAYING",
-            "DAMAGE: mech_b (mech) HP 2->1 (-1)",
+            "DAMAGE: mech_c (mech) HP 3->2 (-1)",
             "[TURN 4/4 | GRID_HP: 6/6 | STATUS: PLAYING]",
         ],
         "level 09 end turn 3",
@@ -2970,6 +2970,11 @@ fn level_09_three_mech_defense_full_cli_win() {
     assert_eq!(find_unit(&turn_4["state"], "mech_b")["hp"], json!(1));
     assert_eq!(
         find_unit(&turn_4["state"], "mech_b")["pos"],
+        json!({"x": 2, "y": 4})
+    );
+    assert_eq!(find_unit(&turn_4["state"], "mech_c")["hp"], json!(2));
+    assert_eq!(
+        find_unit(&turn_4["state"], "mech_c")["pos"],
         json!({"x": 0, "y": 4})
     );
 
@@ -2997,18 +3002,18 @@ fn level_09_three_mech_defense_full_cli_win() {
     );
     assert_eq!(find_unit(&finished["state"], "mech_a")["hp"], json!(3));
     assert_eq!(find_unit(&finished["state"], "mech_b")["hp"], json!(1));
-    assert_eq!(find_unit(&finished["state"], "mech_c")["hp"], json!(3));
+    assert_eq!(find_unit(&finished["state"], "mech_c")["hp"], json!(2));
     assert_eq!(
         find_unit(&finished["state"], "mech_a")["pos"],
         json!({"x": 0, "y": 0})
     );
     assert_eq!(
         find_unit(&finished["state"], "mech_b")["pos"],
-        json!({"x": 0, "y": 4})
+        json!({"x": 2, "y": 4})
     );
     assert_eq!(
         find_unit(&finished["state"], "mech_c")["pos"],
-        json!({"x": 3, "y": 4})
+        json!({"x": 0, "y": 4})
     );
     assert!(finished["state"]["units"]
         .as_array()

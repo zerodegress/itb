@@ -1957,7 +1957,7 @@ async fn deploy_opening_keeps_state_after_opening_distinct_from_refreshed_final_
     assert_eq!(opening["final_status"], json!("PLAYING"));
     assert_eq!(
         state_unit(&opening["state_before_opening"], "bug_ai")["pos"],
-        json!({"x": 3, "y": 2})
+        json!({"x": 3, "y": 3})
     );
     assert_eq!(
         state_unit(&opening["state_after_opening"], "bug_ai")["pos"],
@@ -1973,17 +1973,22 @@ async fn deploy_opening_keeps_state_after_opening_distinct_from_refreshed_final_
     assert_eq!(opening["state_after_opening"], last_resolved["state_after"]);
     assert_eq!(
         state_unit(&value["state"], "bug_ai")["pos"],
-        json!({"x": 3, "y": 1})
+        json!({"x": 3, "y": 2})
     );
     assert_ne!(value["state"], opening["state_after_opening"]);
     let ai_step = steps
         .iter()
         .find(|step| step["actor_id"] == json!("bug_ai"))
         .unwrap_or_else(|| panic!("bug_ai step missing: {opening}"));
-    assert!(ai_step["diff"]["displacements"]
+    let step_displacements = ai_step["diff"]["displacements"]
         .as_array()
-        .expect("ai step displacements")
-        .is_empty());
+        .expect("ai step displacements");
+    let step_move = step_displacements
+        .iter()
+        .find(|entry| entry["unit_id"] == json!("bug_ai"))
+        .unwrap_or_else(|| panic!("opening step must include bug_ai move: {ai_step}"));
+    assert_eq!(step_move["from"], json!({"x": 3, "y": 3}));
+    assert_eq!(step_move["to"], json!({"x": 3, "y": 2}));
     let aggregate_displacements = value["diff"]["displacements"]
         .as_array()
         .expect("aggregate displacements");
@@ -1992,7 +1997,7 @@ async fn deploy_opening_keeps_state_after_opening_distinct_from_refreshed_final_
         .find(|entry| entry["unit_id"] == json!("bug_ai"))
         .unwrap_or_else(|| panic!("aggregate must include AI refresh displacement: {value}"));
     assert_eq!(ai_displacement["from"], json!({"x": 3, "y": 3}));
-    assert_eq!(ai_displacement["to"], json!({"x": 3, "y": 1}));
+    assert_eq!(ai_displacement["to"], json!({"x": 3, "y": 2}));
     let events = read_events(&directory, &session_id);
     assert_eq!(events.len(), 1);
     assert_eq!(events[0]["event_type"], json!("deploy"));
