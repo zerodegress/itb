@@ -46,28 +46,35 @@ export ITB_TOKEN='<token from response>'
 - `POST /api/v1/sessions`：创建会话。
 - `GET /api/v1/status`、`POST /api/v1/sim`、`POST /api/v1/act`、`POST /api/v1/end`：查询状态、预测、行动与结束回合。
 - `POST /api/v1/undo`：请求体 `{"unit_id":"..."}`，撤回本回合尚未行动的移动。
-- `POST /api/v1/deploy`：请求体 `{"placements":{"mech_a":{"x":1,"y":2},...},"thought":"..."}`，仅在 `DEPLOYING` 阶段可用。
+- `POST /api/v1/deploy`：请求体 `{"placements":{"mech_a":{"x":1,"y":2},...},"thought":"..."}`，仅在 `DEPLOYING` 阶段可用；一次原子请求放置全部机甲并立即执行一次开局敌方阶段（使用落点刷新后的意图，随后按开局后的局面再次刷新意图），保持第 1 回合与 `COMBAT`。响应和 `deploy` 事件新增带版本号的 `opening` 对象，包含初始敌人、有序部署、`state_before_opening`/`state_after_opening` 状态快照、按序的 `resolved`/`skipped` 步骤（`resolved` 步骤含单步 `diff`）及 `final_status`；事件仍只记一条，`event_seq` 仅递增一次。若开局即 `LOSE`，后续操作返回 409。
 - `GET /api/v1/sessions/{id}/score`：查看评分（会话不存在返回 404）。
 
-`GET /api/v1/status`、`POST /api/v1/sim`、`POST /api/v1/act`、`POST /api/v1/end`、`POST /api/v1/undo`、`POST /api/v1/deploy` 需携带 `X-Session-Id` 与 `X-Session-Token` 请求头（缺失或错误返回 401）。`DEPLOYING` 阶段调用 `sim`/`act`/`end`/`undo` 返回 400；进入 `WIN`、`LOSE` 或 `CIRCUIT_BROKEN` 后，状态变更请求返回 409 且不修改状态或 `event_seq`。`sim` 不改变真实棋局，顶层 `tags` 恒为 `[]`，预测标签仅出现在 `diff.tags` 与文本 `(predicted)` 中。文本响应与错误以 `[event_seq=N]` 结尾，`/score` 返回对应的 `event_seq` 与 `anchor`。评分公式：`max(0, win_bonus + grid_hp*10 + mechs_alive*5 + tags.len()*15 - sim_calls*2 - illegal_calls*5)`，`win_bonus` 仅在 `WIN` 时为 100。
+`GET /api/v1/status`、`POST /api/v1/sim`、`POST /api/v1/act`、`POST /api/v1/end`、`POST /api/v1/undo`、`POST /api/v1/deploy` 需携带 `X-Session-Id` 与 `X-Session-Token` 请求头（缺失或错误返回 401）。`DEPLOYING` 阶段调用 `sim`/`act`/`end`/`undo` 返回 400；进入 `WIN`、`LOSE` 或 `CIRCUIT_BROKEN` 后，状态变更请求返回 409 且不修改状态或 `event_seq`。`deploy` 的开局敌方阶段独立于 `end` 回合结算的敌方阶段，后者照常执行。`sim` 不改变真实棋局，顶层 `tags` 恒为 `[]`，预测标签仅出现在 `diff.tags` 与文本 `(predicted)` 中。文本响应与错误以 `[event_seq=N]` 结尾，`/score` 返回对应的 `event_seq` 与 `anchor`。评分公式：`max(0, win_bonus + grid_hp*10 + mechs_alive*5 + tags.len()*15 - sim_calls*2 - illegal_calls*5)`，`win_bonus` 仅在 `WIN` 时为 100。
 
 ## 手动游玩 `01_water_kill`
 
 ```sh
 export ITB=./target/release/itb
 $ITB status
-$ITB sim mech_a --move 2,1 --attack 2,2
-$ITB act mech_a --move 2,1 --attack 2,2 --thought "punch bug_1 south into the water"
+$ITB deploy --pos mech_a=1,2 --pos mech_b=2,3 --pos mech_c=2,4 --thought "deploy for the opening"
+$ITB sim mech_a --attack 2,2
+$ITB act mech_a --attack 2,2 --thought "punch bug into the water"
+$ITB act mech_b --move 0,3 --thought "reposition"
+$ITB act mech_b --repair --thought "repair"
+$ITB end --thought "resolve the turn"
+$ITB act mech_a --move 0,0 --attack 1,0
+$ITB end --thought "resolve the turn"
+$ITB act mech_a --move 3,0 --attack 4,0
 $ITB end --thought "resolve the turn"
 curl -sS "$ITB_API_URL/api/v1/sessions/$ITB_SESSION_ID/score"
 ```
 
-`sim` 不改变真实棋局，但计入本回合 sim 次数，且评分中每次扣 2 分。预期结果：`STATUS: WIN`、Grid HP 3/3、标签 `WATER_KILL` 与 `CLEAN_HANDS`；执行过上面 1 次 `sim` 时 `total_score` 为 168（跳过 `sim` 则为 170）。
+`deploy` 是原子操作，响应文本会包含 `OPENING:` 开局摘要。`sim` 不改变真实棋局，但计入本回合 sim 次数，且评分中每次扣 2 分。预期结果：`STATUS: WIN`、Grid HP 3/3、标签 `WATER_KILL` 与 `CLEAN_HANDS`；执行过上面 1 次 `sim` 时 `total_score` 为 173（跳过 `sim` 则为 175）。
 
 ## 多回合规则
 
 - 每台机甲每回合可移动一次并攻击或维修一次，也可只执行其中一项；仅移动且尚未行动时可用 `undo` 撤回（被强制位移或原点被占据时不可撤回）。`--repair` 回复 1 HP 并清除 `OnFire`/`Acid`/`Frozen`，消耗攻击机会。
-- 带部署区的关卡以 `DEPLOYING` 阶段（第 0 回合）开始，用 `deploy` 放置全部机甲后进入第 1 回合战斗。
+- 全部内置关卡以 `DEPLOYING` 阶段（第 0 回合）开始，用 `deploy` 一次放置全部机甲并立即执行一次开局敌方阶段；开局先手使用落点刷新后的意图，随后按开局后的局面再次刷新意图，保持第 1 回合与 `COMBAT`；若开局即 `LOSE`，后续操作被拒绝。开局先手独立于 `end` 回合结算时照常执行的敌方阶段。
 - 敌人优先使用当前回合的静态意图，其余由确定性 AI（`MeleeBug`、`Spitter`、`ArtilleryBug`、`Webber`）驱动；AI 优先攻击建筑、其次机甲，同档位下会避免命中友军；`spawn_schedule` 按回合增援，落点被占据时触发 `SPAWN_BLOCK` 并伤害占据者（机甲占据时记入同名标签）。
 - 武器包括 `Punch`、`Cannon`、`Artillery`、`Grapple`、`Swap`、`Laser`、`SmokePulse`；单位特性包括 `Flying`（不受水/深坑即死与火焰地形影响）与 `Armor`（令武器伤害 -1；目标带 `Acid` 时伤害翻倍并无视 `Armor`）。
 - 地形与状态：`Forest` 受击后变 `Plain` 并起火，`Cracked` 受击后塌为 `Chasm`，`Mountain`/`CrackedMountain` 可被破坏，`Building` 拥有独立耐久且摧毁后变 `Plain`。地块状态 `Smoke`（烟中机甲不能攻击、敌军意图取消）、`Fire`（使非飞行单位 `OnFire`）、`Acid`（进入后附加 `Acid` 状态）；单位状态 `Shield`（抵挡一次伤害）、`Frozen`（无法移动或攻击，维修可解除）、`OnFire`（回合初受 1 点伤害）、`Acid`（武器伤害翻倍且无视 `Armor`）、`Webbed`（不能移动）。
@@ -75,7 +82,7 @@ curl -sS "$ITB_API_URL/api/v1/sessions/$ITB_SESSION_ID/score"
 
 ## 内置关卡
 
-内置关卡共 10 个：`01_water_kill`、`02_friendly_fire`、`03_artillery_split`、`04_body_block`、`05_chain_combo`、`06_spawn_block`、`07_web_and_smoke`、`08_fire_acid_chain`、`09_three_mech_defense`、`10_swarm_siege`。其中 `06_spawn_block`、`07_web_and_smoke`、`08_fire_acid_chain` 最多 3 回合，`09_three_mech_defense` 最多 4 回合，`10_swarm_siege` 最多 6 回合并使用部署区与经典 `Punch`/`Cannon`/`Artillery` 三台机甲组合：6 只初始 AI 虫加第 2-6 回合每回合 2 只共 10 只增援（全关 16 只），配合建筑、水域、森林、酸液、空袭与潮汐，存在全灭且三机甲存活、建筑零损伤的完美解。
+内置关卡共 10 个：`01_water_kill`、`02_friendly_fire`、`03_artillery_split`、`04_body_block`、`05_chain_combo`、`06_spawn_block`、`07_web_and_smoke`、`08_fire_acid_chain`、`09_three_mech_defense`、`10_swarm_siege`。全部 10 关都是使用经典 `Punch`/`Cannon`/`Artillery` 三机甲组合的完整部署关卡，并各自拥有完美解；`01_water_kill` 至 `08_fire_acid_chain` 最多 3 回合，`09_three_mech_defense` 最多 4 回合，`10_swarm_siege` 最多 6 回合：6 只初始 AI 虫加第 2-6 回合每回合 2 只共 10 只增援（全关 16 只），配合建筑、水域、森林、酸液、空袭与潮汐，存在全灭且三机甲存活、建筑零损伤的完美解。
 
 ## 回放播放器
 
@@ -88,7 +95,7 @@ mise exec -- python skills/itb-local-eval/scripts/render_replay.py \
   --title "01_water_kill · local-llm"
 ```
 
-播放器是 3D 体素回放，支持部署阶段、新地形/地块状态、单位状态与特性、建筑耐久、增援与灾害预告等状态字段以及 `deploy`/`undo`/`repair` 等事件。它把 three.js、12 组体素资产、回放数据和内置关卡演示都内联进单个 HTML，不请求网络。关卡下拉框包含当前回放及 `01_water_kill`、`02_friendly_fire`、`03_artillery_split`、`04_body_block`、`05_chain_combo` 的演示，也可导入 `replay.jsonl` 或回放 JSON。界面提供单屏/四视角、时间轴、本帧详情、棋盘单位名册、敌方意图与危险路径、Tactical Tags、模型思考与工具调用；可拖拽旋转、滚轮缩放镜头，并可用键盘 `Space`、`Left`/`Right`、`Home`/`End`、`Q`/`E`/`R`。
+播放器是 3D 体素回放，支持部署阶段、新地形/地块状态、单位状态与特性、建筑耐久、增援与灾害预告等状态字段以及 `deploy`/`undo`/`repair` 等事件。对带有 `opening` 的 `deploy` 事件，播放器会依次演出开局现身 → 逐机部署轮廓 → 垂直降落 → 开局敌方行动 → 交接；旧回放缺少 `opening` 时回退到传统逐帧展示。它把 three.js、12 组体素资产、回放数据和内置关卡演示都内联进单个 HTML，不请求网络。关卡下拉框包含当前回放及 `01_water_kill`、`02_friendly_fire`、`03_artillery_split`、`04_body_block`、`05_chain_combo` 的演示，也可导入 `replay.jsonl` 或回放 JSON。界面提供单屏/四视角、时间轴、本帧详情、棋盘单位名册、敌方意图与危险路径、Tactical Tags、模型思考与工具调用；可拖拽旋转、滚轮缩放镜头，并可用键盘 `Space`、`Left`/`Right`、`Home`/`End`、`Q`/`E`/`R`。
 
 工具栏的「● 导出录像」会按 1x 自动播放当前回放，只录 3D 画布（自动隐藏工具栏、HUD 与面板），完成后自动下载视频（优先 WebM/VP9）。
 
@@ -105,6 +112,6 @@ itb end [--thought TEXT] [--json]
 
 环境变量 `ITB_API_URL`（默认 `http://127.0.0.1:8765`）、`ITB_SESSION_ID`、`ITB_TOKEN`；`--api-url`、`--session-id`、`--token` 覆盖对应环境变量，`--json` 输出原始 JSON。默认输出紧凑文本并以 `[event_seq=N]` 结尾；错误写入 stderr 且退出码非 0。`itb --help` 或 `itb <command> --help` 查看详情。
 
-`deploy` 仅在 `DEPLOYING` 阶段可用，`--pos` 可重复（格式 `ID=X,Y`）；`undo` 撤回本回合尚未行动的移动，`--repair` 用于维修。
+`deploy` 仅在 `DEPLOYING` 阶段可用，一次放置全部机甲并执行一次开局先手，`--pos` 可重复（格式 `ID=X,Y`）；`--json` 输出包含 `opening` 对象。`undo` 撤回本回合尚未行动的移动，`--repair` 用于维修。
 
 每回合最多 5 次成功 `sim`，第 6 次 `sim` 请求会触发 `CIRCUIT_BROKEN`；连续 5 次非法请求以及 `turn > max_turns` 也会触发 `CIRCUIT_BROKEN`。
