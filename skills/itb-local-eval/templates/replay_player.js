@@ -441,7 +441,7 @@
   }
   function unitAssetKind(unit) {
     var kind = txt(unit && unit.kind).toLowerCase();
-    if (kind === 'mech_a' || kind === 'mech_b' || kind === 'mech_c' || kind === 'enemy_melee' || kind === 'enemy_projectile') return kind;
+    if (kind === 'enemy_melee' || kind === 'enemy_projectile') return kind;
     if (unit && unit.side === 'enemy') {
       var enemyKind = normalizeEnemyKind(unit.enemy_kind);
       if (enemyKind === 'spitter' || enemyKind === 'artillery_bug') return 'enemy_projectile';
@@ -449,7 +449,11 @@
       var intentKind = isObj(unit.intent) ? snakeKey(unit.intent.kind) : '';
       return intentKind === 'projectile' || intentKind === 'artillery' ? 'enemy_projectile' : 'enemy_melee';
     }
-    return kind === 'mech_b' ? 'mech_b' : (kind === 'mech_c' ? 'mech_c' : 'mech_a');
+    var weapon = effectiveWeapon(unit);
+    if (weapon === 'artillery') return 'mech_b';
+    if (weapon === 'cannon') return 'mech_c';
+    if (kind === 'mech_a' || kind === 'mech_b' || kind === 'mech_c') return kind;
+    return 'mech_a';
   }
   function unitKindLabel(unit) {
     if (!isObj(unit)) return 'Unit';
