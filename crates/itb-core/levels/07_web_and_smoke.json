@@ -68,7 +68,7 @@
       },
       "enemy_kind": "webber",
       "base_damage": 2,
-      "move_range": 0
+      "move_range": 3
     },
     {
       "id": "bug_smoke",
@@ -79,7 +79,7 @@
       },
       "enemy_kind": "spitter",
       "base_damage": 2,
-      "move_range": 0
+      "move_range": 2
     }
   ],
   "spawn_schedule": [
@@ -90,7 +90,7 @@
         "y": 4
       },
       "hp": 1,
-      "move_range": 1,
+      "move_range": 3,
       "enemy_kind": "melee_bug",
       "base_damage": 1
     },
@@ -101,7 +101,7 @@
         "y": 4
       },
       "hp": 1,
-      "move_range": 1,
+      "move_range": 3,
       "enemy_kind": "melee_bug",
       "base_damage": 1
     }

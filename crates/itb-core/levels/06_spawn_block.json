@@ -96,7 +96,7 @@
         "y": 3
       },
       "hp": 2,
-      "move_range": 1,
+      "move_range": 3,
       "enemy_kind": "melee_bug",
       "base_damage": 1
     },
@@ -107,7 +107,7 @@
         "y": 4
       },
       "hp": 2,
-      "move_range": 1,
+      "move_range": 3,
       "enemy_kind": "melee_bug",
       "base_damage": 1
     }

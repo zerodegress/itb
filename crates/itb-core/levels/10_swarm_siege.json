@@ -106,18 +106,18 @@
       },
       "enemy_kind": "melee_bug",
       "base_damage": 1,
-      "move_range": 1
+      "move_range": 3
     },
     {
       "id": "bug_n2",
       "hp": 2,
       "pos": {
-        "x": 3,
+        "x": 2,
         "y": 0
       },
       "enemy_kind": "melee_bug",
       "base_damage": 1,
-      "move_range": 1
+      "move_range": 3
     },
     {
       "id": "bug_n3",
@@ -128,18 +128,18 @@
       },
       "enemy_kind": "melee_bug",
       "base_damage": 1,
-      "move_range": 1
+      "move_range": 3
     },
     {
       "id": "bug_fly",
       "hp": 2,
       "pos": {
-        "x": 1,
-        "y": 1
+        "x": 4,
+        "y": 0
       },
       "enemy_kind": "melee_bug",
       "base_damage": 1,
-      "move_range": 1,
+      "move_range": 3,
       "traits": [
         "Flying"
       ]
@@ -148,23 +148,23 @@
       "id": "bug_spit",
       "hp": 2,
       "pos": {
-        "x": 4,
+        "x": 2,
         "y": 1
       },
       "enemy_kind": "spitter",
       "base_damage": 1,
-      "move_range": 1
+      "move_range": 2
     },
     {
       "id": "bug_web",
       "hp": 2,
       "pos": {
-        "x": 2,
+        "x": 4,
         "y": 1
       },
       "enemy_kind": "webber",
       "base_damage": 1,
-      "move_range": 1
+      "move_range": 2
     }
   ],
   "spawn_schedule": [
@@ -175,7 +175,7 @@
         "y": 2
       },
       "hp": 2,
-      "move_range": 1,
+      "move_range": 3,
       "enemy_kind": "melee_bug",
       "base_damage": 1
     },
@@ -186,7 +186,7 @@
         "y": 2
       },
       "hp": 2,
-      "move_range": 1,
+      "move_range": 2,
       "enemy_kind": "spitter",
       "base_damage": 1
     },
@@ -197,7 +197,7 @@
         "y": 3
       },
       "hp": 1,
-      "move_range": 1,
+      "move_range": 3,
       "enemy_kind": "melee_bug",
       "base_damage": 1
     },
@@ -208,7 +208,7 @@
         "y": 3
       },
       "hp": 2,
-      "move_range": 1,
+      "move_range": 3,
       "enemy_kind": "webber",
       "base_damage": 1
     },
@@ -219,7 +219,7 @@
         "y": 2
       },
       "hp": 2,
-      "move_range": 1,
+      "move_range": 3,
       "enemy_kind": "artillery_bug",
       "base_damage": 1
     },
@@ -230,7 +230,7 @@
         "y": 5
       },
       "hp": 2,
-      "move_range": 1,
+      "move_range": 3,
       "enemy_kind": "melee_bug",
       "base_damage": 1
     },
@@ -241,7 +241,7 @@
         "y": 4
       },
       "hp": 2,
-      "move_range": 1,
+      "move_range": 3,
       "enemy_kind": "melee_bug",
       "base_damage": 1
     },
@@ -252,7 +252,7 @@
         "y": 4
       },
       "hp": 2,
-      "move_range": 1,
+      "move_range": 2,
       "enemy_kind": "spitter",
       "base_damage": 1
     },
@@ -263,7 +263,7 @@
         "y": 4
       },
       "hp": 2,
-      "move_range": 1,
+      "move_range": 3,
       "enemy_kind": "melee_bug",
       "base_damage": 1
     },
@@ -274,7 +274,7 @@
         "y": 5
       },
       "hp": 2,
-      "move_range": 1,
+      "move_range": 3,
       "enemy_kind": "melee_bug",
       "base_damage": 1
     }
