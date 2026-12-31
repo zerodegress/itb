@@ -23,6 +23,7 @@ PLACEHOLDER_RE = re.compile(
 REQUIRED_VOXEL_ASSETS = (
     "mech_a",
     "mech_b",
+    "mech_c",
     "enemy_melee",
     "enemy_projectile",
     "tile_plain",

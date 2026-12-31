@@ -441,8 +441,7 @@
   }
   function unitAssetKind(unit) {
     var kind = txt(unit && unit.kind).toLowerCase();
-    if (kind === 'mech_a' || kind === 'mech_b' || kind === 'enemy_melee' || kind === 'enemy_projectile') return kind;
-    if (kind === 'mech_c') return 'mech_b';
+    if (kind === 'mech_a' || kind === 'mech_b' || kind === 'mech_c' || kind === 'enemy_melee' || kind === 'enemy_projectile') return kind;
     if (unit && unit.side === 'enemy') {
       var enemyKind = normalizeEnemyKind(unit.enemy_kind);
       if (enemyKind === 'spitter' || enemyKind === 'artillery_bug') return 'enemy_projectile';
@@ -450,7 +449,7 @@
       var intentKind = isObj(unit.intent) ? snakeKey(unit.intent.kind) : '';
       return intentKind === 'projectile' || intentKind === 'artillery' ? 'enemy_projectile' : 'enemy_melee';
     }
-    return kind === 'mech_b' ? 'mech_b' : 'mech_a';
+    return kind === 'mech_b' ? 'mech_b' : (kind === 'mech_c' ? 'mech_c' : 'mech_a');
   }
   function unitKindLabel(unit) {
     if (!isObj(unit)) return 'Unit';
@@ -706,13 +705,24 @@
       var hullVox = [];
       var barrelVox = [];
       asList(data.voxels).forEach(function (v) {
-        if (v[1] >= 6 && v[2] >= 5 && (v[3] === '#3f4652' || v[3] === '#272c35')) barrelVox.push(v);
+        if (v[1] >= 7 && v[2] >= 6 && (v[3] === '#4d5461' || v[3] === '#383e48' || v[3] === '#3f4652' || v[3] === '#272c35')) barrelVox.push(v);
         else hullVox.push(v);
       });
       bodyPivot.add(buildInstancedFromList(hullVox, data.size, uScale, true));
       var barrelGroup = buildInstancedFromList(barrelVox, data.size, uScale, true);
       barrelGroup.name = 'barrel';
       bodyPivot.add(barrelGroup);
+    } else if (kind === 'mech_c') {
+      var tankHullVox = [];
+      var tankBarrelVox = [];
+      asList(data.voxels).forEach(function (v) {
+        if (v[1] >= 5 && v[2] >= 7 && (v[3] === '#4d5461' || v[3] === '#383e48' || v[3] === '#626c7a')) tankBarrelVox.push(v);
+        else tankHullVox.push(v);
+      });
+      bodyPivot.add(buildInstancedFromList(tankHullVox, data.size, uScale, true));
+      var tankBarrelGroup = buildInstancedFromList(tankBarrelVox, data.size, uScale, true);
+      tankBarrelGroup.name = 'barrel';
+      bodyPivot.add(tankBarrelGroup);
     } else if (kind === 'enemy_projectile') {
       var enemyBodyVox = [];
       var sacVox = [];
@@ -1434,6 +1444,7 @@
     if (!actorMesh) { if (onImpact) onImpact(); return; }
     var self = this;
     var pivot = actorMesh.getObjectByName('bodyPivot');
+    var barrel = pivot ? pivot.getObjectByName('barrel') : null;
     var p0 = gridToWorld(fromGrid[0], fromGrid[1]);
     var p1 = gridToWorld(targetGrid[0], targetGrid[1]);
     var startYaw = actorMesh.rotation.y;
@@ -1445,6 +1456,7 @@
     }, function () {
       actorMesh.userData.lastYaw = atkYaw;
       if (playAudio) playSfx('mortar');
+      if (barrel) barrel.position.z = -0.10;
       var beam = makeSimpleCube(0.12, 0xfff59d, p0.x, 0.42, p0.z, true);
       self.fxGroup.add(beam);
       var distance = Math.hypot(p1.x - p0.x, p1.z - p0.z);
@@ -1461,8 +1473,10 @@
         self.spawnParticles(p1.x, 0.3, p1.z, 0xfff59d, 16, 2.4, 3.0, 0.06, 0.11);
         self.addTween(0.16, function (t) {
           pivot.position.z = 0.08 * (1 - t);
+          if (barrel) barrel.position.z = -0.10 * (1 - t);
         }, function () {
           pivot.position.set(0, 0, 0);
+          if (barrel) barrel.position.set(0, 0, 0);
         });
         if (onImpact) onImpact();
       });
