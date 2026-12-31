@@ -1345,6 +1345,7 @@ class SyntheticPayloadTests(unittest.TestCase):
                 "07_web_and_smoke",
                 "08_fire_acid_chain",
                 "09_three_mech_defense",
+                "10_swarm_siege",
             ),
         )
 

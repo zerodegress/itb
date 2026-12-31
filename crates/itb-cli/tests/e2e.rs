@@ -2088,6 +2088,7 @@ fn levels_dir_loads_external_level_and_lists_sorted_available_ids() {
         "07_web_and_smoke",
         "08_fire_acid_chain",
         "09_three_mech_defense",
+        "10_swarm_siege",
         "e2e_external_level",
     ] {
         assert!(
@@ -2097,8 +2098,8 @@ fn levels_dir_loads_external_level_and_lists_sorted_available_ids() {
     }
     assert_eq!(
         available.len(),
-        10,
-        "available ids must list nine builtins plus the external level: {available:?}"
+        11,
+        "available ids must list ten builtins plus the external level: {available:?}"
     );
 }
 
