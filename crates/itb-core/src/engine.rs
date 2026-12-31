@@ -1740,7 +1740,7 @@ fn score_ai(
             .unwrap_or(-99);
         AiScore {
             tier: 0,
-            second: if hits_friendly { 1 } else { 0 },
+            second: if hits_friendly { 0 } else { 1 },
             third,
             fourth,
             fifth: 0,

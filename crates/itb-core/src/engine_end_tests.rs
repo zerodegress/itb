@@ -875,7 +875,7 @@ fn new_game_ai_tie_breaks_landing_by_y_then_x_and_direction_north() {
 }
 
 #[test]
-fn new_game_ai_prefers_building_over_mech_and_friendly_fire_fallback() {
+fn new_game_ai_prefers_building_over_mech_and_avoids_friendly_fire() {
     let building_state = game_full(
         [".B....", "......", "......", "......", "......", "......"],
         (0, 1),
@@ -910,13 +910,13 @@ fn new_game_ai_prefers_building_over_mech_and_friendly_fire_fallback() {
             order: 1,
             kind: AttackKind::Melee,
             damage: 1,
-            dir: Direction::East,
+            dir: Direction::North,
             target: None,
             push: false,
         })
     );
     let other = find_unit(&friendly_state, "bug_other");
-    assert_eq!(other.intent.as_ref().map(|intent| intent.dir), Some(Direction::West));
+    assert_eq!(other.intent.as_ref().map(|intent| intent.dir), Some(Direction::North));
     assert_eq!(other.intent.as_ref().map(|intent| intent.order), Some(2));
 }
 
