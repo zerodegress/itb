@@ -1727,9 +1727,11 @@
     var pivot = mesh.getObjectByName('bodyPivot');
     var self = this;
     var steps = Math.max(1, Math.round(dist / (TILE_SIZE + TILE_GAP) * 1.5));
+    var turnDelta = ease.lerpAngle(startYaw, moveYaw, 1) - startYaw;
+    var turnDur = 0.14 + Math.min(0.16, Math.abs(turnDelta) / Math.PI * 0.16);
     var dur = 0.18 + Math.min(0.24, dist * 0.16);
-    this.addTween(0.08, function (t) {
-      mesh.rotation.y = ease.lerpAngle(startYaw, moveYaw, ease.outCubic(t));
+    this.addTween(turnDur, function (t) {
+      mesh.rotation.y = ease.lerpAngle(startYaw, moveYaw, ease.inOutCubic(t));
       if (pivot) pivot.scale.set(1 - 0.06 * t, 1 + 0.08 * t, 1 - 0.06 * t);
     }, function () {
       mesh.userData.lastYaw = moveYaw;
@@ -1758,6 +1760,48 @@
         if (onDone) onDone();
       });
     });
+  };
+
+  VoxelBoardScene.prototype.animateEnemyTurns = function (state, playAudio, onDone) {
+    var self = this;
+    var pending = 0;
+    var finished = false;
+    var finish = function () {
+      if (finished) return;
+      finished = true;
+      if (onDone) onDone();
+    };
+    var done = function () {
+      pending -= 1;
+      if (pending <= 0) finish();
+    };
+    unitsFromState(state).forEach(function (unit) {
+      if (!isObj(unit) || unit.side !== 'enemy') return;
+      if (!isObj(unit.intent)) return;
+      var dir = lookup(DIR_INFO, txt(unit.intent.dir));
+      if (!dir) return;
+      var mesh = self.unitMeshes.get(txt(unit.id));
+      if (!mesh) return;
+      var targetYaw = dir.yaw;
+      var startYaw = mesh.rotation.y;
+      var delta = ((targetYaw - startYaw + Math.PI) % (Math.PI * 2)) - Math.PI;
+      if (delta < -Math.PI) delta += Math.PI * 2;
+      if (Math.abs(delta) < 0.02) {
+        mesh.rotation.y = targetYaw;
+        mesh.userData.lastYaw = targetYaw;
+        return;
+      }
+      pending += 1;
+      var dur = 0.16 + Math.min(0.14, Math.abs(delta) / Math.PI * 0.14);
+      self.addTween(dur, function (t) {
+        mesh.rotation.y = startYaw + delta * ease.inOutCubic(t);
+      }, function () {
+        mesh.rotation.y = targetYaw;
+        mesh.userData.lastYaw = targetYaw;
+        done();
+      });
+    });
+    if (pending === 0) finish();
   };
 
   VoxelBoardScene.prototype.animateEnemySpawn = function (unit, playAudio, onDone) {
@@ -1981,13 +2025,17 @@
           var moveIndex = 0;
           var nextMove = function () {
             if (moveIndex >= moves.length) {
-              self.schedule(0.14, function () {
-                if (afterState) self.syncState(afterState);
-                if (plan.win) {
-                  self.spawnParticles(0, 0.5, 0, 0x34d399, 26, 3.0, 4.2, 0.06, 0.11);
-                  if (playAudio) playSfx('win');
-                }
-              });
+              var commitEnd = function () {
+                self.schedule(0.14, function () {
+                  if (afterState) self.syncState(afterState);
+                  if (plan.win) {
+                    self.spawnParticles(0, 0.5, 0, 0x34d399, 26, 3.0, 4.2, 0.06, 0.11);
+                    if (playAudio) playSfx('win');
+                  }
+                });
+              };
+              if (afterState) self.animateEnemyTurns(afterState, playAudio, commitEnd);
+              else commitEnd();
               return;
             }
             var move = moves[moveIndex];
@@ -2070,6 +2118,9 @@
         var ph = mesh.userData.idlePhase || 0;
         var b = Math.sin(elapsed * 3.6 + ph);
         pivot.scale.set(1 - b * 0.022, 1 + b * 0.032, 1 - b * 0.022);
+        var isEnemy = txt(mesh.userData.kind).indexOf('enemy_') === 0;
+        pivot.rotation.z = isEnemy ? Math.sin(elapsed * 2.6 + ph * 0.7) * 0.05 : 0;
+        pivot.rotation.x = isEnemy ? Math.sin(elapsed * 2.0 + ph * 1.2) * 0.035 : 0;
         var sac = pivot.getObjectByName('sac');
         if (sac) {
           var sp = 1 + Math.sin(elapsed * 6.0 + ph) * 0.08;
