@@ -75,7 +75,7 @@ curl -sS "$ITB_API_URL/api/v1/sessions/$ITB_SESSION_ID/score"
 
 ## 内置关卡
 
-内置关卡共 9 个：`01_water_kill`、`02_friendly_fire`、`03_artillery_split`、`04_body_block`、`05_chain_combo`、`06_spawn_block`、`07_web_and_smoke`、`08_fire_acid_chain`、`09_three_mech_defense`。其中 `06_spawn_block`、`07_web_and_smoke`、`08_fire_acid_chain` 最多 3 回合，`09_three_mech_defense` 最多 4 回合，使用部署区与经典 `Punch`/`Cannon`/`Artillery` 三台机甲组合。
+内置关卡共 10 个：`01_water_kill`、`02_friendly_fire`、`03_artillery_split`、`04_body_block`、`05_chain_combo`、`06_spawn_block`、`07_web_and_smoke`、`08_fire_acid_chain`、`09_three_mech_defense`、`10_swarm_siege`。其中 `06_spawn_block`、`07_web_and_smoke`、`08_fire_acid_chain` 最多 3 回合，`09_three_mech_defense` 最多 4 回合，`10_swarm_siege` 最多 6 回合并使用部署区与经典 `Punch`/`Cannon`/`Artillery` 三台机甲组合：9 只初始 AI 虫加第 2-6 回合共 14 只增援，配合建筑、水域、森林、酸液、空袭与潮汐，存在全灭且三机甲存活、建筑零损伤的完美解。
 
 ## 回放播放器
 

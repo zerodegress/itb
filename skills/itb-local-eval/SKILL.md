@@ -1,7 +1,7 @@
 ---
 name: itb-local-eval
 description: >-
-  Evaluate a local LLM on all 9 built-in ITB tactical levels by
+  Evaluate a local LLM on all 10 built-in ITB tactical levels by
   orchestrating the host itb-daemon, Debian-based smolvm sandboxes, the pi
   agent harness, L3 host circuit breakers, dual-stream replay merging,
   self-contained HTML replay rendering, and structured Markdown/JSON reporting.
@@ -11,7 +11,7 @@ description: >-
 
 # `itb-local-eval` — Local Small LLM Tactical Evaluation Skill
 
-This skill automates benchmarking locally hosted LLMs (Ollama, llama.cpp, vLLM, LM Studio, or any OpenAI/Anthropic-compatible inference server) across all 9 built-in `itb` tactical puzzles to measure tactical planning, tool calling, and instruction following:
+This skill automates benchmarking locally hosted LLMs (Ollama, llama.cpp, vLLM, LM Studio, or any OpenAI/Anthropic-compatible inference server) across all 10 built-in `itb` tactical puzzles to measure tactical planning, tool calling, and instruction following:
 
 1. `01_water_kill` (push enemy into water)
 2. `02_friendly_fire` (redirect enemy attack onto another enemy)
@@ -22,6 +22,7 @@ This skill automates benchmarking locally hosted LLMs (Ollama, llama.cpp, vLLM, 
 7. `07_web_and_smoke` (Webber, SmokePulse, smoke control and web clearing)
 8. `08_fire_acid_chain` (Forest ignition, Acid, destructible blocker opening a Laser line, Armor, Grapple/Laser)
 9. `09_three_mech_defense` (Punch+Cannon+Artillery deployment with Flying enemies, ArtilleryBug, Airstrike and TidalWave)
+10. `10_swarm_siege` (6-turn swarming siege: AI-driven MeleeBug/Spitter/Webber/ArtilleryBug horde, turn 2-6 reinforcements, SpawnBlock, BodyBlock, MultiSave, Airstrike and TidalWave)
 
 ## Directory Structure
 
@@ -70,7 +71,7 @@ Host (Linux + KVM)
   - `idle_timeout` (default `90s`): Triggers when neither `event_seq` nor sandbox logs advance.
   - `post_terminal_grace` (default `20s`): Once the game reaches `WIN`, `LOSE`, or `CIRCUIT_BROKEN`, cleanly terminates the sandbox if the model fails to exit `pi`, preserving the final score and logs.
   - `output_limit` (default `4 MiB`): Caps runaway stdout/stderr flooding.
-  - `total_timeout` (default `900s`): Hard wall-clock budget for the entire 9-level suite.
+  - `total_timeout` (default `900s`): Hard wall-clock budget for the entire 10-level suite.
 
 ---
 
@@ -163,7 +164,7 @@ After completion, `<output_dir>/` contains:
 ├── summary.json                   # Machine-readable aggregate and per-level summary
 ├── daemon-data/                   # Managed itb-daemon raw session logs
 ├── daemon-logs/                   # itb-daemon stdout/stderr
-└── <level_id>/                    # Per-level directory (01_water_kill .. 09_three_mech_defense)
+└── <level_id>/                    # Per-level directory (01_water_kill .. 10_swarm_siege)
     ├── score.json                 # Authoritative score from GET /api/v1/sessions/{id}/score
     ├── engine_events.jsonl        # Authoritative engine event stream from itb-daemon
     ├── pi_session.jsonl           # Model reasoning and tool-call session log from pi
