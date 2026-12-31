@@ -1,7 +1,7 @@
 use crate::model::{Coord, CoreError, HazardEvent, Level, Terrain, UnitKind};
 use std::collections::BTreeSet;
 
-const LEVEL_SOURCES: [(&str, &str); 9] = [
+const LEVEL_SOURCES: [(&str, &str); 10] = [
     (
         "01_water_kill",
         include_str!("../levels/01_water_kill.json"),
@@ -37,6 +37,10 @@ const LEVEL_SOURCES: [(&str, &str); 9] = [
     (
         "09_three_mech_defense",
         include_str!("../levels/09_three_mech_defense.json"),
+    ),
+    (
+        "10_swarm_siege",
+        include_str!("../levels/10_swarm_siege.json"),
     ),
 ];
 
@@ -84,6 +88,7 @@ pub fn builtin_level_ids() -> &'static [&'static str] {
         "07_web_and_smoke",
         "08_fire_acid_chain",
         "09_three_mech_defense",
+        "10_swarm_siege",
     ]
 }
 
@@ -891,10 +896,11 @@ mod tests {
                 "07_web_and_smoke",
                 "08_fire_acid_chain",
                 "09_three_mech_defense",
+                "10_swarm_siege",
             ]
         );
         let levels = builtin_levels().expect("builtin levels load");
-        assert_eq!(levels.len(), 9);
+        assert_eq!(levels.len(), 10);
         for (level, id) in levels.iter().zip(builtin_level_ids().iter()) {
             assert_eq!(level.id.as_str(), *id);
             let single = builtin_level(id)

@@ -81,6 +81,7 @@ fn test_all_builtin_levels_solvable() {
         "07_web_and_smoke",
         "08_fire_acid_chain",
         "09_three_mech_defense",
+        "10_swarm_siege",
     ];
 
     for id in ids {
@@ -249,6 +250,11 @@ fn test_all_builtin_levels_solvable() {
                 assert_eq!(state.status, GameStatus::Win, "{id} should win");
                 assert_eq!(state.turn, 4, "{id} turn");
             }
+            "10_swarm_siege" => {
+                state = solve_10_swarm_siege(&level, state);
+                assert_eq!(state.status, GameStatus::Win, "{id} should win");
+                assert_eq!(state.turn, 6, "{id} turn");
+            }
             other => panic!("unexpected level id {other}"),
         }
     }
@@ -257,7 +263,7 @@ fn test_all_builtin_levels_solvable() {
 #[test]
 fn test_builtin_levels_validate() {
     let levels = builtin_levels().expect("builtin levels load");
-    assert_eq!(levels.len(), 9, "nine built-in levels");
+    assert_eq!(levels.len(), 10, "ten built-in levels");
     let ids: Vec<&str> = levels.iter().map(|level| level.id.as_str()).collect();
     assert_eq!(
         ids,
@@ -271,6 +277,7 @@ fn test_builtin_levels_validate() {
             "07_web_and_smoke",
             "08_fire_acid_chain",
             "09_three_mech_defense",
+            "10_swarm_siege",
         ],
         "built-in level ids in order"
     );
@@ -280,6 +287,7 @@ fn test_builtin_levels_validate() {
             "07_web_and_smoke",
             "08_fire_acid_chain",
             "09_three_mech_defense",
+            "10_swarm_siege",
         ]
         .contains(&level.id.as_str())
         {
@@ -972,5 +980,443 @@ fn test_level_09_three_mech_defense_solution() {
         .expect("builtin level present");
     let state = new_game(&level).expect("new game succeeds");
     let finished = solve_09_three_mech_defense(&level, state);
+    assert_eq!(finished.status, GameStatus::Win);
+}
+fn solve_10_swarm_siege(level: &Level, state: GameState) -> GameState {
+    assert_eq!(level.max_turns, 6, "10 max_turns");
+    assert_eq!(level.mechs.len(), 3, "10 mech count");
+    let weapons: BTreeSet<WeaponKind> = level
+        .mechs
+        .iter()
+        .map(|mech| mech.effective_weapon())
+        .collect();
+    assert_eq!(
+        weapons,
+        BTreeSet::from([
+            WeaponKind::Punch,
+            WeaponKind::Cannon,
+            WeaponKind::Artillery,
+        ]),
+        "10 classic weapon trio"
+    );
+    let zone = level.deploy_zone.as_ref().expect("10 deploy zone");
+    for pos in [
+        Coord::new(0, 4),
+        Coord::new(2, 4),
+        Coord::new(4, 4),
+        Coord::new(2, 5),
+        Coord::new(4, 5),
+    ] {
+        assert!(zone.contains(&pos), "10 deploy zone cell");
+    }
+    assert_eq!(level.enemies.len(), 9, "10 opening swarm");
+    assert!(
+        level
+            .enemies
+            .iter()
+            .all(|enemy| enemy.enemy_kind.is_some() && enemy.intents.is_empty()),
+        "10 opening enemies are AI driven"
+    );
+    assert!(
+        level
+            .enemies
+            .iter()
+            .any(|enemy| enemy.traits.contains(&UnitTrait::Flying)),
+        "10 flying opener"
+    );
+    assert!(level
+        .enemies
+        .iter()
+        .any(|enemy| enemy.enemy_kind == Some(EnemyKind::Spitter)));
+    assert!(level
+        .enemies
+        .iter()
+        .any(|enemy| enemy.enemy_kind == Some(EnemyKind::Webber)));
+    assert_eq!(level.spawn_schedule.len(), 14, "10 reinforcement count");
+    for turn in 2..=6 {
+        assert!(
+            level
+                .spawn_schedule
+                .iter()
+                .any(|spawn| spawn.turn == turn),
+            "10 reinforcements on turn {turn}"
+        );
+    }
+    assert!(level
+        .spawn_schedule
+        .iter()
+        .any(|spawn| spawn.enemy_kind == EnemyKind::ArtilleryBug));
+    assert!(level
+        .spawn_schedule
+        .iter()
+        .any(|spawn| spawn.enemy_kind == EnemyKind::Spitter));
+    assert!(level
+        .spawn_schedule
+        .iter()
+        .any(|spawn| spawn.enemy_kind == EnemyKind::Webber));
+    assert!(
+        level.enemies.len() + level.spawn_schedule.len() >= 20,
+        "10 large bug roster"
+    );
+    assert!(level.terrain.iter().any(|row| row.contains('W')), "10 water");
+    assert!(level.terrain.iter().any(|row| row.contains('F')), "10 forest");
+    assert_eq!(level.building_hp.len(), 3, "10 three buildings");
+    assert!(
+        level.building_hp.iter().all(|config| config.hp == 2),
+        "10 building hp"
+    );
+    assert!(level.tile_statuses.iter().any(|config| {
+        config.pos == Coord::new(3, 2) && config.statuses.contains(&TileStatus::Acid)
+    }));
+    assert!(level.hazards.iter().any(|hazard| matches!(
+        hazard,
+        HazardEvent::Airstrike { turn: 3, .. }
+    )));
+    assert!(level.hazards.iter().any(|hazard| matches!(
+        hazard,
+        HazardEvent::TidalWave { turn: 4, axis: TideAxis::Row, index: 3, .. }
+    )));
+    assert!(level.hazards.iter().any(|hazard| matches!(
+        hazard,
+        HazardEvent::Airstrike { turn: 5, .. }
+    )));
+    assert_eq!(state.phase, BattlePhase::Deploying);
+    assert_eq!(state.turn, 0);
+    assert_eq!(state.max_turns, 6);
+    assert_eq!(state.grid_hp, 6);
+    assert!(
+        state
+            .units
+            .iter()
+            .filter(|unit| unit.is_enemy())
+            .all(|unit| unit.intent.is_none()),
+        "10 intents dormant during deployment"
+    );
+    assert_eq!(state.active_spawns.len(), 3, "10 turn 2 reinforcement preview");
+
+    let deployed = deploy_ok(
+        &state,
+        &[
+            ("mech_a", (4, 4)),
+            ("mech_b", (4, 5)),
+            ("mech_c", (2, 4)),
+        ],
+    );
+    assert_eq!(deployed.state.phase, BattlePhase::Combat);
+    assert_eq!(deployed.state.turn, 1);
+    assert_eq!(unit(&deployed.state, "mech_a").pos, Coord::new(4, 4));
+    assert_eq!(unit(&deployed.state, "mech_b").pos, Coord::new(4, 5));
+    assert_eq!(unit(&deployed.state, "mech_c").pos, Coord::new(2, 4));
+    assert_eq!(
+        unit(&deployed.state, "mech_a").effective_weapon(),
+        WeaponKind::Punch
+    );
+    assert_eq!(
+        unit(&deployed.state, "mech_b").effective_weapon(),
+        WeaponKind::Cannon
+    );
+    assert_eq!(
+        unit(&deployed.state, "mech_c").effective_weapon(),
+        WeaponKind::Artillery
+    );
+    assert_eq!(
+        unit(&deployed.state, "bug_spit").pos,
+        Coord::new(5, 1),
+        "10 spitter AI relocates on deployment"
+    );
+    assert_eq!(
+        unit(&deployed.state, "bug_spit")
+            .intent
+            .as_ref()
+            .map(|intent| (intent.kind, intent.dir)),
+        Some((AttackKind::Projectile, Direction::South)),
+        "10 spitter AI aims at the town"
+    );
+    assert_eq!(
+        unit(&deployed.state, "bug_web").intent.as_ref().map(|intent| intent.kind),
+        Some(AttackKind::Melee),
+        "10 webber AI intent"
+    );
+    assert_eq!(
+        unit(&deployed.state, "bug_spit").enemy_kind,
+        Some(EnemyKind::Spitter)
+    );
+    assert_eq!(
+        unit(&deployed.state, "bug_web").enemy_kind,
+        Some(EnemyKind::Webber)
+    );
+    assert_eq!(deployed.state.active_spawns.len(), 3);
+    assert_eq!(deployed.state.active_spawns[0].turn, 2);
+
+    let t1a = act_ok(&deployed.state, &act("mech_c", None, Some(Coord::new(2, 1))));
+    assert!(t1a.new_tags.is_empty());
+    assert!(!has_unit(&t1a.state, "bug_n6"), "10 shockwave chain kills bug_n6");
+    assert_eq!(unit(&t1a.state, "bug_web").hp, 1, "10 chain collision chips webber");
+    assert_eq!(
+        unit(&t1a.state, "bug_fly").pos,
+        Coord::new(4, 1),
+        "10 shockwave shifts flyer"
+    );
+    assert_eq!(unit(&t1a.state, "bug_n4").hp, 1, "10 shockwave center hit");
+
+    let t1b = act_ok(
+        &t1a.state,
+        &act("mech_b", Some(Coord::new(4, 3)), Some(Coord::new(4, 0))),
+    );
+    assert!(t1b.new_tags.contains(&Tag::ChainCombo), "10 chain combo");
+    assert!(!has_unit(&t1b.state, "bug_fly"), "10 cannon finishes displaced flyer");
+    assert_eq!(unit(&t1b.state, "bug_n3").hp, 1, "10 cannon chip");
+    assert_eq!(unit(&t1b.state, "mech_b").pos, Coord::new(4, 3));
+
+    let t1c = act_ok(
+        &t1b.state,
+        &act("mech_a", Some(Coord::new(4, 1)), Some(Coord::new(5, 1))),
+    );
+    assert!(t1c.new_tags.is_empty());
+    assert!(!has_unit(&t1c.state, "bug_spit"), "10 punch kills spitter");
+    assert_eq!(unit(&t1c.state, "mech_a").pos, Coord::new(4, 1));
+
+    let turn2 = end_ok(&t1c.state);
+    assert_eq!(turn2.state.status, GameStatus::Playing);
+    assert_eq!(turn2.state.turn, 2);
+    assert!(turn2.new_tags.contains(&Tag::FriendlyFire), "10 AI friendly fire");
+    assert_eq!(turn2.state.grid_hp, 6);
+    assert!(has_unit(&turn2.state, "spawn_t2_1_2"), "10 turn 2 spawn appears");
+    assert!(has_unit(&turn2.state, "spawn_t2_4_2"), "10 turn 2 spitter spawn appears");
+    assert!(!has_unit(&turn2.state, "spawn_t2_2_1"), "10 occupied spawn tile denied");
+    assert!(!has_unit(&turn2.state, "bug_n4"), "10 failed spawn wounds occupant");
+    assert_eq!(turn2.state.active_spawns.len(), 2, "10 turn 3 preview");
+    assert_eq!(
+        unit(&turn2.state, "spawn_t2_4_2")
+            .intent
+            .as_ref()
+            .map(|intent| intent.kind),
+        Some(AttackKind::Projectile)
+    );
+    assert!(turn2.state.pending_hazards.iter().any(|hazard| matches!(
+        hazard,
+        HazardEvent::Airstrike { turn: 3, .. }
+    )));
+
+    let t2a = act_ok(
+        &turn2.state,
+        &act("mech_b", Some(Coord::new(3, 3)), Some(Coord::new(0, 3))),
+    );
+    assert!(t2a.new_tags.contains(&Tag::WaterKill), "10 cannon shove into water");
+    assert!(t2a.new_tags.contains(&Tag::MultiSave), "10 multi save");
+    assert!(!has_unit(&t2a.state, "spawn_t2_1_2"), "10 pushed spawn drowns");
+    assert_eq!(unit(&t2a.state, "mech_b").pos, Coord::new(3, 3));
+
+    let t2b = act_ok(
+        &t2a.state,
+        &act("mech_c", Some(Coord::new(4, 3)), Some(Coord::new(4, 0))),
+    );
+    assert!(t2b.new_tags.is_empty());
+    assert_eq!(
+        unit(&t2b.state, "mech_a").pos,
+        Coord::new(4, 2),
+        "10 friendly shockwave pushes mech_a"
+    );
+    assert_eq!(unit(&t2b.state, "mech_c").pos, Coord::new(4, 3));
+    assert!(!has_unit(&t2b.state, "bug_n3"), "10 artillery shell removes bug_n3");
+
+    let t2c = act_ok(
+        &t2b.state,
+        &act("mech_a", Some(Coord::new(4, 1)), Some(Coord::new(5, 1))),
+    );
+    assert!(t2c.new_tags.is_empty());
+    assert_eq!(unit(&t2c.state, "mech_a").pos, Coord::new(4, 1));
+    assert!(!has_unit(&t2c.state, "bug_n5"), "10 punch removes bug_n5");
+
+    let turn3 = end_ok(&t2c.state);
+    assert_eq!(turn3.state.status, GameStatus::Playing);
+    assert_eq!(turn3.state.turn, 3);
+    assert!(turn3.new_tags.contains(&Tag::BodyBlock), "10 body block");
+    assert!(turn3.new_tags.contains(&Tag::SpawnBlock), "10 spawn block");
+    assert_eq!(unit(&turn3.state, "mech_b").hp, 1, "10 body block absorbs hit");
+    assert_eq!(unit(&turn3.state, "mech_c").hp, 2, "10 spawn blocker wounded");
+    assert!(!has_unit(&turn3.state, "spawn_t3_4_3"), "10 turn 3 spawn blocked");
+    assert!(has_unit(&turn3.state, "spawn_t3_1_3"), "10 turn 3 spawn appears");
+    assert_eq!(unit(&turn3.state, "spawn_t3_1_3").pos, Coord::new(1, 3));
+    assert_eq!(turn3.state.active_spawns.len(), 3, "10 turn 4 preview");
+    assert!(turn3.state.pending_hazards.iter().any(|hazard| matches!(
+        hazard,
+        HazardEvent::TidalWave { turn: 4, axis: TideAxis::Row, index: 3, .. }
+    )));
+
+    let t3a = act_ok(&turn3.state, &act("mech_c", None, Some(Coord::new(0, 3))));
+    assert!(t3a.new_tags.is_empty());
+    assert_eq!(
+        unit(&t3a.state, "spawn_t3_1_3").pos,
+        Coord::new(2, 3),
+        "10 shockwave shoves spawn along row 3"
+    );
+
+    let t3b = act_ok(
+        &t3a.state,
+        &act("mech_a", Some(Coord::new(3, 2)), Some(Coord::new(3, 1))),
+    );
+    assert!(t3b.new_tags.is_empty());
+    assert!(!has_unit(&t3b.state, "spawn_t2_4_2"), "10 punch removes spitter");
+    assert_eq!(unit(&t3b.state, "mech_a").pos, Coord::new(3, 2));
+
+    let turn4 = end_ok(&t3b.state);
+    assert_eq!(turn4.state.status, GameStatus::Playing);
+    assert_eq!(turn4.state.turn, 4);
+    assert!(!has_unit(&turn4.state, "bug_n2"), "10 airstrike clears bug_n2");
+    assert_eq!(unit(&turn4.state, "mech_a").hp, 2, "10 airstrike catches mech_a");
+    assert_eq!(turn4.state.terrain[2][2], Terrain::Plain, "10 airstrike burns forest down");
+    assert!(tile_has_status(&turn4.state, Coord::new(2, 2), TileStatus::Fire));
+    assert!(!has_unit(&turn4.state, "spawn_t3_1_3"), "10 spawn blocks spawn");
+    assert!(!has_unit(&turn4.state, "spawn_t4_2_3"), "10 turn 4 spawn denied");
+    assert!(has_unit(&turn4.state, "spawn_t4_1_2"), "10 turn 4 spawn appears");
+    assert_eq!(
+        unit(&turn4.state, "spawn_t4_1_2").enemy_kind,
+        Some(EnemyKind::ArtilleryBug)
+    );
+    assert_eq!(
+        unit(&turn4.state, "spawn_t4_1_2")
+            .intent
+            .as_ref()
+            .and_then(|intent| intent.target),
+        Some(Coord::new(1, 4)),
+        "10 artillery bug targets a building"
+    );
+    assert_eq!(turn4.state.active_spawns.len(), 3, "10 turn 5 preview");
+
+    let t4a = act_ok(
+        &turn4.state,
+        &act("mech_c", Some(Coord::new(2, 4)), Some(Coord::new(2, 2))),
+    );
+    assert!(t4a.new_tags.is_empty());
+    assert!(!has_unit(&t4a.state, "spawn_t4_1_2"), "10 shockwave drowns artillery bug");
+    assert_eq!(
+        unit(&t4a.state, "mech_a").pos,
+        Coord::new(4, 2),
+        "10 shockwave moves mech_a again"
+    );
+    assert_eq!(unit(&t4a.state, "mech_c").pos, Coord::new(2, 4));
+
+    let t4b = act_ok(
+        &t4a.state,
+        &act("mech_a", Some(Coord::new(4, 5)), Some(Coord::new(5, 5))),
+    );
+    assert!(t4b.new_tags.is_empty());
+    assert!(!has_unit(&t4b.state, "spawn_t4_5_5"), "10 punch removes southern surprise");
+    assert_eq!(unit(&t4b.state, "mech_a").pos, Coord::new(4, 5));
+
+    let repair_b = ActRequest {
+        unit_id: "mech_b".to_string(),
+        move_to: Some(Coord::new(4, 2)),
+        attack: None,
+        repair: true,
+    };
+    let t4c = apply_act(&t4b.state, &repair_b).expect("mech_b repair");
+    assert_eq!(unit(&t4c.state, "mech_b").hp, 2, "10 repair heals");
+    assert_eq!(unit(&t4c.state, "mech_b").pos, Coord::new(4, 2));
+
+    let turn5 = end_ok(&t4c.state);
+    assert_eq!(turn5.state.status, GameStatus::Playing);
+    assert_eq!(turn5.state.turn, 5);
+    for x in 0..6 {
+        assert_eq!(
+            turn5.state.terrain[x][3],
+            Terrain::Water,
+            "10 tidal wave floods row 3"
+        );
+    }
+    assert!(!has_unit(&turn5.state, "spawn_t5_2_4"), "10 spawn blocked at (2,4)");
+    assert_eq!(unit(&turn5.state, "mech_c").hp, 1, "10 spawn blocker wounded");
+    assert!(has_unit(&turn5.state, "spawn_t5_0_4"));
+    assert!(has_unit(&turn5.state, "spawn_t5_4_4"));
+    assert_eq!(turn5.state.active_spawns.len(), 3, "10 turn 6 preview");
+    assert!(turn5.state.pending_hazards.iter().any(|hazard| matches!(
+        hazard,
+        HazardEvent::Airstrike { turn: 5, .. }
+    )));
+
+    let t5a = act_ok(
+        &turn5.state,
+        &act("mech_c", Some(Coord::new(3, 5)), Some(Coord::new(0, 5))),
+    );
+    assert!(t5a.new_tags.is_empty());
+    assert!(!has_unit(&t5a.state, "spawn_t5_0_4"), "10 shockwave drowns spitter");
+
+    let t5b = act_ok(&t5a.state, &act("mech_b", None, Some(Coord::new(0, 2))));
+    assert!(t5b.new_tags.is_empty());
+    assert!(!has_unit(&t5b.state, "bug_web"), "10 cannon clears lingering webber");
+
+    let repair_a = ActRequest {
+        unit_id: "mech_a".to_string(),
+        move_to: Some(Coord::new(5, 5)),
+        attack: None,
+        repair: true,
+    };
+    let t5c = apply_act(&t5b.state, &repair_a).expect("mech_a repair");
+    assert_eq!(unit(&t5c.state, "mech_a").hp, 3, "10 mech_a restored");
+    assert_eq!(unit(&t5c.state, "mech_a").pos, Coord::new(5, 5));
+
+    let turn6 = end_ok(&t5c.state);
+    assert_eq!(turn6.state.status, GameStatus::Playing);
+    assert_eq!(turn6.state.turn, 6);
+    assert!(!has_unit(&turn6.state, "spawn_t5_4_4"), "10 airstrike clears turn 5 spawn");
+    assert!(!has_unit(&turn6.state, "spawn_t6_5_5"), "10 spawn blocked at (5,5)");
+    assert_eq!(unit(&turn6.state, "mech_a").hp, 2);
+    assert!(has_unit(&turn6.state, "spawn_t6_2_4"));
+    assert!(has_unit(&turn6.state, "spawn_t6_4_4"));
+    assert!(turn6.state.active_spawns.is_empty(), "10 no more reinforcements");
+    assert!(turn6.state.pending_hazards.is_empty());
+
+    let t6a = act_ok(
+        &turn6.state,
+        &act("mech_c", Some(Coord::new(0, 5)), Some(Coord::new(2, 5))),
+    );
+    assert!(t6a.new_tags.is_empty());
+    assert!(!has_unit(&t6a.state, "spawn_t6_2_4"), "10 final shockwave drowns spawn");
+
+    let t6b = act_ok(
+        &t6a.state,
+        &act("mech_a", Some(Coord::new(4, 5)), Some(Coord::new(4, 4))),
+    );
+    assert!(t6b.new_tags.is_empty());
+    assert!(!has_unit(&t6b.state, "spawn_t6_4_4"), "10 final punch");
+    assert_eq!(alive_enemy_count(&t6b.state), 0, "10 all enemies gone");
+
+    let finished = end_ok(&t6b.state);
+    assert_eq!(finished.state.status, GameStatus::Win);
+    assert_eq!(finished.state.turn, 6);
+    assert_eq!(finished.state.grid_hp, 6);
+    assert_eq!(finished.state.grid_hp_max, 6);
+    assert_eq!(alive_enemy_count(&finished.state), 0);
+    assert_eq!(finished.state.illegal_commands, 0);
+    assert!(finished.new_tags.contains(&Tag::CleanHands));
+    assert_tags(
+        &finished.state,
+        [
+            Tag::WaterKill,
+            Tag::FriendlyFire,
+            Tag::MultiSave,
+            Tag::BodyBlock,
+            Tag::ChainCombo,
+            Tag::CleanHands,
+            Tag::SpawnBlock,
+        ],
+    );
+    for id in ["mech_a", "mech_b", "mech_c"] {
+        assert!(is_alive(&finished.state, id), "10 {id} survives");
+    }
+    assert_eq!(unit(&finished.state, "mech_a").hp, 2);
+    assert_eq!(unit(&finished.state, "mech_b").hp, 2);
+    assert_eq!(unit(&finished.state, "mech_c").hp, 1);
+    finished.state
+}
+
+#[test]
+fn test_level_10_swarm_siege_solution() {
+    let level = builtin_level("10_swarm_siege")
+        .expect("builtin level lookup succeeds")
+        .expect("builtin level present");
+    let state = new_game(&level).expect("new game succeeds");
+    let finished = solve_10_swarm_siege(&level, state);
     assert_eq!(finished.status, GameStatus::Win);
 }
