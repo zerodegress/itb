@@ -1738,10 +1738,11 @@ struct AiChoice {
     dir: Direction,
     target: Option<Coord>,
     push: bool,
+    attack: bool,
 }
 
 impl AiChoice {
-    fn into_intent(self, order: u32) -> Intent {
+    fn into_intent(self, order: u32, current: Coord) -> Intent {
         Intent {
             order,
             kind: self.kind,
@@ -1749,6 +1750,8 @@ impl AiChoice {
             dir: self.dir,
             target: self.target,
             push: self.push,
+            move_to: if self.landing == current { None } else { Some(self.landing) },
+            attack: self.attack,
         }
     }
 }
@@ -1783,6 +1786,7 @@ fn score_ai(
     hits_building: bool,
     hits_mech: bool,
     hits_friendly: bool,
+    aim: Option<Coord>,
 ) -> AiScore {
     if hits_building {
         AiScore {
@@ -1812,7 +1816,31 @@ fn score_ai(
             second: if hits_friendly { 0 } else { 1 },
             third,
             fourth,
-            fifth: 0,
+            fifth: aim
+                .map(|tile| -nearest_target_distance(state, tile))
+                .unwrap_or(-99),
+        }
+    }
+}
+
+fn nearest_target_distance(state: &GameState, from: Coord) -> i32 {
+    let building = nearest_building(state, from).unwrap_or(99);
+    let mech = nearest_active_mech(state, from).unwrap_or(99);
+    building.min(mech)
+}
+
+fn projectile_aim_tile(state: &GameState, landing: Coord, dir: Direction) -> Option<Coord> {
+    match trace_ray(state, landing, dir, false) {
+        RayHit::Unit { pos, .. } | RayHit::Building(pos) | RayHit::Mountain(pos) => Some(pos),
+        RayHit::Clear => {
+            let mut cur = landing;
+            loop {
+                let next = cur.step(dir);
+                if !next.in_bounds() {
+                    return if cur == landing { None } else { Some(cur) };
+                }
+                cur = next;
+            }
         }
     }
 }
@@ -1909,6 +1937,7 @@ fn choose_ai_action(state: &GameState, enemy_id: &str) -> Option<AiChoice> {
                             hits_building,
                             hits_mech,
                             hits_friendly,
+                            Some(target),
                         );
                         let choice = AiChoice {
                             landing,
@@ -1917,6 +1946,7 @@ fn choose_ai_action(state: &GameState, enemy_id: &str) -> Option<AiChoice> {
                             dir,
                             target: Some(target),
                             push: true,
+                            attack: hits_building || hits_mech,
                         };
                         if best
                             .as_ref()
@@ -1940,12 +1970,19 @@ fn choose_ai_action(state: &GameState, enemy_id: &str) -> Option<AiChoice> {
                     } else {
                         projectile_hits(&hypothetical, landing, dir)
                     };
+                    let aim = if kind == AttackKind::Melee {
+                        let target = landing.step(dir);
+                        if target.in_bounds() { Some(target) } else { None }
+                    } else {
+                        projectile_aim_tile(&hypothetical, landing, dir)
+                    };
                     let score = score_ai(
                         &hypothetical,
                         landing,
                         hits_building,
                         hits_mech,
                         hits_friendly,
+                        aim,
                     );
                     let choice = AiChoice {
                         landing,
@@ -1954,6 +1991,7 @@ fn choose_ai_action(state: &GameState, enemy_id: &str) -> Option<AiChoice> {
                         dir,
                         target: None,
                         push: false,
+                        attack: hits_building || hits_mech,
                     };
                     if best
                         .as_ref()
@@ -2016,48 +2054,18 @@ fn refresh_intents_for_turn(state: &mut GameState, turn: u32) {
         let Some(choice) = choose_ai_action(state, &id) else {
             continue;
         };
-        let Some(old_pos) = unit_index(state, &id).map(|index| state.units[index].pos) else {
-            continue;
-        };
-        if choice.landing != old_pos {
-            let Some(index) = unit_index(state, &id) else {
-                continue;
-            };
-            state.units[index].pos = choice.landing;
-            enter_terrain_effects(state, &id, None);
-            reconcile_webbing(state);
-        }
         let Some(index) = unit_index(state, &id) else {
             continue;
         };
+        let old_pos = state.units[index].pos;
         if state.units[index].disabled || state.units[index].hp <= 0 {
             continue;
         }
-        if tile_has_status(state, state.units[index].pos, TileStatus::Smoke) {
+        if tile_has_status(state, old_pos, TileStatus::Smoke) {
             state.units[index].intent = None;
             continue;
         }
-        if state.units[index].enemy_kind == Some(EnemyKind::Webber)
-            && choice.kind == AttackKind::Melee
-        {
-            let target_pos = choice.landing.step(choice.dir);
-            let target_mech = state
-                .units
-                .iter()
-                .find(|unit| unit.pos == target_pos && unit.is_active_mech())
-                .map(|unit| unit.id.clone());
-            if let Some(mech_id) = target_mech {
-                if let Some(mech_index) = unit_index(state, &mech_id) {
-                    state.units[mech_index].statuses.insert(UnitStatus::Webbed);
-                }
-                state
-                    .webbed_by
-                    .entry(mech_id)
-                    .or_default()
-                    .insert(id.clone());
-            }
-        }
-        let intent = choice.into_intent(next_order);
+        let intent = choice.into_intent(next_order, old_pos);
         state.units[index].intent = Some(intent);
         next_order = next_order.saturating_add(1);
     }
@@ -2111,17 +2119,41 @@ pub(crate) fn trace_ray(
     RayHit::Clear
 }
 
+pub(crate) fn intent_effective_origin(state: &GameState, unit: &Unit, intent: &Intent) -> Coord {
+    let anchor = unit.pos;
+    let Some(dest) = intent.move_to.filter(|pos| pos.in_bounds()) else {
+        return anchor;
+    };
+    if dest == anchor || unit.disabled || unit.hp <= 0 {
+        return anchor;
+    }
+    if unit.statuses.contains(&UnitStatus::Frozen)
+        || unit.statuses.contains(&UnitStatus::Webbed)
+    {
+        return anchor;
+    }
+    if enemy_move_tiles(state, unit).contains(&dest) {
+        dest
+    } else {
+        anchor
+    }
+}
+
 fn intent_threatens_building(state: &GameState, unit: &Unit, intent: &Intent) -> bool {
+    if !intent.attack {
+        return false;
+    }
+    let origin = intent_effective_origin(state, unit, intent);
     match intent.kind {
         AttackKind::Melee => {
-            let target = unit.pos.step(intent.dir);
+            let target = origin.step(intent.dir);
             target.in_bounds()
                 && unit_at(state, target).is_none()
                 && terrain_at(state, target) == Some(Terrain::Building)
         }
         AttackKind::Projectile => {
             matches!(
-                trace_ray(state, unit.pos, intent.dir, false),
+                trace_ray(state, origin, intent.dir, false),
                 RayHit::Building(_)
             )
         }
@@ -2332,12 +2364,73 @@ where
         let Some(intent) = intent else {
             continue;
         };
-        let origin = state.units[index].pos;
-        match intent.kind {
-            AttackKind::Melee => resolve_enemy_melee(state, origin, &intent),
-            AttackKind::Projectile => resolve_enemy_projectile(state, origin, &intent),
-            AttackKind::Artillery => resolve_enemy_artillery(state, &enemy_id, origin, &intent),
+        let dest = intent_effective_origin(state, &state.units[index], &intent);
+        if dest != state.units[index].pos {
+            state.units[index].pos = dest;
+            enter_terrain_effects(state, &enemy_id, None);
+            reconcile_webbing(state);
         }
+        let Some(index) = unit_index(state, &enemy_id) else {
+            continue;
+        };
+        if state.units[index].hp <= 0 {
+            on_step(
+                &enemy_id,
+                state,
+                EnemyActivation::Skipped {
+                    reason: OpeningSkipReason::Dead,
+                    intent: Some(intent),
+                },
+            );
+            continue;
+        }
+        if state.units[index].disabled
+            || state.units[index].statuses.contains(&UnitStatus::Frozen)
+            || tile_has_status(state, state.units[index].pos, TileStatus::Smoke)
+        {
+            let reason = enemy_skip_reason(state, &state.units[index])
+                .unwrap_or(OpeningSkipReason::NoIntent);
+            on_step(
+                &enemy_id,
+                state,
+                EnemyActivation::Skipped {
+                    reason,
+                    intent: Some(intent),
+                },
+            );
+            continue;
+        }
+        let origin = state.units[index].pos;
+        if intent.attack {
+            if state.units[index].enemy_kind == Some(EnemyKind::Webber)
+                && intent.kind == AttackKind::Melee
+            {
+                let target_pos = origin.step(intent.dir);
+                if let Some(target) = state
+                    .units
+                    .iter()
+                    .find(|unit| unit.pos == target_pos && unit.is_active_mech())
+                {
+                    let mech_id = target.id.clone();
+                    if let Some(mech_index) = unit_index(state, &mech_id) {
+                        state.units[mech_index].statuses.insert(UnitStatus::Webbed);
+                    }
+                    state
+                        .webbed_by
+                        .entry(mech_id)
+                        .or_default()
+                        .insert(enemy_id.clone());
+                }
+            }
+            match intent.kind {
+                AttackKind::Melee => resolve_enemy_melee(state, origin, &intent),
+                AttackKind::Projectile => resolve_enemy_projectile(state, origin, &intent),
+                AttackKind::Artillery => {
+                    resolve_enemy_artillery(state, &enemy_id, origin, &intent)
+                }
+            }
+        }
+        reconcile_webbing(state);
         on_step(&enemy_id, state, EnemyActivation::Resolved { intent });
     }
 }

@@ -398,6 +398,8 @@ fn format_compact_state_describes_artillery_targets_and_labels() {
         dir: Direction::West,
         target,
         push,
+        move_to: None,
+        attack: true,
     };
     find_unit_mut(&mut state, "bug_art").intent =
         Some(make_intent(Some(Coord::new(4, 3)), false));

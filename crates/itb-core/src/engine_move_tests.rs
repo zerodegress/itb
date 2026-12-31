@@ -1250,6 +1250,8 @@ fn deploy_sets_combat_turn_one_and_uses_static_intents() {
             dir: crate::model::Direction::North,
             target: None,
             push: false,
+            move_to: None,
+            attack: true,
         })
     );
     assert!(outcome.new_tags.is_empty());
@@ -1351,8 +1353,20 @@ fn deploy_mixed_static_and_ai_assigns_first_turn_intents_and_preview_spawns() {
     assert_eq!(find_unit(&state, "bug_ai").intent, None);
     let deployed = deploy_with_opening_ok(&state, &[("mech_a", (0, 0)), ("mech_b", (1, 0))]);
     let pre_ai = find_unit(&deployed.opening.state_before_opening, "bug_ai");
-    assert_eq!(pre_ai.pos, Coord::new(3, 2));
-    assert_eq!(pre_ai.intent.as_ref().map(|intent| intent.order), Some(6));
+    assert_eq!(pre_ai.pos, Coord::new(3, 3));
+    assert_eq!(
+        pre_ai.intent,
+        Some(crate::model::Intent {
+            order: 6,
+            kind: crate::model::AttackKind::Melee,
+            damage: 2,
+            dir: crate::model::Direction::North,
+            target: None,
+            push: false,
+            move_to: Some(Coord::new(3, 2)),
+            attack: false,
+        })
+    );
     let outcome = &deployed.outcome;
     let static_unit = find_unit(&outcome.state, "bug_s");
     assert_eq!(static_unit.pos, Coord::new(5, 0));
@@ -1365,10 +1379,12 @@ fn deploy_mixed_static_and_ai_assigns_first_turn_intents_and_preview_spawns() {
             dir: crate::model::Direction::North,
             target: None,
             push: false,
+            move_to: None,
+            attack: true,
         })
     );
     let ai_unit = find_unit(&outcome.state, "bug_ai");
-    assert_eq!(ai_unit.pos, Coord::new(3, 1));
+    assert_eq!(ai_unit.pos, Coord::new(3, 2));
     assert_eq!(
         ai_unit.intent,
         Some(crate::model::Intent {
@@ -1378,6 +1394,8 @@ fn deploy_mixed_static_and_ai_assigns_first_turn_intents_and_preview_spawns() {
             dir: crate::model::Direction::North,
             target: None,
             push: false,
+            move_to: Some(Coord::new(3, 1)),
+            attack: false,
         })
     );
     let after_opening_ai = find_unit(&deployed.opening.state_after_opening, "bug_ai");
@@ -1455,6 +1473,8 @@ fn webbed_ai_enemy_stays_put_and_aims_while_unwebbed_control_moves() {
             dir: Direction::West,
             target: None,
             push: false,
+            move_to: None,
+            attack: true,
         })
     );
 
@@ -1467,7 +1487,7 @@ fn webbed_ai_enemy_stays_put_and_aims_while_unwebbed_control_moves() {
         5,
     ));
     let control_bug = find_unit(&control_state, "bug");
-    assert_eq!(control_bug.pos, Coord::new(1, 1));
+    assert_eq!(control_bug.pos, Coord::new(2, 2));
     assert!(super::enemy_move_tiles(&control_state, control_bug).len() > 1);
     assert_eq!(
         control_bug.intent,
@@ -1478,6 +1498,8 @@ fn webbed_ai_enemy_stays_put_and_aims_while_unwebbed_control_moves() {
             dir: Direction::South,
             target: None,
             push: false,
+            move_to: Some(Coord::new(1, 1)),
+            attack: true,
         })
     );
 }
@@ -3127,6 +3149,8 @@ fn opening_runs_once_with_post_placement_intents_and_enables_player_actions() {
         dir: Direction::North,
         target: None,
         push: false,
+        move_to: None,
+        attack: true,
     };
     assert_eq!(find_unit(pre, "bug_ai").intent, Some(expected_intent.clone()));
     assert_eq!(opening.steps.len(), 1);
@@ -3188,6 +3212,8 @@ fn opening_damages_kills_builds_tags_and_chain_matches_apply_deploy() {
             dir: Direction::East,
             target: None,
             push: false,
+            move_to: None,
+            attack: true,
         })
     );
     let after_first = match &opening.steps[0].outcome {
@@ -3227,6 +3253,8 @@ fn opening_damages_kills_builds_tags_and_chain_matches_apply_deploy() {
             dir: Direction::South,
             target: None,
             push: false,
+            move_to: None,
+            attack: true,
         })
     );
     let mut previous = opening.state_before_opening.clone();
@@ -3304,6 +3332,8 @@ fn opening_refreshes_next_intents_and_apply_end_does_not_replay_opening() {
             dir: Direction::North,
             target: None,
             push: false,
+            move_to: None,
+            attack: true,
         })
     );
     assert_eq!(ended.new_tags, Vec::<Tag>::new());
@@ -3656,6 +3686,8 @@ fn non_deploy_custom_levels_keep_act_and_end_behavior_without_opening() {
             dir: Direction::North,
             target: None,
             push: false,
+            move_to: None,
+            attack: true,
         })
     );
     assert_eq!(ended.new_tags, Vec::<Tag>::new());

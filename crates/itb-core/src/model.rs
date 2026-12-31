@@ -528,6 +528,14 @@ fn is_false(value: &bool) -> bool {
     !*value
 }
 
+fn is_true(value: &bool) -> bool {
+    *value
+}
+
+fn default_true() -> bool {
+    true
+}
+
 fn serialize_coord_map<T, S>(
     map: &BTreeMap<Coord, T>,
     serializer: S,
@@ -591,6 +599,10 @@ pub struct Intent {
     pub target: Option<Coord>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub push: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub move_to: Option<Coord>,
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub attack: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -737,7 +749,7 @@ fn default_spawn_hp() -> i32 {
 }
 
 fn default_spawn_move_range() -> i32 {
-    1
+    3
 }
 
 fn default_spawn_base_damage() -> i32 {
@@ -1378,6 +1390,8 @@ mod tests {
             dir: Direction::East,
             target: Some(Coord::new(3, 4)),
             push: true,
+            move_to: None,
+            attack: true,
         };
         let text = serde_json::to_value(&artillery).unwrap();
         assert_eq!(text["target"], json!({"x": 3, "y": 4}));
@@ -1395,7 +1409,7 @@ mod tests {
         assert_eq!(spawn.id, "");
         assert_eq!(spawn.effective_id(), "spawn_t2_1_3");
         assert_eq!(spawn.hp, 1);
-        assert_eq!(spawn.move_range, 1);
+        assert_eq!(spawn.move_range, 3);
         assert_eq!(spawn.enemy_kind, EnemyKind::MeleeBug);
         assert_eq!(spawn.base_damage, 1);
         assert!(spawn.traits.is_empty());

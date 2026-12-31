@@ -231,6 +231,8 @@ fn end_turn_advances_resets_and_refreshes_intents() {
             dir: Direction::South,
             target: None,
             push: false,
+            move_to: None,
+            attack: true,
         })
     );
     assert_eq!(next.tags, BTreeSet::from([Tag::WaterKill]));
@@ -793,7 +795,7 @@ fn new_game_runs_ai_melee_bug_move_and_attack() {
         5,
     );
     let bug = find_unit(&state, "bug_1");
-    assert_eq!(bug.pos, Coord::new(3, 2));
+    assert_eq!(bug.pos, Coord::new(4, 2));
     assert_eq!(
         bug.intent,
         Some(Intent {
@@ -803,9 +805,15 @@ fn new_game_runs_ai_melee_bug_move_and_attack() {
             dir: Direction::West,
             target: None,
             push: false,
+            move_to: Some(Coord::new(3, 2)),
+            attack: true,
         })
     );
     assert_eq!(state.turn, 1);
+    let outcome = end_ok(&state);
+    let moved = find_unit(&outcome.state, "bug_1");
+    assert_eq!(moved.pos, Coord::new(3, 2));
+    assert_eq!(find_unit(&outcome.state, "mech_a").hp, 1);
 }
 
 #[test]
@@ -832,6 +840,8 @@ fn new_game_ai_pure_order_ties_and_spitter_los() {
             dir: Direction::North,
             target: None,
             push: false,
+            move_to: None,
+            attack: false,
         })
     );
     let bug_a = find_unit(&state, "bug_a");
@@ -845,12 +855,14 @@ fn new_game_ai_pure_order_ties_and_spitter_los() {
             dir: Direction::South,
             target: None,
             push: false,
+            move_to: None,
+            attack: true,
         })
     );
 }
 
 #[test]
-fn new_game_ai_tie_breaks_landing_by_y_then_x_and_direction_north() {
+fn new_game_ai_plans_move_to_best_landing_without_moving() {
     let state = game_full(
         empty_rows(),
         (2, 2),
@@ -860,16 +872,18 @@ fn new_game_ai_tie_breaks_landing_by_y_then_x_and_direction_north() {
         5,
     );
     let bug = find_unit(&state, "bug");
-    assert_eq!(bug.pos, Coord::new(2, 0));
+    assert_eq!(bug.pos, Coord::new(0, 0));
     assert_eq!(
         bug.intent,
         Some(Intent {
             order: 1,
             kind: AttackKind::Melee,
             damage: 1,
-            dir: Direction::North,
+            dir: Direction::South,
             target: None,
             push: false,
+            move_to: Some(Coord::new(2, 0)),
+            attack: false,
         })
     );
 }
@@ -910,13 +924,18 @@ fn new_game_ai_prefers_building_over_mech_and_avoids_friendly_fire() {
             order: 1,
             kind: AttackKind::Melee,
             damage: 1,
-            dir: Direction::North,
+            dir: Direction::South,
             target: None,
             push: false,
+            move_to: None,
+            attack: false,
         })
     );
     let other = find_unit(&friendly_state, "bug_other");
-    assert_eq!(other.intent.as_ref().map(|intent| intent.dir), Some(Direction::North));
+    assert_eq!(
+        other.intent.as_ref().map(|intent| intent.dir),
+        Some(Direction::East)
+    );
     assert_eq!(other.intent.as_ref().map(|intent| intent.order), Some(2));
 }
 
@@ -941,6 +960,8 @@ fn new_game_ai_artillery_bug_targets_sorted_with_push_and_direction() {
             dir: Direction::West,
             target: Some(Coord::new(0, 0)),
             push: true,
+            move_to: None,
+            attack: true,
         })
     );
 }
@@ -965,13 +986,17 @@ fn new_game_ai_webber_uses_melee_and_applies_webbing() {
             dir: Direction::South,
             target: None,
             push: false,
+            move_to: None,
+            attack: true,
         })
     );
+    let outcome = end_ok(&state);
+    let state = &outcome.state;
     assert_eq!(
         state.webbed_by.get("mech_a"),
         Some(&BTreeSet::from(["bug_web".to_string()]))
     );
-    assert!(find_unit(&state, "mech_a").statuses.contains(&UnitStatus::Webbed));
+    assert!(find_unit(state, "mech_a").statuses.contains(&UnitStatus::Webbed));
 }
 
 #[test]
@@ -1067,6 +1092,8 @@ fn legacy_static_preset_priority_and_mixed_ai_order_across_turns() {
             dir: Direction::North,
             target: None,
             push: false,
+            move_to: None,
+            attack: true,
         })
     );
     let ai_unit = find_unit(&state, "bug_ai");
@@ -1079,6 +1106,8 @@ fn legacy_static_preset_priority_and_mixed_ai_order_across_turns() {
             dir: Direction::West,
             target: None,
             push: false,
+            move_to: None,
+            attack: true,
         })
     );
     let ended = end_ok(&state).state;
@@ -1093,6 +1122,8 @@ fn legacy_static_preset_priority_and_mixed_ai_order_across_turns() {
             dir: Direction::North,
             target: None,
             push: false,
+            move_to: None,
+            attack: true,
         })
     );
     assert_eq!(
@@ -1104,6 +1135,8 @@ fn legacy_static_preset_priority_and_mixed_ai_order_across_turns() {
             dir: Direction::West,
             target: None,
             push: false,
+            move_to: None,
+            attack: true,
         })
     );
 }
@@ -1334,6 +1367,8 @@ fn spawn_emerges_with_fields_gets_ai_intent_and_previews_next_batch() {
             dir: Direction::North,
             target: None,
             push: false,
+            move_to: None,
+            attack: false,
         })
     );
     assert_eq!(first_end.state.active_spawns.len(), 1);

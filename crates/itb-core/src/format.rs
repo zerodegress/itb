@@ -203,11 +203,26 @@ fn format_unit_suffixes(unit: &Unit, include_submerged: bool) -> String {
 
 fn describe_intent(state: &GameState, unit: &Unit, intent: &Intent) -> (String, &'static str) {
     let direction = intent.dir;
+    let origin = crate::engine::intent_effective_origin(state, unit, intent);
+    let moved = origin != unit.pos;
+    if !intent.attack {
+        let text = if moved {
+            format!("Move to {} (no attack)", origin)
+        } else {
+            "Hold (no attack)".to_string()
+        };
+        return (text, "SAFE");
+    }
+    let prefix = if moved {
+        format!("Move to {} then ", origin)
+    } else {
+        String::new()
+    };
     match intent.kind {
         AttackKind::Melee => {
-            let target = unit.pos.step(direction);
+            let target = origin.step(direction);
             if !target.in_bounds() {
-                return (format!("{} (off-board)", direction.as_str()), "SAFE");
+                return (format!("{prefix}{} (off-board)", direction.as_str()), "SAFE");
             }
             if let Some(other) = state.units.iter().find(|other| other.pos == target) {
                 let label = if other.is_mech() {
@@ -217,7 +232,7 @@ fn describe_intent(state: &GameState, unit: &Unit, intent: &Intent) -> (String, 
                 } else {
                     "SAFE"
                 };
-                return (format!("{} to {}", direction.as_str(), target), label);
+                return (format!("{prefix}{} to {}", direction.as_str(), target), label);
             }
             let label =
                 if state.terrain[target.x as usize][target.y as usize] == Terrain::Building {
@@ -225,9 +240,9 @@ fn describe_intent(state: &GameState, unit: &Unit, intent: &Intent) -> (String, 
                 } else {
                     "SAFE"
                 };
-            (format!("{} to {}", direction.as_str(), target), label)
+            (format!("{prefix}{} to {}", direction.as_str(), target), label)
         }
-        AttackKind::Projectile => match trace_ray(state, unit.pos, direction, false) {
+        AttackKind::Projectile => match trace_ray(state, origin, direction, false) {
             RayHit::Unit {
                 id, pos, mech, enemy,
             } => {
@@ -239,28 +254,28 @@ fn describe_intent(state: &GameState, unit: &Unit, intent: &Intent) -> (String, 
                     "SAFE"
                 };
                 (
-                    format!("{} hitting {} at {}", direction.as_str(), id, pos),
+                    format!("{prefix}{} hitting {} at {}", direction.as_str(), id, pos),
                     label,
                 )
             }
             RayHit::Building(pos) => (
-                format!("{} hitting Building{}", direction.as_str(), pos),
+                format!("{prefix}{} hitting Building{}", direction.as_str(), pos),
                 "THREAT: BUILDING!",
             ),
             RayHit::Mountain(pos) => (
-                format!("{} blocked by Mountain{}", direction.as_str(), pos),
+                format!("{prefix}{} blocked by Mountain{}", direction.as_str(), pos),
                 "SAFE",
             ),
-            RayHit::Clear => (format!("{} (clear)", direction.as_str()), "SAFE"),
+            RayHit::Clear => (format!("{prefix}{} (clear)", direction.as_str()), "SAFE"),
         },
         AttackKind::Artillery => {
             let Some(target) = intent.target else {
-                return ("Artillery (no target)".to_string(), "SAFE");
+                return (format!("{prefix}Artillery (no target)"), "SAFE");
             };
             if !target.in_bounds() {
-                return ("Artillery target (off-board)".to_string(), "SAFE");
+                return (format!("{prefix}Artillery target (off-board)"), "SAFE");
             }
-            let mut description = format!("Artillery target {target}");
+            let mut description = format!("{prefix}Artillery target {target}");
             if intent.push {
                 description.push_str(" (push)");
             }
