@@ -1715,6 +1715,116 @@
     });
   };
 
+  VoxelBoardScene.prototype.animateEnemyMove = function (mesh, toGx, toGy, playAudio, onDone) {
+    if (!mesh) { if (onDone) onDone(); return; }
+    var startX = mesh.position.x;
+    var startZ = mesh.position.z;
+    var dst = gridToWorld(toGx, toGy);
+    var dist = Math.hypot(dst.x - startX, dst.z - startZ);
+    if (dist < 0.04) { if (onDone) onDone(); return; }
+    var startYaw = mesh.rotation.y;
+    var moveYaw = Math.atan2(dst.x - startX, dst.z - startZ);
+    var pivot = mesh.getObjectByName('bodyPivot');
+    var self = this;
+    var steps = Math.max(1, Math.round(dist / (TILE_SIZE + TILE_GAP) * 1.5));
+    var dur = 0.18 + Math.min(0.24, dist * 0.16);
+    this.addTween(0.08, function (t) {
+      mesh.rotation.y = ease.lerpAngle(startYaw, moveYaw, ease.outCubic(t));
+      if (pivot) pivot.scale.set(1 - 0.06 * t, 1 + 0.08 * t, 1 - 0.06 * t);
+    }, function () {
+      mesh.userData.lastYaw = moveYaw;
+      if (playAudio) playSfx('hop');
+      self.addTween(dur, function (t) {
+        var e = ease.inOutCubic(t);
+        mesh.position.x = startX + (dst.x - startX) * e;
+        mesh.position.z = startZ + (dst.z - startZ) * e;
+        var gait = Math.abs(Math.sin(t * Math.PI * steps * 2));
+        mesh.position.y = gait * 0.05;
+        if (pivot) {
+          pivot.rotation.z = Math.sin(t * Math.PI * steps * 2) * 0.16;
+          pivot.rotation.x = -Math.sin(t * Math.PI) * 0.08;
+          pivot.scale.set(1 - 0.04 * gait, 1 + 0.05 * gait, 1 - 0.04 * gait);
+        }
+      }, function () {
+        mesh.position.set(dst.x, 0, dst.z);
+        mesh.userData.gx = toGx;
+        mesh.userData.gy = toGy;
+        mesh.userData.lastYaw = moveYaw;
+        if (pivot) {
+          pivot.rotation.set(0, 0, 0);
+          pivot.scale.set(1, 1, 1);
+        }
+        self.spawnParticles(dst.x, 0.05, dst.z, 0x94a3b8, 5, 0.9, 0.9, 0.03, 0.06);
+        if (onDone) onDone();
+      });
+    });
+  };
+
+  VoxelBoardScene.prototype.restorePreviewUnits = function (beforeState, actorId, playAudio, restoreYaws, onDone) {
+    var self = this;
+    var units = unitsFromState(beforeState);
+    var pending = 0;
+    var finished = false;
+    var finish = function () {
+      if (finished) return;
+      finished = true;
+      units.forEach(function (unit) {
+        var id = txt(unit.id);
+        var mesh = self.unitMeshes.get(id);
+        if (!mesh) return;
+        var yaw = restoreYaws && restoreYaws[id] !== undefined ? restoreYaws[id] : mesh.rotation.y;
+        mesh.rotation.y = yaw;
+        mesh.userData.lastYaw = yaw;
+      });
+      if (onDone) onDone();
+    };
+    var tickDone = function () {
+      pending -= 1;
+      if (pending <= 0) finish();
+    };
+    units.forEach(function (unit) {
+      var id = txt(unit.id);
+      if (!id) return;
+      var pos = coord(unit.pos);
+      if (!pos) return;
+      var mesh = self.unitMeshes.get(id);
+      var yaw = restoreYaws && restoreYaws[id] !== undefined ? restoreYaws[id] : (isObj(unit.intent) && lookup(DIR_INFO, txt(unit.intent.dir)) ? DIR_INFO[txt(unit.intent.dir)].yaw : 0);
+      if (!mesh) {
+        var kind = unitAssetKind(unit);
+        mesh = createArticulatedUnit(kind);
+        mesh.userData = { id: id, kind: kind, gx: pos.x, gy: pos.y, idlePhase: Math.random() * 6.28, lastYaw: yaw, hp: unit.hp, maxHp: unit.max_hp };
+        var p = gridToWorld(pos.x, pos.y);
+        mesh.position.set(p.x, unit.submerged ? -0.22 : 0, p.z);
+        mesh.rotation.y = yaw;
+        var baseScale = unit.disabled ? 0.76 : 1;
+        mesh.scale.setScalar(0.01);
+        self.unitsGroup.add(mesh);
+        self.unitMeshes.set(id, mesh);
+        self.flashUnit(mesh);
+        self.spawnParticles(p.x, 0.28, p.z, 0x7dd3fc, 10, 1.6, 2.2, 0.04, 0.08);
+        pending += 1;
+        self.addTween(0.3, function (t) {
+          mesh.scale.setScalar(Math.max(0.01, baseScale * ease.outBack(t)));
+        }, function () {
+          mesh.scale.setScalar(baseScale);
+          tickDone();
+        });
+        return;
+      }
+      if (mesh.userData.gx === pos.x && mesh.userData.gy === pos.y) return;
+      pending += 1;
+      var done = function () { tickDone(); };
+      if (id === actorId) {
+        self.animateMoveHop(mesh, pos.x, pos.y, false, done);
+      } else if (unit.side === 'enemy') {
+        self.animateEnemyMove(mesh, pos.x, pos.y, false, done);
+      } else {
+        self.animateKnockbackSlide(mesh, [pos.x, pos.y], done);
+      }
+    });
+    if (pending === 0) finish();
+  };
+
   VoxelBoardScene.prototype.animateVictims = function (victims, playAudio, onDone) {
     var list = asList(victims);
     if (!list.length) { this.schedule(0.08, onDone || noop); return; }
@@ -1756,6 +1866,14 @@
     if (plan.mode === 'sim' || plan.mode === 'act') {
       if (plan.mode === 'act' && !afterState) { this.syncState(displayState); return; }
       this.syncState(beforeState);
+      var simStartYaws = {};
+      if (plan.mode === 'sim') {
+        unitsFromState(beforeState).forEach(function (unit) {
+          var id = txt(unit.id);
+          var mesh = self.unitMeshes.get(id);
+          if (mesh) simStartYaws[id] = mesh.rotation.y;
+        });
+      }
       var actorMesh = plan.actorId ? this.unitMeshes.get(plan.actorId) : null;
       if (!actorMesh) { this.syncState(displayState); return; }
       var previewState = plan.mode === 'sim' && diffHasChanges(plan.diff) ? applyDiffToState(beforeState, plan.diff) : null;
@@ -1763,7 +1881,11 @@
         if (plan.mode === 'sim') {
           if (previewState) {
             self.syncState(previewState);
-            self.schedule(0.55, function () { self.syncState(beforeState); });
+            self.schedule(0.55, function () {
+              self.restorePreviewUnits(beforeState, plan.actorId, playAudio, simStartYaws, function () {
+                self.syncState(beforeState);
+              });
+            });
           } else {
             self.schedule(0.14, function () { self.syncState(beforeState); });
           }
@@ -1821,13 +1943,28 @@
       var shots = asList(plan.shots);
       var index = 0;
       var finishEnd = function () {
-        self.schedule(0.14, function () {
-          if (afterState) self.syncState(afterState);
-          if (plan.win) {
-            self.spawnParticles(0, 0.5, 0, 0x34d399, 26, 3.0, 4.2, 0.06, 0.11);
-            if (playAudio) playSfx('win');
+        var moves = asList(plan.enemyMoves);
+        var moveIndex = 0;
+        var nextMove = function () {
+          if (moveIndex >= moves.length) {
+            self.schedule(0.14, function () {
+              if (afterState) self.syncState(afterState);
+              if (plan.win) {
+                self.spawnParticles(0, 0.5, 0, 0x34d399, 26, 3.0, 4.2, 0.06, 0.11);
+                if (playAudio) playSfx('win');
+              }
+            });
+            return;
           }
-        });
+          var move = moves[moveIndex];
+          moveIndex += 1;
+          var enemyMesh = self.unitMeshes.get(move.unitId);
+          if (!enemyMesh) { nextMove(); return; }
+          self.animateEnemyMove(enemyMesh, move.to.x, move.to.y, playAudio, function () {
+            self.schedule(0.04, nextMove);
+          });
+        };
+        nextMove();
       };
       var nextShot = function () {
         if (index >= shots.length) { finishEnd(); return; }
@@ -2304,8 +2441,23 @@
     });
     return shots;
   }
+  function computeEnemyMoves(beforeState, diff) {
+    var moves = [];
+    asList(diff && diff.displacements).forEach(function (entry) {
+      if (!isObj(entry)) return;
+      var id = txt(entry.unit_id);
+      var from = coord(entry.from);
+      var to = coord(entry.to);
+      if (!id || !from || !to) return;
+      if (from.x === to.x && from.y === to.y) return;
+      var unit = unitById(beforeState, id);
+      if (!unit || unit.side !== 'enemy') return;
+      moves.push({ unitId: id, from: from, to: to });
+    });
+    return moves;
+  }
   function buildPlanForFrame(frame, index) {
-    var plan = { frame: frame, mode: 'plain', displayState: null, beforeState: null, afterState: null, actorId: null, actorKind: null, weapon: null, repair: false, start: null, hit: null, move: null, attack: null, victims: [], shots: [], win: false, diff: null };
+    var plan = { frame: frame, mode: 'plain', displayState: null, beforeState: null, afterState: null, actorId: null, actorKind: null, weapon: null, repair: false, start: null, hit: null, move: null, attack: null, victims: [], shots: [], enemyMoves: [], win: false, diff: null };
     var bi = frame && isInt(frame.board_index) && frame.board_index >= 0 && frame.board_index < boards.length ? frame.board_index : null;
     var displayState = bi !== null && boards[bi] && isObj(boards[bi].state) ? boards[bi].state : null;
     plan.displayState = displayState;
@@ -2363,6 +2515,7 @@
       } else {
         plan.mode = 'end';
         plan.shots = computeEnemyShots(prevState, diff);
+        plan.enemyMoves = computeEnemyMoves(prevState, diff);
         plan.win = txt(payload.outcome) === 'WIN' || txt(displayState.status) === 'WIN';
       }
       return plan;
@@ -3687,11 +3840,14 @@
     markAudioGesture();
     goToFrame(currentFrameIdx, { animate: true, forceAnimate: true, replayCurrent: true });
   }
+  function sceneIsBusy() {
+    var list = viewMode === 'single' ? [sceneBoards[0]] : sceneBoards.slice(0, 4);
+    return list.some(function (board) { return board && (board.activeTweens.length > 0 || board.hitstop > 0); });
+  }
   async function waitForSceneIdle(maxMs) {
     var deadline = performance.now() + maxMs;
     while (performance.now() < deadline) {
-      var busy = sceneBoards.some(function (board) { return board && (board.activeTweens.length > 0 || board.hitstop > 0); });
-      if (!busy) return;
+      if (!sceneIsBusy()) return;
       await wait(60);
     }
   }
@@ -3931,7 +4087,7 @@
     if (isPlaying && !isRecording && frames.length) {
       playAccumulator += rawDt * 1000 * playbackSpeed;
       var hold = frameHoldMs(frames[currentFrameIdx]);
-      if (playAccumulator >= hold) {
+      if (playAccumulator >= hold && !sceneIsBusy()) {
         playAccumulator = 0;
         if (currentFrameIdx < frames.length - 1) goToFrame(currentFrameIdx + 1, { animate: true, forceAnimate: true });
         else setPlaying(false);
