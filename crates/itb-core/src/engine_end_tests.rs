@@ -2524,3 +2524,314 @@ fn enemy_melee_and_projectile_building_hits_decrement_and_destroy_building_hp() 
     assert!(outcome.state.building_hp.is_empty());
     assert_eq!(outcome.state.status, GameStatus::Win);
 }
+
+#[test]
+fn partial_static_intents_resume_ai_on_later_turns() {
+    let mut partial = ai_enemy("bug_partial", 2, (0, 0), "melee_bug", 1, 3);
+    partial["intents"] = json!([{
+        "order": 9,
+        "kind": "melee",
+        "damage": 1,
+        "dir": "north",
+        "attack": false
+    }]);
+    let state = game_full(empty_rows(), (0, 2), (5, 5), vec![partial], 2, 5);
+    let bug = find_unit(&state, "bug_partial");
+    assert_eq!(bug.intent.as_ref().map(|intent| intent.order), Some(9));
+    assert_eq!(bug.intent.as_ref().map(|intent| intent.attack), Some(false));
+    let outcome = end_ok(&state);
+    assert_eq!(outcome.state.turn, 2);
+    let bug = find_unit(&outcome.state, "bug_partial");
+    let intent = bug.intent.as_ref().expect("AI intent resumes on turn 2");
+    assert_eq!(intent.order, 1);
+    assert_eq!(intent.dir, Direction::South);
+    assert_eq!(intent.move_to, Some(Coord::new(0, 1)));
+    assert!(intent.attack);
+    assert_eq!(intent.damage, 1);
+}
+
+#[test]
+fn flying_and_webber_move_ranges_reach_new_tiles() {
+    let mut flying_level = level_value(
+        empty_rows(),
+        (5, 5),
+        (4, 5),
+        vec![ai_enemy("bug_fly", 2, (0, 0), "melee_bug", 1, 4)],
+        1,
+        5,
+    );
+    flying_level["enemies"][0]["traits"] = json!(["Flying"]);
+    let flying_state = game_from_level(flying_level.clone());
+    let flying_bug = find_unit(&flying_state, "bug_fly");
+    let tiles = super::enemy_move_tiles(&flying_state, flying_bug);
+    assert!(tiles.contains(&Coord::new(4, 0)));
+    flying_level["enemies"][0]["move_range"] = json!(3);
+    let old_flying = game_from_level(flying_level);
+    let old_bug = find_unit(&old_flying, "bug_fly");
+    assert!(!super::enemy_move_tiles(&old_flying, old_bug).contains(&Coord::new(4, 0)));
+
+    let mut web_level = level_value(
+        empty_rows(),
+        (5, 5),
+        (4, 5),
+        vec![ai_enemy("bug_web", 2, (0, 0), "webber", 1, 3)],
+        1,
+        5,
+    );
+    let web_state = game_from_level(web_level.clone());
+    let web = find_unit(&web_state, "bug_web");
+    assert!(super::enemy_move_tiles(&web_state, web).contains(&Coord::new(3, 0)));
+    web_level["enemies"][0]["move_range"] = json!(2);
+    let old_web = game_from_level(web_level);
+    let old_web_bug = find_unit(&old_web, "bug_web");
+    assert!(!super::enemy_move_tiles(&old_web, old_web_bug).contains(&Coord::new(3, 0)));
+}
+
+#[test]
+fn leap_enemy_traverses_barriers_and_lands_by_ground_rules() {
+    let mut leap_level = level_value(
+        [".MB...", "W.....", "H.....", "M.....", "B.....", "......"],
+        (1, 1),
+        (5, 5),
+        vec![ai_enemy("bug_leap", 2, (0, 0), "melee_bug", 1, 3)],
+        1,
+        5,
+    );
+    leap_level["enemies"][0]["traits"] = json!(["Leap"]);
+    let state = game_from_level(leap_level);
+    let bug = find_unit(&state, "bug_leap");
+    assert_eq!(
+        super::enemy_move_tiles(&state, bug),
+        vec![
+            Coord::new(0, 0),
+            Coord::new(3, 0),
+            Coord::new(2, 1),
+            Coord::new(1, 2),
+        ]
+    );
+    let mut ground = state.clone();
+    find_unit_mut(&mut ground, "bug_leap")
+        .traits
+        .remove(&UnitTrait::Leap);
+    let ground_bug = find_unit(&ground, "bug_leap");
+    assert_eq!(
+        super::enemy_move_tiles(&ground, ground_bug),
+        vec![Coord::new(0, 0)]
+    );
+}
+
+#[test]
+fn leap_units_keep_ground_fire_and_tidal_semantics() {
+    let mut fire_level = level_value(
+        empty_rows(),
+        (0, 1),
+        (5, 1),
+        vec![enemy(
+            "bug_far",
+            2,
+            (5, 5),
+            json!([intent(1, "melee", 1, "north")]),
+        )],
+        1,
+        5,
+    );
+    fire_level["mechs"] = json!([
+        {"id": "mech_leap", "pos": {"x": 0, "y": 1}, "traits": ["Leap"]},
+        {"id": "mech_fly", "pos": {"x": 5, "y": 1}, "traits": ["Flying"]}
+    ]);
+    fire_level["tile_statuses"] = json!([
+        {"pos": {"x": 1, "y": 1}, "statuses": ["Fire"]},
+        {"pos": {"x": 4, "y": 1}, "statuses": ["Fire"]}
+    ]);
+    let fire_state = game_from_level(fire_level);
+    let leap_moved = act_ok(&fire_state, "mech_leap", Some(Coord::new(1, 1)), None);
+    assert!(find_unit(&leap_moved.state, "mech_leap")
+        .statuses
+        .contains(&UnitStatus::OnFire));
+    let fly_moved = act_ok(&fire_state, "mech_fly", Some(Coord::new(4, 1)), None);
+    assert!(!find_unit(&fly_moved.state, "mech_fly")
+        .statuses
+        .contains(&UnitStatus::OnFire));
+
+    let mut tick_level = level_value(
+        empty_rows(),
+        (1, 1),
+        (4, 1),
+        vec![enemy(
+            "bug_far",
+            2,
+            (5, 5),
+            json!([
+                intent(1, "melee", 1, "north"),
+                intent(1, "melee", 1, "north")
+            ]),
+        )],
+        2,
+        5,
+    );
+    tick_level["mechs"] = json!([
+        {"id": "mech_leap", "pos": {"x": 1, "y": 1}, "traits": ["Leap"]},
+        {"id": "mech_fly", "pos": {"x": 4, "y": 1}, "traits": ["Flying"]}
+    ]);
+    tick_level["tile_statuses"] = json!([
+        {"pos": {"x": 1, "y": 1}, "statuses": ["Fire"]},
+        {"pos": {"x": 4, "y": 1}, "statuses": ["Fire"]}
+    ]);
+    let outcome = end_ok(&game_from_level(tick_level));
+    assert_eq!(outcome.state.status, GameStatus::Playing);
+    assert_eq!(outcome.state.turn, 2);
+    let leap = find_unit(&outcome.state, "mech_leap");
+    assert_eq!(leap.hp, 2);
+    assert!(leap.statuses.contains(&UnitStatus::OnFire));
+    let fly = find_unit(&outcome.state, "mech_fly");
+    assert_eq!(fly.hp, 3);
+    assert!(!fly.statuses.contains(&UnitStatus::OnFire));
+
+    let mut tidal_level = level_value(
+        empty_rows(),
+        (1, 1),
+        (4, 1),
+        vec![
+            {
+                let mut bug = ai_enemy("bug_leap", 2, (2, 1), "melee_bug", 1, 0);
+                bug["traits"] = json!(["Leap"]);
+                bug
+            },
+            enemy(
+                "bug_far",
+                2,
+                (5, 5),
+                json!([
+                    intent(1, "melee", 1, "north"),
+                    intent(1, "melee", 1, "north")
+                ]),
+            ),
+        ],
+        2,
+        5,
+    );
+    tidal_level["mechs"] = json!([
+        {"id": "mech_leap", "pos": {"x": 1, "y": 1}, "traits": ["Leap"]},
+        {"id": "mech_fly", "pos": {"x": 4, "y": 1}, "traits": ["Flying"]}
+    ]);
+    tidal_level["hazards"] = json!([{
+        "kind": "tidal_wave",
+        "turn": 1,
+        "axis": "row",
+        "index": 1
+    }]);
+    let outcome = end_ok(&game_from_level(tidal_level));
+    assert_eq!(outcome.state.status, GameStatus::Playing);
+    assert_eq!(outcome.state.turn, 2);
+    assert!(!has_unit(&outcome.state, "mech_leap"));
+    assert!(!has_unit(&outcome.state, "bug_leap"));
+    let fly = find_unit(&outcome.state, "mech_fly");
+    assert_eq!(fly.pos, Coord::new(4, 1));
+    assert!(!fly.submerged);
+    assert!(outcome.state.tags.contains(&Tag::WaterKill));
+    for x in 0..6 {
+        assert_eq!(outcome.state.terrain[x as usize][1], Terrain::Water);
+    }
+}
+
+#[test]
+fn combat_preview_window_keeps_only_next_spawn_and_current_next_hazard() {
+    let intents = json!([
+        intent(1, "melee", 1, "north"),
+        intent(1, "melee", 1, "north"),
+        intent(1, "melee", 1, "north"),
+        intent(1, "melee", 1, "north")
+    ]);
+    let mut level = level_value(
+        empty_rows(),
+        (0, 5),
+        (5, 5),
+        vec![enemy("bug_far", 2, (5, 0), intents)],
+        4,
+        5,
+    );
+    level["spawn_schedule"] = json!([
+        {"turn": 2, "pos": {"x": 1, "y": 1}},
+        {"turn": 3, "pos": {"x": 2, "y": 2}},
+        {"turn": 4, "pos": {"x": 3, "y": 3}}
+    ]);
+    level["hazards"] = json!([
+        {"kind": "airstrike", "turn": 1, "targets": [{"x": 4, "y": 4}]},
+        {"kind": "airstrike", "turn": 2, "targets": [{"x": 4, "y": 3}]},
+        {"kind": "airstrike", "turn": 3, "targets": [{"x": 4, "y": 2}]},
+        {"kind": "airstrike", "turn": 4, "targets": [{"x": 4, "y": 1}]}
+    ]);
+    let state = game_from_level(level);
+    assert_eq!(state.turn, 1);
+    assert_eq!(
+        state
+            .active_spawns
+            .iter()
+            .map(|spawn| spawn.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["spawn_t2_1_1"]
+    );
+    assert_eq!(
+        state
+            .pending_hazards
+            .iter()
+            .map(HazardEvent::turn)
+            .collect::<Vec<_>>(),
+        vec![1, 2]
+    );
+    let turn2 = end_ok(&state);
+    assert_eq!(turn2.state.turn, 2);
+    assert_eq!(turn2.state.status, GameStatus::Playing);
+    assert_eq!(
+        turn2
+            .state
+            .active_spawns
+            .iter()
+            .map(|spawn| spawn.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["spawn_t3_2_2"]
+    );
+    assert_eq!(
+        turn2
+            .state
+            .pending_hazards
+            .iter()
+            .map(HazardEvent::turn)
+            .collect::<Vec<_>>(),
+        vec![2, 3]
+    );
+    let turn3 = end_ok(&turn2.state);
+    assert_eq!(turn3.state.turn, 3);
+    assert_eq!(turn3.state.status, GameStatus::Playing);
+    assert_eq!(
+        turn3
+            .state
+            .active_spawns
+            .iter()
+            .map(|spawn| spawn.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["spawn_t4_3_3"]
+    );
+    assert_eq!(
+        turn3
+            .state
+            .pending_hazards
+            .iter()
+            .map(HazardEvent::turn)
+            .collect::<Vec<_>>(),
+        vec![3, 4]
+    );
+    let turn4 = end_ok(&turn3.state);
+    assert_eq!(turn4.state.turn, 4);
+    assert_eq!(turn4.state.status, GameStatus::Playing);
+    assert!(turn4.state.active_spawns.is_empty());
+    assert_eq!(
+        turn4
+            .state
+            .pending_hazards
+            .iter()
+            .map(HazardEvent::turn)
+            .collect::<Vec<_>>(),
+        vec![4]
+    );
+}

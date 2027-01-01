@@ -2,9 +2,9 @@ use std::collections::BTreeMap;
 
 use itb_core::{
     apply_act, apply_deploy_with_opening, apply_end, building_threat_count, builtin_level,
-    builtin_level_ids, builtin_levels, new_game, ActRequest, Coord, DeployOutcome, GameState,
-    GameStatus, OpeningSkipReason, OpeningStepOutcome, Tag, Terrain, TileStatus, WeaponKind,
-    OPENING_REPORT_VERSION,
+    builtin_level_ids, builtin_levels, new_game, ActRequest, Coord, DeployOutcome, EnemyKind,
+    GameState, GameStatus, OpeningSkipReason, OpeningStepOutcome, Tag, Terrain, TileStatus,
+    WeaponKind, OPENING_REPORT_VERSION,
 };
 
 fn act_req(unit_id: &str, mv: Option<(i32, i32)>, atk: Option<(i32, i32)>) -> ActRequest {
@@ -587,6 +587,8 @@ fn solve_10_swarm_siege(level: &itb_core::Level) -> GameState {
     assert_eq!(unit(&state, "mech_b").hp, 1);
     assert_eq!(unit(&state, "bug_n1").hp, 1);
     assert_eq!(unit(&state, "bug_spit").pos, Coord::new(1, 0));
+    assert_eq!(unit(&state, "bug_fly").pos, Coord::new(4, 3));
+    assert_eq!(unit(&state, "bug_web").pos, Coord::new(4, 1));
 
     act_step(&mut state, act_req("mech_b", None, Some((2, 0))));
     act_step(&mut state, act_req("mech_a", Some((3, 3)), Some((4, 3))));
@@ -607,6 +609,13 @@ fn solve_10_swarm_siege(level: &itb_core::Level) -> GameState {
     assert_eq!(unit(&state, "mech_b").hp, 1);
     assert_eq!(unit(&state, "mech_c").hp, 3);
     assert!(has_unit(&state, "spawn_t2_1_2"));
+    let web_intent = unit(&state, "bug_web")
+        .intent
+        .as_ref()
+        .expect("bug_web resumes AI on turn 2");
+    assert_eq!(web_intent.order, 3);
+    assert_eq!(web_intent.move_to, Some(Coord::new(4, 4)));
+    assert!(web_intent.attack);
 
     act_step(&mut state, act_req("mech_c", Some((4, 4)), Some((4, 0))));
     act_step(&mut state, repair_req("mech_a", Some((1, 3))));
@@ -621,9 +630,13 @@ fn solve_10_swarm_siege(level: &itb_core::Level) -> GameState {
     assert_eq!(unit(&state, "mech_b").hp, 2);
     assert_eq!(unit(&state, "mech_c").pos, Coord::new(4, 4));
     assert_eq!(unit(&state, "mech_c").hp, 3);
-    assert_eq!(unit(&state, "bug_web").pos, Coord::new(3, 2));
+    assert!(!has_unit(&state, "bug_web"));
+    assert_eq!(unit(&state, "bug_n3").pos, Coord::new(4, 2));
+    assert_eq!(unit(&state, "bug_n3").hp, 1);
+    assert_eq!(unit(&state, "bug_spit").pos, Coord::new(2, 0));
     assert!(has_unit(&state, "spawn_t2_1_2"));
-    assert!(has_unit(&state, "spawn_t3_4_3"));
+    assert!(!has_unit(&state, "spawn_t3_1_3"));
+    assert!(!has_unit(&state, "spawn_t3_4_3"));
 
     act_step(&mut state, repair_req("mech_a", Some((3, 3))));
     act_step(&mut state, act_req("mech_c", Some((5, 5)), Some((5, 2))));
@@ -632,28 +645,32 @@ fn solve_10_swarm_siege(level: &itb_core::Level) -> GameState {
     assert_eq!(state.status, GameStatus::Playing);
     assert_eq!(state.grid_hp, 6);
     assert_eq!(unit(&state, "mech_a").pos, Coord::new(3, 3));
-    assert_eq!(unit(&state, "mech_a").hp, 2);
+    assert_eq!(unit(&state, "mech_a").hp, 1);
+    assert_eq!(unit(&state, "mech_b").pos, Coord::new(3, 5));
+    assert_eq!(unit(&state, "mech_b").hp, 2);
     assert_eq!(unit(&state, "mech_c").pos, Coord::new(5, 5));
     assert_eq!(unit(&state, "mech_c").hp, 2);
     assert!(!has_unit(&state, "bug_web"));
-    assert_eq!(unit(&state, "bug_spit").pos, Coord::new(2, 2));
-    assert_eq!(unit(&state, "bug_spit").hp, 1);
-    assert!(has_unit(&state, "spawn_t3_4_3"));
+    assert!(!has_unit(&state, "bug_n3"));
+    assert_eq!(unit(&state, "bug_spit").pos, Coord::new(3, 0));
+    assert_eq!(unit(&state, "bug_spit").hp, 2);
+    assert!(!has_unit(&state, "spawn_t3_4_3"));
 
-    act_step(&mut state, act_req("mech_a", Some((4, 2)), Some((4, 3))));
-    act_step(&mut state, act_req("mech_b", Some((2, 5)), Some((2, 0))));
+    act_step(&mut state, act_req("mech_a", Some((3, 1)), Some((3, 0))));
+    act_step(&mut state, act_req("mech_b", Some((2, 5)), None));
     act_step(&mut state, repair_req("mech_c", None));
     end_step(&mut state);
     assert_eq!(state.turn, 5);
     assert_eq!(state.status, GameStatus::Playing);
     assert_eq!(state.grid_hp, 6);
-    assert_eq!(unit(&state, "mech_a").pos, Coord::new(4, 2));
-    assert_eq!(unit(&state, "mech_a").hp, 2);
+    assert_eq!(unit(&state, "mech_a").pos, Coord::new(3, 1));
+    assert_eq!(unit(&state, "mech_a").hp, 1);
     assert_eq!(unit(&state, "mech_b").pos, Coord::new(2, 5));
     assert_eq!(unit(&state, "mech_b").hp, 2);
     assert_eq!(unit(&state, "mech_c").pos, Coord::new(5, 5));
     assert_eq!(unit(&state, "mech_c").hp, 3);
     assert!(!has_unit(&state, "bug_spit"));
+    assert!(!has_unit(&state, "bug_n3"));
     assert!(!has_unit(&state, "spawn_t3_4_3"));
     assert!(has_unit(&state, "spawn_t5_0_4"));
     assert!(has_unit(&state, "spawn_t5_2_4"));
@@ -666,7 +683,7 @@ fn solve_10_swarm_siege(level: &itb_core::Level) -> GameState {
     assert_eq!(state.status, GameStatus::Playing);
     assert_eq!(state.grid_hp, 6);
     assert_eq!(unit(&state, "mech_a").pos, Coord::new(3, 0));
-    assert_eq!(unit(&state, "mech_a").hp, 3);
+    assert_eq!(unit(&state, "mech_a").hp, 2);
     assert_eq!(unit(&state, "mech_b").pos, Coord::new(0, 5));
     assert_eq!(unit(&state, "mech_b").hp, 2);
     assert_eq!(unit(&state, "mech_c").pos, Coord::new(5, 5));
@@ -678,6 +695,8 @@ fn solve_10_swarm_siege(level: &itb_core::Level) -> GameState {
     let outcome = end_step(&mut state);
     assert!(outcome.new_tags.contains(&Tag::CleanHands));
     assert_eq!(state.turn, 6);
+    assert_eq!(state.status, GameStatus::Win);
+    assert_eq!(alive_enemies(&state), 0);
     state
 }
 
@@ -1059,7 +1078,55 @@ fn test_level_10_swarm_siege_solution_and_deployment_matters() {
     assert!(effective_opening_count(&alternative) >= 1);
     assert_eq!(alternative.outcome.state.tags, reference.outcome.state.tags);
     assert_eq!(unit(&alternative.outcome.state, "bug_web").hp, 2);
-    assert_eq!(unit(&alternative.outcome.state, "mech_c").hp, 2);
-    assert_eq!(unit(&alternative.outcome.state, "bug_n3").hp, 1);
+    assert_eq!(unit(&alternative.outcome.state, "mech_c").hp, 3);
+    assert_eq!(unit(&alternative.outcome.state, "bug_n3").hp, 2);
     assert_ne!(reference.outcome.state, alternative.outcome.state);
+}
+
+#[test]
+fn test_enemy_tiers_and_level_10_mobility_values() {
+    let tier = |kind: EnemyKind| match kind {
+        EnemyKind::Spitter => 2,
+        EnemyKind::MeleeBug | EnemyKind::ArtilleryBug | EnemyKind::Webber => 3,
+    };
+    for level in builtin_levels().expect("builtin levels load") {
+        for spawn in &level.spawn_schedule {
+            assert_eq!(spawn.move_range, tier(spawn.enemy_kind), "{} spawn", level.id);
+        }
+        for enemy in &level.enemies {
+            let Some(kind) = enemy.enemy_kind else {
+                continue;
+            };
+            if level.id == "10_swarm_siege" && enemy.id == "bug_fly" {
+                assert_eq!(enemy.move_range, 4);
+            } else {
+                assert_eq!(enemy.move_range, tier(kind), "{} {}", level.id, enemy.id);
+            }
+        }
+    }
+    let level = builtin_level("10_swarm_siege").unwrap().unwrap();
+    let bug_fly = level
+        .enemies
+        .iter()
+        .find(|enemy| enemy.id == "bug_fly")
+        .unwrap();
+    assert_eq!(bug_fly.enemy_kind, Some(EnemyKind::MeleeBug));
+    assert_eq!(bug_fly.move_range, 4);
+    assert!(bug_fly.traits.contains(&itb_core::UnitTrait::Flying));
+    assert_eq!(bug_fly.intents.len(), 1);
+    let bug_web = level
+        .enemies
+        .iter()
+        .find(|enemy| enemy.id == "bug_web")
+        .unwrap();
+    assert_eq!(bug_web.enemy_kind, Some(EnemyKind::Webber));
+    assert_eq!(bug_web.move_range, 3);
+    assert_eq!(bug_web.intents.len(), 1);
+    let bug_spit = level
+        .enemies
+        .iter()
+        .find(|enemy| enemy.id == "bug_spit")
+        .unwrap();
+    assert_eq!(bug_spit.enemy_kind, Some(EnemyKind::Spitter));
+    assert_eq!(bug_spit.move_range, 2);
 }

@@ -156,11 +156,19 @@ pub fn new_game(level: &Level) -> Result<GameState, CoreError> {
             .then(left.pos.x.cmp(&right.pos.x))
             .then(left.effective_id().cmp(&right.effective_id()))
     });
-    let active_spawns = spawns_for_turn(&spawn_schedule, 2);
     let mut hazards = level.hazards.clone();
     hazards.sort_by(|left, right| left.turn().cmp(&right.turn()));
-    let pending_hazards = pending_hazards_for(&hazards, 1);
     let deploying = level.deploy_zone.is_some();
+    let active_spawns = if deploying {
+        Vec::new()
+    } else {
+        spawns_for_turn(&spawn_schedule, 2)
+    };
+    let pending_hazards = if deploying {
+        Vec::new()
+    } else {
+        pending_hazards_for(&hazards, 1)
+    };
     let phase = if deploying {
         BattlePhase::Deploying
     } else {
@@ -280,7 +288,7 @@ fn can_traverse_for_mech(state: &GameState, actor: &Unit, pos: Coord) -> bool {
     let Some(terrain) = terrain_at(state, pos) else {
         return false;
     };
-    if actor.traits.contains(&UnitTrait::Flying) {
+    if actor.traits.contains(&UnitTrait::Flying) || actor.traits.contains(&UnitTrait::Leap) {
         return true;
     }
     let passable = matches!(
@@ -1448,10 +1456,9 @@ pub fn apply_deploy_with_opening(
             unit.move_origin = None;
         }
     }
+    next.active_spawns.clear();
+    next.pending_hazards.clear();
     refresh_intents_for_turn(&mut next, 1);
-    next.active_spawns = spawns_for_turn(&next.spawn_schedule, 2);
-    let pending = pending_hazards_for(&next.hazards, 1);
-    next.pending_hazards = pending;
     let state_before_opening = next.clone();
     let placements_report: Vec<OpeningPlacement> = state_before_opening
         .units
@@ -1489,6 +1496,8 @@ pub fn apply_deploy_with_opening(
     let final_status = next.status;
     if final_status == GameStatus::Playing {
         refresh_intents_for_turn(&mut next, 1);
+        next.active_spawns = spawns_for_turn(&next.spawn_schedule, 2);
+        next.pending_hazards = pending_hazards_for(&next.hazards, 1);
     }
     let new_tags = next.tags.difference(&state.tags).cloned().collect();
     let outcome = StepOutcome {
@@ -1626,7 +1635,7 @@ fn enemy_can_traverse(state: &GameState, actor: &Unit, pos: Coord) -> bool {
     let Some(terrain) = terrain_at(state, pos) else {
         return false;
     };
-    if actor.is_flying() {
+    if actor.is_flying() || actor.traits.contains(&UnitTrait::Leap) {
         return true;
     }
     if !terrain.is_standable() {

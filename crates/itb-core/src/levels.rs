@@ -265,12 +265,19 @@ impl Level {
                         enemy.id, self.max_turns
                     )));
                 }
-            } else if enemy.intents.len() != self.max_turns as usize {
+            } else if enemy.intents.len() > self.max_turns as usize {
                 return Err(invalid(format!(
-                    "enemy {} must define exactly {} intents, found {}",
+                    "enemy {} must define at most {} intents, found {}",
                     enemy.id,
                     self.max_turns,
                     enemy.intents.len()
+                )));
+            } else if enemy.intents.len() < self.max_turns as usize
+                && (enemy.enemy_kind.is_none() || enemy.base_damage < 1 || enemy.move_range < 0)
+            {
+                return Err(invalid(format!(
+                    "enemy {} must define exactly {} intents or AI behavior (enemy_kind, base_damage >= 1, move_range >= 0)",
+                    enemy.id, self.max_turns
                 )));
             }
         }
@@ -723,6 +730,23 @@ mod tests {
     }
 
     #[test]
+    fn validate_allows_partial_intents_with_ai_behavior() {
+        let mut level = base_level();
+        level["max_turns"] = json!(2);
+        level["enemies"][0]["enemy_kind"] = json!("melee_bug");
+        level["enemies"][0]["base_damage"] = json!(1);
+        level["enemies"][0]["move_range"] = json!(3);
+        let parsed = parse_level(&level.to_string()).expect("partial intents with AI behavior valid");
+        assert_eq!(parsed.enemies[0].intents.len(), 1);
+        let mut too_many = base_level();
+        too_many["enemies"][0]["intents"] = json!([
+            {"order": 1, "kind": "melee", "damage": 1, "dir": "north"},
+            {"order": 2, "kind": "melee", "damage": 1, "dir": "north"}
+        ]);
+        expect_invalid(&too_many, "must define at most 1 intents");
+    }
+
+    #[test]
     fn validate_allows_orders_to_change_between_turns() {
         let level = json!({
             "id": "test",
@@ -944,7 +968,7 @@ mod tests {
         assert_eq!(effective[0].effective_weapon(), crate::model::WeaponKind::Laser);
         assert_eq!(effective[2].effective_kind(), crate::model::UnitKind::MechB);
         assert_eq!(effective[2].effective_weapon(), crate::model::WeaponKind::Artillery);
-        assert_eq!((effective[2].effective_hp(), effective[2].effective_move_range()), (2, 2));
+        assert_eq!((effective[2].effective_hp(), effective[2].effective_move_range()), (2, 3));
         assert!(effective[2].traits.contains(&crate::model::UnitTrait::Flying));
     }
 

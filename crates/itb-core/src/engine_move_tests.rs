@@ -71,11 +71,16 @@ fn friendly_mech_is_traversable_but_not_a_destination() {
     assert!(!expected_a.contains(&Coord::new(1, 0)));
     let expected_b = vec![
         Coord::new(0, 1),
+        Coord::new(0, 2),
         Coord::new(1, 1),
         Coord::new(1, 2),
+        Coord::new(1, 3),
         Coord::new(2, 0),
         Coord::new(2, 1),
+        Coord::new(2, 2),
         Coord::new(3, 0),
+        Coord::new(3, 1),
+        Coord::new(4, 0),
     ];
     assert_eq!(reachable_tiles(&state, "mech_b").unwrap(), expected_b);
     let err = act(&state, "mech_a", Some(Coord::new(1, 0)), None).unwrap_err();
@@ -1432,8 +1437,9 @@ fn deploy_mixed_static_and_ai_assigns_first_turn_intents_and_preview_spawns() {
     with_spawn["deploy_zone"] = json!([{"x": 0, "y": 0}, {"x": 1, "y": 0}]);
     with_spawn["spawn_schedule"] = json!([{"turn": 2, "pos": {"x": 2, "y": 2}}]);
     let waiting = game_from_level(with_spawn);
-    assert_eq!(waiting.active_spawns.len(), 1);
-    assert_eq!(waiting.active_spawns[0].id, "spawn_t2_2_2");
+    assert_eq!(waiting.phase, BattlePhase::Deploying);
+    assert!(waiting.active_spawns.is_empty());
+    assert!(waiting.pending_hazards.is_empty());
     let deployed = deploy_ok(&waiting, &[("mech_a", (0, 0)), ("mech_b", (1, 0))]);
     assert_eq!(deployed.state.phase, BattlePhase::Combat);
     assert_eq!(deployed.state.active_spawns.len(), 1);
@@ -2391,7 +2397,7 @@ fn new_game_builds_custom_mechs_with_weapons_traits_and_defaults() {
     assert!(puncher.traits.contains(&UnitTrait::Armor));
     let bomber = find_unit(&state, "bomber_b");
     assert_eq!(bomber.kind, crate::model::UnitKind::MechB);
-    assert_eq!((bomber.hp, bomber.max_hp, bomber.move_range), (2, 2, 2));
+    assert_eq!((bomber.hp, bomber.max_hp, bomber.move_range), (2, 2, 3));
     assert_eq!(bomber.effective_weapon(), WeaponKind::Artillery);
     assert_eq!(bomber.weapon, None);
     assert!(bomber.traits.contains(&UnitTrait::Flying));
@@ -3061,12 +3067,11 @@ fn hazards_sort_stably_preview_and_deploy_refreshes_pending_hazards() {
         &state.hazards[2],
         HazardEvent::TidalWave { axis: TideAxis::Column, index: 3, .. }
     ));
-    assert_eq!(
-        state.pending_hazards.iter().map(HazardEvent::turn).collect::<Vec<_>>(),
-        vec![1, 1, 2]
-    );
+    assert!(state.active_spawns.is_empty());
+    assert!(state.pending_hazards.is_empty());
     let deployed = deploy_ok(&state, &[("mech_a", (0, 0)), ("mech_b", (1, 0))]);
     assert_eq!(deployed.state.turn, 1);
+    assert!(deployed.state.active_spawns.is_empty());
     assert_eq!(
         deployed
             .state
@@ -3370,17 +3375,25 @@ fn opening_does_not_resolve_hazards_spawns_or_end_effects() {
     let mut state = game_from_level(level);
     state.illegal_commands = 2;
     let before = state.clone();
+    assert_eq!(before.phase, BattlePhase::Deploying);
+    assert!(before.active_spawns.is_empty());
+    assert!(before.pending_hazards.is_empty());
     let deployed = deploy_with_opening_ok(&state, &[("mech_a", (0, 0)), ("mech_b", (1, 0))]);
     assert_eq!(state, before);
+    assert!(deployed.opening.state_before_opening.active_spawns.is_empty());
+    assert!(deployed.opening.state_before_opening.pending_hazards.is_empty());
+    assert!(deployed.opening.state_after_opening.active_spawns.is_empty());
+    assert!(deployed.opening.state_after_opening.pending_hazards.is_empty());
     let after = &deployed.outcome.state;
     assert_eq!(after.turn, 1);
     assert_eq!(after.phase, BattlePhase::Combat);
     assert_eq!(after.grid_hp, 5);
     assert_eq!(after.illegal_commands, 2);
     assert_eq!(after.hazards, before.hazards);
-    assert_eq!(after.pending_hazards, before.pending_hazards);
+    assert_eq!(after.pending_hazards.len(), 1);
+    assert_eq!(after.pending_hazards[0], before.hazards[0]);
+    assert_eq!(after.pending_hazards[0].turn(), 1);
     assert_eq!(after.spawn_schedule, before.spawn_schedule);
-    assert_eq!(after.active_spawns, before.active_spawns);
     assert_eq!(after.active_spawns.len(), 1);
     assert_eq!(after.active_spawns[0].id, "spawn_t2_2_2");
     assert!(!has_unit(after, "spawn_t2_2_2"));
@@ -3406,14 +3419,38 @@ fn opening_immediate_lose_blocks_actions_and_win_is_deferred() {
         (4, 4),
         (5, 5),
         vec![
-            enemy("bug_a", 2, (0, 1), json!([intent(1, "melee", 5, "north")])),
-            enemy("bug_b", 2, (1, 1), json!([intent(2, "melee", 5, "north")])),
+            enemy(
+                "bug_a",
+                2,
+                (0, 1),
+                json!([
+                    intent(1, "melee", 5, "north"),
+                    intent(1, "melee", 5, "north")
+                ]),
+            ),
+            enemy(
+                "bug_b",
+                2,
+                (1, 1),
+                json!([
+                    intent(2, "melee", 5, "north"),
+                    intent(2, "melee", 5, "north")
+                ]),
+            ),
         ],
-        1,
+        2,
         5,
     );
     loss_level["deploy_zone"] = json!([{"x": 0, "y": 0}, {"x": 1, "y": 0}]);
+    loss_level["spawn_schedule"] = json!([{"turn": 2, "pos": {"x": 4, "y": 4}}]);
+    loss_level["hazards"] = json!([
+        {"kind": "airstrike", "turn": 1, "targets": [{"x": 5, "y": 5}]},
+        {"kind": "airstrike", "turn": 2, "targets": [{"x": 5, "y": 4}]}
+    ]);
     let loss_state = game_from_level(loss_level);
+    assert_eq!(loss_state.phase, BattlePhase::Deploying);
+    assert!(loss_state.active_spawns.is_empty());
+    assert!(loss_state.pending_hazards.is_empty());
     let lost = deploy_with_opening_ok(
         &loss_state,
         &[("mech_a", (0, 0)), ("mech_b", (1, 0))],
@@ -3421,6 +3458,11 @@ fn opening_immediate_lose_blocks_actions_and_win_is_deferred() {
     assert_eq!(lost.opening.final_status, GameStatus::Lose);
     assert_eq!(lost.outcome.state.status, GameStatus::Lose);
     assert_eq!(lost.outcome.state.turn, 1);
+    assert_eq!(lost.opening.state_after_opening, lost.outcome.state);
+    assert!(lost.opening.state_after_opening.active_spawns.is_empty());
+    assert!(lost.opening.state_after_opening.pending_hazards.is_empty());
+    assert!(lost.outcome.state.active_spawns.is_empty());
+    assert!(lost.outcome.state.pending_hazards.is_empty());
     assert_eq!(lost.opening.steps.len(), 2);
     assert!(matches!(
         lost.opening.steps[0].outcome,
@@ -3699,4 +3741,224 @@ fn non_deploy_custom_levels_keep_act_and_end_behavior_without_opening() {
         deploy_with_opening(&state, &[("puncher", (0, 0)), ("tank_b", (1, 0))]),
         Err(CoreError::NotDeploying)
     ));
+}
+
+#[test]
+fn deploying_new_game_has_no_previews_and_deploy_fills_turn_one_window() {
+    let mut level = level_value(
+        empty_rows(),
+        (4, 4),
+        (5, 5),
+        vec![ai_enemy("bug_ai", 2, (3, 3), "melee_bug", 2, 1)],
+        3,
+        5,
+    );
+    level["deploy_zone"] = json!([{"x": 0, "y": 0}, {"x": 1, "y": 0}]);
+    level["spawn_schedule"] = json!([
+        {"turn": 2, "pos": {"x": 2, "y": 2}},
+        {"turn": 3, "pos": {"x": 4, "y": 4}}
+    ]);
+    level["hazards"] = json!([
+        {"kind": "airstrike", "turn": 1, "targets": [{"x": 5, "y": 5}]},
+        {"kind": "airstrike", "turn": 2, "targets": [{"x": 5, "y": 4}]},
+        {"kind": "airstrike", "turn": 3, "targets": [{"x": 5, "y": 3}]}
+    ]);
+    let state = game_from_level(level);
+    assert_eq!(state.phase, BattlePhase::Deploying);
+    assert_eq!(state.turn, 0);
+    assert!(state.active_spawns.is_empty());
+    assert!(state.pending_hazards.is_empty());
+    let deployed = deploy_with_opening_ok(&state, &[("mech_a", (0, 0)), ("mech_b", (1, 0))]);
+    assert_eq!(deployed.opening.final_status, GameStatus::Playing);
+    for snapshot in [
+        &deployed.opening.state_before_opening,
+        &deployed.opening.state_after_opening,
+    ] {
+        assert!(snapshot.active_spawns.is_empty());
+        assert!(snapshot.pending_hazards.is_empty());
+    }
+    let after = &deployed.outcome.state;
+    assert_eq!(after.turn, 1);
+    assert_eq!(after.phase, BattlePhase::Combat);
+    assert_eq!(
+        after
+            .active_spawns
+            .iter()
+            .map(|spawn| spawn.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["spawn_t2_2_2"]
+    );
+    assert_eq!(
+        after
+            .pending_hazards
+            .iter()
+            .map(HazardEvent::turn)
+            .collect::<Vec<_>>(),
+        vec![1, 2]
+    );
+    assert_ne!(&deployed.opening.state_after_opening, after);
+    let before_intent = find_unit(&deployed.opening.state_after_opening, "bug_ai")
+        .intent
+        .clone()
+        .expect("opening intent");
+    let after_intent = find_unit(after, "bug_ai")
+        .intent
+        .clone()
+        .expect("refreshed intent");
+    assert_eq!(before_intent.move_to, Some(Coord::new(3, 2)));
+    assert_eq!(after_intent.move_to, Some(Coord::new(3, 1)));
+    assert_ne!(before_intent, after_intent);
+}
+
+#[test]
+fn leap_mech_traverses_barriers_and_lands_by_ground_rules() {
+    let mut leaper = mech_json("mech_a", (0, 0), "punch");
+    leaper["traits"] = json!(["Leap"]);
+    leaper["move_range"] = json!(3);
+    let state = custom_game(
+        [".MB...", "W.....", "H.....", "M.....", "B.....", "......"],
+        vec![leaper, mech_json("mech_b", (5, 5), "punch")],
+        vec![enemy(
+            "bug_block",
+            2,
+            (1, 1),
+            json!([intent(1, "melee", 1, "north")]),
+        )],
+    );
+    let tiles = reachable_tiles(&state, "mech_a").unwrap();
+    assert!(tiles.contains(&Coord::new(3, 0)));
+    assert!(tiles.contains(&Coord::new(2, 1)));
+    assert!(tiles.contains(&Coord::new(1, 2)));
+    for blocked in [
+        Coord::new(1, 0),
+        Coord::new(2, 0),
+        Coord::new(0, 1),
+        Coord::new(0, 2),
+        Coord::new(0, 3),
+        Coord::new(0, 4),
+        Coord::new(1, 1),
+    ] {
+        assert!(!tiles.contains(&blocked));
+    }
+    let moved = act_ok(&state, "mech_a", Some(Coord::new(3, 0)), None);
+    assert_eq!(find_unit(&moved.state, "mech_a").pos, Coord::new(3, 0));
+    for blocked in [
+        Coord::new(1, 0),
+        Coord::new(2, 0),
+        Coord::new(0, 1),
+        Coord::new(0, 2),
+        Coord::new(0, 3),
+        Coord::new(0, 4),
+    ] {
+        let err = act(&state, "mech_a", Some(blocked), None).unwrap_err();
+        assert!(matches!(err, CoreError::InvalidMove(_)));
+        assert!(err.to_string().contains("not a valid landing tile"));
+    }
+    let occupied = act(&state, "mech_a", Some(Coord::new(1, 1)), None).unwrap_err();
+    assert!(occupied.to_string().contains("occupied by bug_block"));
+
+    let mut submerged_level = level_value(
+        ["......", "W.....", "......", "......", "......", "......"],
+        (0, 0),
+        (5, 5),
+        vec![enemy(
+            "bug_far",
+            2,
+            (5, 0),
+            json!([intent(1, "melee", 1, "north")]),
+        )],
+        1,
+        5,
+    );
+    submerged_level["submerged_mechs"] = json!(true);
+    submerged_level["mechs"] = json!([
+        {"id": "mech_a", "pos": {"x": 0, "y": 0}, "traits": ["Leap"], "move_range": 3},
+        {"id": "mech_b", "pos": {"x": 5, "y": 5}}
+    ]);
+    let submerged_state = game_from_level(submerged_level);
+    let in_water = act_ok(&submerged_state, "mech_a", Some(Coord::new(0, 1)), None);
+    let unit = find_unit(&in_water.state, "mech_a");
+    assert_eq!(unit.pos, Coord::new(0, 1));
+    assert!(unit.submerged);
+    let mut prepared = in_water.state.clone();
+    {
+        let unit = find_unit_mut(&mut prepared, "mech_a");
+        unit.pos = Coord::new(0, 0);
+        unit.move_origin = Some(Coord::new(0, 1));
+        unit.moved = true;
+    }
+    let undone = undo(&prepared, "mech_a").expect("undo into water");
+    let unit = find_unit(&undone.state, "mech_a");
+    assert_eq!(unit.pos, Coord::new(0, 1));
+    assert!(unit.submerged);
+}
+
+#[test]
+fn leap_units_keep_ground_water_chasm_and_collapse_semantics() {
+    for terrain in [
+        ["......", "..W...", "......", "......", "......", "......"],
+        ["......", "..H...", "......", "......", "......", "......"],
+    ] {
+        let state = game(
+            terrain,
+            (0, 1),
+            (5, 5),
+            vec![{
+                let mut bug = enemy(
+                    "bug_leap",
+                    3,
+                    (1, 1),
+                    json!([intent(1, "melee", 1, "north")]),
+                );
+                bug["traits"] = json!(["Leap"]);
+                bug
+            }],
+        );
+        let outcome = act_ok(&state, "mech_a", None, Some(Coord::new(1, 1)));
+        assert!(!has_unit(&outcome.state, "bug_leap"));
+        assert!(outcome.state.tags.contains(&Tag::WaterKill));
+        assert!(outcome.new_tags.contains(&Tag::WaterKill));
+    }
+    let mut cracked = game(
+        empty_rows(),
+        (0, 0),
+        (5, 5),
+        vec![{
+            let mut bug = enemy(
+                "bug_leap",
+                2,
+                (2, 2),
+                json!([intent(1, "melee", 1, "north")]),
+            );
+            bug["traits"] = json!(["Leap"]);
+            bug
+        }],
+    );
+    cracked.terrain[2][2] = Terrain::Cracked;
+    super::collapse_cracked(&mut cracked, Coord::new(2, 2), Some("mech_a"));
+    assert_eq!(cracked.terrain[2][2], Terrain::Chasm);
+    assert!(!has_unit(&cracked, "bug_leap"));
+    assert!(cracked.tags.contains(&Tag::WaterKill));
+
+    let pushed = custom_game(
+        ["......", "..W...", "......", "......", "......", "......"],
+        vec![
+            mech_json("mech_a", (0, 1), "smoke_pulse"),
+            {
+                let mut leaper = mech_json("mech_b", (1, 1), "punch");
+                leaper["traits"] = json!(["Leap"]);
+                leaper
+            },
+        ],
+        vec![enemy(
+            "bug_far",
+            2,
+            (5, 5),
+            json!([intent(1, "melee", 1, "north")]),
+        )],
+    );
+    let outcome = act_ok(&pushed, "mech_a", None, Some(Coord::new(1, 1)));
+    assert!(!has_unit(&outcome.state, "mech_b"));
+    assert!(!outcome.state.tags.contains(&Tag::WaterKill));
+    assert!(outcome.new_tags.is_empty());
 }

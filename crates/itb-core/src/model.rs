@@ -348,6 +348,8 @@ pub enum UnitTrait {
     Flying,
     #[serde(alias = "Armor")]
     Armor,
+    #[serde(alias = "Leap")]
+    Leap,
 }
 
 impl UnitTrait {
@@ -355,6 +357,7 @@ impl UnitTrait {
         match self {
             UnitTrait::Flying => "Flying",
             UnitTrait::Armor => "Armor",
+            UnitTrait::Leap => "Leap",
         }
     }
 }
@@ -904,7 +907,7 @@ impl MechConfig {
         } else {
             match self.effective_kind() {
                 UnitKind::MechA => 3,
-                UnitKind::MechB => 2,
+                UnitKind::MechB => 3,
                 UnitKind::MechC => 3,
                 UnitKind::Enemy => 0,
             }
@@ -1236,12 +1239,18 @@ mod tests {
         for (value, text) in [
             (UnitTrait::Flying, "flying"),
             (UnitTrait::Armor, "armor"),
+            (UnitTrait::Leap, "leap"),
         ] {
             assert_eq!(serde_json::to_value(value).unwrap(), json!(text));
         }
         let flying: UnitTrait = serde_json::from_value(json!("Flying")).unwrap();
         assert_eq!(flying, UnitTrait::Flying);
         assert_eq!(UnitTrait::Flying.as_str(), "Flying");
+        let leap: UnitTrait = serde_json::from_value(json!("Leap")).unwrap();
+        assert_eq!(leap, UnitTrait::Leap);
+        assert_eq!(UnitTrait::Leap.as_str(), "Leap");
+        let lower_leap: UnitTrait = serde_json::from_value(json!("leap")).unwrap();
+        assert_eq!(lower_leap, UnitTrait::Leap);
         for (value, text, label) in [
             (EnemyKind::MeleeBug, "melee_bug", "MeleeBug"),
             (EnemyKind::Spitter, "spitter", "Spitter"),
@@ -1502,7 +1511,7 @@ mod tests {
         assert_eq!(left_b.effective_kind(), UnitKind::MechB);
         assert_eq!(left_b.effective_weapon(), WeaponKind::Artillery);
         assert_eq!(left_b.effective_hp(), 2);
-        assert_eq!(left_b.effective_move_range(), 2);
+        assert_eq!(left_b.effective_move_range(), 3);
         let cannon_c: MechConfig = serde_json::from_value(json!({
             "id": "cannon_c",
             "pos": {"x": 2, "y": 2}
@@ -1553,9 +1562,11 @@ mod tests {
         assert_eq!(legacy_mechs[0].id, "mech_a");
         assert_eq!(legacy_mechs[0].effective_weapon(), WeaponKind::Punch);
         assert_eq!(legacy_mechs[0].pos, Coord::new(0, 0));
+        assert_eq!(legacy_mechs[0].effective_move_range(), 3);
         assert_eq!(legacy_mechs[1].id, "mech_b");
         assert_eq!(legacy_mechs[1].effective_weapon(), WeaponKind::Artillery);
         assert_eq!(legacy_mechs[1].pos, Coord::new(5, 5));
+        assert_eq!(legacy_mechs[1].effective_move_range(), 3);
 
         let custom_level: Level = serde_json::from_value(json!({
             "id": "l",
@@ -1576,6 +1587,32 @@ mod tests {
         assert_eq!(custom_mechs.len(), 2);
         assert_eq!(custom_mechs[0].id, "puncher");
         assert_eq!(custom_mechs[1].effective_weapon(), WeaponKind::Cannon);
+    }
+
+    #[test]
+    fn mech_config_move_range_defaults_to_three_and_keeps_explicit_override() {
+        for (id, kind, expected_kind) in [
+            ("mech_a", "mech_a", UnitKind::MechA),
+            ("mech_b", "mech_b", UnitKind::MechB),
+            ("mech_c", "mech_c", UnitKind::MechC),
+        ] {
+            let config: MechConfig = serde_json::from_value(json!({
+                "id": id,
+                "kind": kind,
+                "pos": {"x": 0, "y": 0}
+            }))
+            .unwrap();
+            assert_eq!(config.effective_kind(), expected_kind);
+            assert_eq!(config.effective_move_range(), 3);
+        }
+        let overridden: MechConfig = serde_json::from_value(json!({
+            "id": "mech_b",
+            "kind": "mech_b",
+            "move_range": 5,
+            "pos": {"x": 0, "y": 0}
+        }))
+        .unwrap();
+        assert_eq!(overridden.effective_move_range(), 5);
     }
 
     #[test]

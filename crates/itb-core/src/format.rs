@@ -135,7 +135,7 @@ fn format_active_burrows_line(state: &GameState) -> Option<String> {
     let burrows = state
         .active_spawns
         .iter()
-        .map(|spawn| format!("{}:{}", spawn.pos, spawn.enemy_kind.as_str()))
+        .map(|spawn| spawn.pos.to_string())
         .collect::<Vec<_>>()
         .join(", ");
     Some(format!("ACTIVE BURROWS: {burrows}"))

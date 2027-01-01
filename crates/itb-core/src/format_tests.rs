@@ -49,7 +49,7 @@ fn format_compact_state_renders_full_layout_exactly() {
         "TERRAIN: Water=(0,0),(1,3),(4,0) | Mountain=(2,1) | Building=(3,2)",
         "MECHS:",
         "- mech_a (Punch, HP=3, Move=3) at (0,1) [ACTED]",
-        "- mech_b (Artillery, HP=1/2, Move=2) at (4,1) [READY]",
+        "- mech_b (Artillery, HP=1/2, Move=3) at (4,1) [READY]",
         "ENEMIES (resolve in order):",
         "1. bug_2 (Projectile, HP=2/3, Dmg=2) at (4,2) -> Intent: West hitting Building(3,2) [THREAT: BUILDING!]",
         "2. bug_1 (Melee, HP=3, Dmg=1) at (0,2) -> Intent: North to (0,1) [THREAT: MECH!]",
@@ -115,7 +115,7 @@ fn format_compact_state_lists_enemy_without_intent_last() {
         "TERRAIN: none",
         "MECHS:",
         "- mech_a (Punch, HP=3, Move=3) at (0,0) [READY]",
-        "- mech_b (Artillery, HP=2, Move=2) at (5,5) [READY]",
+        "- mech_b (Artillery, HP=2, Move=3) at (5,5) [READY]",
         "ENEMIES (resolve in order):",
         "5. bug_1 (Melee, HP=2, Dmg=1) at (0,2) -> Intent: North to (0,1) [SAFE]",
         "0. bug_2 (Melee, HP=2, Dmg=0) at (1,2) -> Intent: none [SAFE]",
@@ -196,7 +196,7 @@ fn format_compact_state_marks_moved_only_and_acted_mechs() {
     );
     assert_eq!(
         lines[4],
-        "- mech_b (Artillery, HP=2, Move=2) at (5,5) [READY]"
+        "- mech_b (Artillery, HP=2, Move=3) at (5,5) [READY]"
     );
     assert!(text.ends_with("[event_seq=3]"));
     find_unit_mut(&mut state, "mech_a").acted = true;
@@ -309,11 +309,11 @@ fn format_compact_state_renders_phase_four_lines_and_unit_suffixes() {
         "TERRAIN: Water=(0,0) | Mountain=(2,0) | Building=(1,0),(1,2) | Forest=(3,0) | Cracked=(4,0) | CrackedMountain=(5,0) | Chasm=(0,1)",
         "BUILDINGS_HP: (1,0)=2",
         "TILE STATUS: Smoke=(2,2),(5,3) | Fire=(5,3) | Acid=(4,3)",
-        "ACTIVE BURROWS: (0,4):MeleeBug, (4,5):Spitter",
+        "ACTIVE BURROWS: (0,4), (4,5)",
         "HAZARD PREVIEW: turn 1 TidalWave[Column 2]; turn 1 TidalWave[Row 4]; turn 1 Airstrike[(2,2), (3,2)] Dmg=1 LETHAL; turn 2 Airstrike[(0,1), (1,1)] Dmg=2",
         "MECHS:",
         "- mech_a (Punch, HP=3, Move=3) at (0,3) [ACTED] [SUBMERGED] [Traits: Flying,Armor] [Status: SHIELD,FROZEN,ON_FIRE,ACID,WEBBED]",
-        "- mech_b (Artillery, HP=2, Move=2) at (5,5) [MOVED]",
+        "- mech_b (Artillery, HP=2, Move=3) at (5,5) [MOVED]",
         "ENEMIES (resolve in order):",
         "1. bug_art (Artillery, HP=2, Dmg=1) at (4,4) EnemyKind=ArtilleryBug -> Intent: Artillery target (1,0) [THREAT: BUILDING!] [Traits: Flying,Armor] [Status: SHIELD,ON_FIRE,ACID]",
         "[event_seq=12]",
@@ -354,7 +354,7 @@ fn format_compact_state_renders_deploying_phase_and_marker_priority() {
         "DEPLOY ZONE: (0,0), (1,0)",
         "MECHS:",
         "- mech_a (Punch, HP=3, Move=3) at (2,4) [DEPLOYING]",
-        "- mech_b (Artillery, HP=0/2, Move=2) at (4,4) [DISABLED]",
+        "- mech_b (Artillery, HP=0/2, Move=3) at (4,4) [DISABLED]",
         "ENEMIES (resolve in order):",
         "0. bug_1 (Melee, HP=2, Dmg=0) at (5,5) EnemyKind=MeleeBug -> Intent: none [SAFE]",
         "[event_seq=4]",
@@ -439,4 +439,42 @@ fn format_compact_state_describes_artillery_targets_and_labels() {
     find_unit_mut(&mut state, "bug_art").intent = Some(make_intent(None, true));
     let text = format_compact_state(&state, 1);
     assert!(text.contains("Intent: Artillery (no target) [SAFE]"));
+}
+
+#[test]
+fn format_compact_state_active_burrows_lists_coordinates_only() {
+    let mut level = level_value(
+        empty_rows(),
+        (0, 0),
+        (5, 5),
+        vec![enemy(
+            "bug_1",
+            2,
+            (4, 4),
+            json!([
+                intent(1, "melee", 1, "north"),
+                intent(1, "melee", 1, "north")
+            ]),
+        )],
+        2,
+        5,
+    );
+    level["spawn_schedule"] = json!([
+        {"turn": 2, "pos": {"x": 4, "y": 5}, "enemy_kind": "spitter"},
+        {"turn": 2, "pos": {"x": 0, "y": 4}},
+        {"turn": 2, "pos": {"x": 2, "y": 3}, "enemy_kind": "webber"},
+        {"turn": 2, "pos": {"x": 3, "y": 2}, "enemy_kind": "artillery_bug"}
+    ]);
+    let state = game_from_level(level);
+    assert_eq!(state.active_spawns.len(), 4);
+    let text = format_compact_state(&state, 1);
+    let line = text
+        .lines()
+        .find(|line| line.starts_with("ACTIVE BURROWS:"))
+        .expect("active burrows line");
+    assert_eq!(line, "ACTIVE BURROWS: (3,2), (2,3), (0,4), (4,5)");
+    for kind in ["MeleeBug", "Spitter", "ArtilleryBug", "Webber"] {
+        assert!(!line.contains(kind));
+        assert!(!text.contains(kind));
+    }
 }
