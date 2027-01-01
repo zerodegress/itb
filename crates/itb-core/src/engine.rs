@@ -1,10 +1,11 @@
 use crate::format::format_coords;
 use crate::model::{
-    ActRequest, AttackKind, BattlePhase, Coord, CoreError, DeployOutcome, Direction, EnemyKind,
-    GameState, GameStatus, HazardEvent, Intent, Level, OpeningEnemy, OpeningPlacement,
-    OpeningReport, OpeningSkipReason, OpeningStep, OpeningStepOutcome, PendingSpawn, Side,
-    SpawnConfig, StepOutcome, Tag, Terrain, TileStatus, Unit, UnitKind, UnitStatus, UnitTrait,
-    WeaponKind, BOARD_SIZE, OPENING_REPORT_VERSION,
+    ActRequest, AttackKind, BattlePhase, Coord, CoreError, DeployOutcome, Direction, EndEnemyOutcome,
+    EndOutcome, EndResolution, EndSpawnOutcome, EndStep, EnemyKind, GameState, GameStatus,
+    HazardEvent, Intent, Level, OpeningEnemy, OpeningPlacement, OpeningReport, OpeningSkipReason,
+    OpeningStep, OpeningStepOutcome, PendingSpawn, Side, SpawnConfig, SpawnSkipReason, StepOutcome,
+    Tag, Terrain, TileStatus, Unit, UnitKind, UnitStatus, UnitTrait, WeaponKind, BOARD_SIZE,
+    END_RESOLUTION_VERSION, OPENING_REPORT_VERSION,
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -2445,6 +2446,10 @@ where
 }
 
 pub fn apply_end(state: &GameState) -> Result<StepOutcome, CoreError> {
+    apply_end_with_resolution(state).map(|end| end.outcome)
+}
+
+pub fn apply_end_with_resolution(state: &GameState) -> Result<EndOutcome, CoreError> {
     if state.status.is_terminal() {
         return Err(CoreError::GameOver(state.status));
     }
@@ -2452,6 +2457,7 @@ pub fn apply_end(state: &GameState) -> Result<StepOutcome, CoreError> {
         return Err(CoreError::DeploymentRequired);
     }
     let mut next = state.clone();
+    let mut steps = Vec::new();
     let current_turn = next.turn;
     let current_hazards: Vec<HazardEvent> = next
         .hazards
@@ -2461,8 +2467,29 @@ pub fn apply_end(state: &GameState) -> Result<StepOutcome, CoreError> {
         .collect();
     for hazard in &current_hazards {
         resolve_hazard(&mut next, hazard);
+        steps.push(EndStep::Hazard {
+            hazard: hazard.clone(),
+            state_after: next.clone(),
+        });
     }
-    execute_enemy_phase(&mut next, |_, _, _| {});
+    execute_enemy_phase(&mut next, |actor_id, after_state, activation| {
+        let (intent, outcome) = match activation {
+            EnemyActivation::Resolved { intent } => (
+                Some(intent),
+                EndEnemyOutcome::Resolved {
+                    state_after: after_state.clone(),
+                },
+            ),
+            EnemyActivation::Skipped { reason, intent } => {
+                (intent, EndEnemyOutcome::Skipped { reason })
+            }
+        };
+        steps.push(EndStep::Enemy {
+            actor_id: actor_id.to_string(),
+            intent,
+            outcome,
+        });
+    });
     let any_active_mech = next.units.iter().any(|unit| unit.is_active_mech());
     let any_alive_enemy = next.units.iter().any(|unit| unit.is_active_enemy());
     let future_spawn = !next.active_spawns.is_empty()
@@ -2494,9 +2521,16 @@ pub fn apply_end(state: &GameState) -> Result<StepOutcome, CoreError> {
                 Some(Terrain::Plain | Terrain::Forest | Terrain::Cracked)
             );
             if !standable {
+                steps.push(EndStep::Spawn {
+                    spawn: spawn.clone(),
+                    outcome: EndSpawnOutcome::Skipped {
+                        reason: SpawnSkipReason::NotStandable,
+                    },
+                });
                 continue;
             }
             if let Some(occupant_id) = unit_id_at(&next, spawn.pos) {
+                let occupant_id = occupant_id.to_string();
                 let occupant_is_mech = next
                     .units
                     .iter()
@@ -2513,6 +2547,13 @@ pub fn apply_end(state: &GameState) -> Result<StepOutcome, CoreError> {
                     DamageSource::SpawnBlock,
                     None,
                 );
+                steps.push(EndStep::Spawn {
+                    spawn: spawn.clone(),
+                    outcome: EndSpawnOutcome::Blocked {
+                        occupant_id,
+                        state_after: next.clone(),
+                    },
+                });
                 continue;
             }
             next.units.push(Unit {
@@ -2535,6 +2576,12 @@ pub fn apply_end(state: &GameState) -> Result<StepOutcome, CoreError> {
                 submerged: false,
                 disabled: false,
             });
+            steps.push(EndStep::Spawn {
+                spawn: spawn.clone(),
+                outcome: EndSpawnOutcome::Spawned {
+                    state_after: next.clone(),
+                },
+            });
         }
         let fire_indices: Vec<usize> = next
             .units
@@ -2552,8 +2599,8 @@ pub fn apply_end(state: &GameState) -> Result<StepOutcome, CoreError> {
             })
             .map(|(index, _)| index)
             .collect();
-        for index in fire_indices {
-            next.units[index].statuses.insert(UnitStatus::OnFire);
+        for index in &fire_indices {
+            next.units[*index].statuses.insert(UnitStatus::OnFire);
         }
         let burning_ids: Vec<String> = next
             .units
@@ -2567,6 +2614,11 @@ pub fn apply_end(state: &GameState) -> Result<StepOutcome, CoreError> {
             if unit_index(&next, &id).is_some() {
                 apply_damage(&mut next, &id, 1, DamageSource::Fire, None);
             }
+        }
+        if !fire_indices.is_empty() {
+            steps.push(EndStep::Burn {
+                state_after: next.clone(),
+            });
         }
         reconcile_webbing(&mut next);
         let new_turn = next.turn;
@@ -2585,9 +2637,15 @@ pub fn apply_end(state: &GameState) -> Result<StepOutcome, CoreError> {
     }
     reconcile_webbing(&mut next);
     let new_tags = next.tags.difference(&state.tags).cloned().collect();
-    Ok(StepOutcome {
-        state: next,
-        new_tags,
+    Ok(EndOutcome {
+        outcome: StepOutcome {
+            state: next,
+            new_tags,
+        },
+        resolution: EndResolution {
+            version: END_RESOLUTION_VERSION,
+            steps,
+        },
     })
 }
 

@@ -961,6 +961,62 @@ pub struct StepOutcome {
 }
 
 pub const OPENING_REPORT_VERSION: u32 = 1;
+pub const END_RESOLUTION_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum EndEnemyOutcome {
+    Resolved { state_after: GameState },
+    Skipped { reason: OpeningSkipReason },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpawnSkipReason {
+    NotStandable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum EndSpawnOutcome {
+    Spawned { state_after: GameState },
+    Blocked {
+        occupant_id: String,
+        state_after: GameState,
+    },
+    Skipped { reason: SpawnSkipReason },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum EndStep {
+    Hazard {
+        hazard: HazardEvent,
+        state_after: GameState,
+    },
+    Enemy {
+        actor_id: String,
+        intent: Option<Intent>,
+        outcome: EndEnemyOutcome,
+    },
+    Spawn {
+        spawn: PendingSpawn,
+        outcome: EndSpawnOutcome,
+    },
+    Burn { state_after: GameState },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EndResolution {
+    pub version: u32,
+    pub steps: Vec<EndStep>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EndOutcome {
+    pub outcome: StepOutcome,
+    pub resolution: EndResolution,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OpeningEnemy {

@@ -17,6 +17,19 @@ fn test_state() -> (Arc<AppState>, tempfile::TempDir) {
     (state, directory)
 }
 
+fn test_state_with_level(level_json: &str) -> (Arc<AppState>, tempfile::TempDir) {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let mut levels = load_level_catalog(None).expect("builtin levels load");
+    let level = itb_core::parse_level(level_json).expect("custom test level parses");
+    levels.insert(level.id.clone(), level);
+    let state = Arc::new(AppState {
+        data_dir: directory.path().to_path_buf(),
+        levels,
+        sessions: Mutex::new(HashMap::new()),
+    });
+    (state, directory)
+}
+
 async fn send(
     router: &Router,
     method: Method,
@@ -424,6 +437,12 @@ async fn act_end_score_and_terminal() {
     assert_eq!(value["tags"], json!(["CLEAN_HANDS"]));
     assert_eq!(value["diff"]["tags"], json!(["CLEAN_HANDS"]));
     assert_eq!(value["state"]["status"], json!("WIN"));
+    assert_eq!(value["resolution"]["version"], json!(1));
+    assert_eq!(value["resolution"]["steps"], json!([]));
+    assert_state_sanitized(
+        &value["resolution"]["state_before_resolution"],
+        "end resolution before state",
+    );
     let text = value["text"].as_str().expect("text");
     assert!(text.starts_with("END"));
     assert!(text.contains("TAGS: CLEAN_HANDS"));
@@ -444,6 +463,7 @@ async fn act_end_score_and_terminal() {
     assert_eq!(events[1]["payload"]["outcome"], json!("WIN"));
     assert_eq!(events[1]["payload"]["new_tags"], json!(["CLEAN_HANDS"]));
     assert_eq!(events[1]["board_snapshot"]["status"], json!("WIN"));
+    assert_eq!(events[1]["payload"]["resolution"], value["resolution"]);
 
     let (status, score) = send(
         &router,
@@ -504,6 +524,116 @@ async fn act_end_score_and_terminal() {
 
     let events = read_events(&directory, &session_id);
     assert_eq!(events.len(), 2);
+}
+
+#[tokio::test]
+async fn end_response_and_event_report_authoritative_steps() {
+    let (state, directory) = test_state_with_level(END_RESOLUTION_LEVEL);
+    let router = build_router(state);
+    let (session_id, token) = create_session(&router, "test_end_resolution").await;
+    let headers = auth(&session_id, &token);
+    let (status, before) = send(&router, Method::GET, "/api/v1/status", &headers, "").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_state_sanitized(&before["state"], "end resolution before status");
+
+    let (status, value) = send(&router, Method::POST, "/api/v1/end", &headers, "").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(value["ok"], json!(true));
+    assert_eq!(value["event_seq"], json!(1));
+    let resolution = &value["resolution"];
+    assert_eq!(resolution["version"], json!(1));
+    assert_eq!(resolution["state_before_resolution"], before["state"]);
+    assert_state_sanitized(
+        &resolution["state_before_resolution"],
+        "end resolution before resolution",
+    );
+    let steps = resolution["steps"].as_array().expect("resolution steps");
+    assert_eq!(steps.len(), 5, "{steps:#?}");
+    for (index, step) in steps.iter().enumerate() {
+        let expected_kind = match index {
+            0 => "hazard",
+            1 => "enemy",
+            2 | 3 | 4 => "spawn",
+            _ => unreachable!(),
+        };
+        assert_eq!(step["kind"], json!(expected_kind), "step {index}");
+        assert!(step["diff"].is_object(), "step {index} needs a diff");
+        assert_state_sanitized(
+            &step["state_after"],
+            &format!("end resolution step {index} state_after"),
+        );
+    }
+
+    let hazard = &steps[0];
+    assert_eq!(hazard["result"], json!("resolved"));
+    assert_eq!(hazard["hazard"]["kind"], json!("airstrike"));
+    assert_eq!(hazard["diff"]["deaths"][0]["unit_id"], json!("bug_dead"));
+    assert_eq!(hazard["diff"]["damage"][0]["unit_id"], json!("bug_dead"));
+    assert_eq!(hazard["diff"]["damage"][0]["damage"], json!(1));
+    assert!(hazard["state_after"]["units"]
+        .as_array()
+        .expect("units")
+        .iter()
+        .all(|unit| unit["id"] != "bug_dead"));
+
+    let enemy = &steps[1];
+    assert_eq!(enemy["actor_id"], json!("bug_spit"));
+    assert_eq!(enemy["result"], json!("resolved"));
+    assert_eq!(enemy["intent"]["kind"], json!("projectile"));
+    assert_eq!(enemy["diff"]["damage"][0]["unit_id"], json!("mech_a"));
+    assert_eq!(enemy["diff"]["damage"][0]["damage"], json!(1));
+    assert_eq!(state_unit(&enemy["state_after"], "mech_a")["hp"], json!(2));
+    assert_eq!(state_unit(&enemy["state_after"], "bug_spit")["hp"], json!(2));
+
+    let blocked_enemy = &steps[2];
+    assert_eq!(blocked_enemy["unit_id"], json!("spawn_t2_0_3"));
+    assert_eq!(blocked_enemy["pos"], json!({"x": 0, "y": 3}));
+    assert_eq!(blocked_enemy["result"], json!("blocked"));
+    assert_eq!(blocked_enemy["occupant_id"], json!("bug_spit"));
+    assert_eq!(blocked_enemy["diff"]["damage"][0]["unit_id"], json!("bug_spit"));
+    assert_eq!(blocked_enemy["diff"]["damage"][0]["hp_before"], json!(2));
+    assert_eq!(blocked_enemy["diff"]["damage"][0]["hp_after"], json!(1));
+    assert_eq!(blocked_enemy["diff"]["deaths"], json!([]));
+    assert_eq!(state_unit(&blocked_enemy["state_after"], "bug_spit")["hp"], json!(1));
+    assert!(blocked_enemy["state_after"]["units"]
+        .as_array()
+        .expect("units")
+        .iter()
+        .all(|unit| unit["id"] != "spawn_t2_0_3"));
+
+    let spawned = &steps[3];
+    assert_eq!(spawned["unit_id"], json!("spawn_t2_0_5"));
+    assert_eq!(spawned["result"], json!("spawned"));
+    assert_eq!(spawned["enemy_kind"], json!("melee_bug"));
+    assert_eq!(spawned["diff"]["spawned_units"][0]["unit_id"], json!("spawn_t2_0_5"));
+    assert_eq!(state_unit(&spawned["state_after"], "spawn_t2_0_5")["pos"], json!({"x": 0, "y": 5}));
+    assert_eq!(state_unit(&spawned["state_after"], "spawn_t2_0_5")["intent"], Value::Null);
+
+    let blocked_mech = &steps[4];
+    assert_eq!(blocked_mech["unit_id"], json!("spawn_t2_5_5"));
+    assert_eq!(blocked_mech["result"], json!("blocked"));
+    assert_eq!(blocked_mech["occupant_id"], json!("mech_b"));
+    assert_eq!(blocked_mech["diff"]["damage"][0]["unit_id"], json!("mech_b"));
+    assert_eq!(state_unit(&blocked_mech["state_after"], "mech_b")["hp"], json!(1));
+    assert!(blocked_mech["diff"]["tags"].is_array());
+
+    assert_eq!(value["state"]["turn"], json!(2));
+    assert_eq!(value["state"]["status"], json!("PLAYING"));
+    assert!(value["new_tags"].as_array().expect("tags").contains(&json!("SPAWN_BLOCK")));
+    let spawned_final = state_unit(&value["state"], "spawn_t2_0_5");
+    assert!(spawned_final["intent"].is_object());
+    assert!(value["state"]["active_spawns"]
+        .as_array()
+        .expect("active spawns")
+        .iter()
+        .all(|spawn| spawn.as_object().expect("spawn").len() == 2));
+
+    let events = read_events(&directory, &session_id);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["event_type"], json!("end"));
+    assert_eq!(events[0]["payload"]["resolution"], value["resolution"]);
+    assert_eq!(events[0]["payload"]["outcome"], json!("PLAYING"));
+    assert_eq!(events[0]["board_snapshot"], value["state"]);
 }
 
 #[tokio::test]
@@ -964,6 +1094,46 @@ const DEPLOY_LEVEL: &str = r#"{
     }
   ],
   "deploy_zone": [{"x": 1, "y": 1}, {"x": 2, "y": 1}, {"x": 3, "y": 1}]
+}"#;
+
+const END_RESOLUTION_LEVEL: &str = r#"{
+  "id": "test_end_resolution",
+  "name": "End Resolution Test",
+  "max_turns": 2,
+  "grid_hp": 5,
+  "terrain": ["......", "......", "......", "......", "......", "......"],
+  "mech_a": {"x": 3, "y": 3},
+  "mech_b": {"x": 5, "y": 5},
+  "enemies": [
+    {
+      "id": "bug_dead",
+      "hp": 1,
+      "pos": {"x": 1, "y": 1},
+      "intents": [
+        {"order": 1, "kind": "melee", "damage": 1, "dir": "east"},
+        {"order": 1, "kind": "melee", "damage": 1, "dir": "east"}
+      ]
+    },
+    {
+      "id": "bug_spit",
+      "hp": 2,
+      "pos": {"x": 0, "y": 3},
+      "intents": [
+        {"order": 2, "kind": "projectile", "damage": 1, "dir": "east"},
+        {"order": 2, "kind": "projectile", "damage": 1, "dir": "east"}
+      ]
+    }
+  ],
+  "hazards": [{
+    "kind": "airstrike",
+    "turn": 1,
+    "targets": [{"x": 1, "y": 1}]
+  }],
+  "spawn_schedule": [
+    {"turn": 2, "pos": {"x": 0, "y": 3}},
+    {"turn": 2, "pos": {"x": 5, "y": 5}},
+    {"turn": 2, "pos": {"x": 0, "y": 5}}
+  ]
 }"#;
 
 const OPENING_LEVEL: &str = r#"{

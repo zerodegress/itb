@@ -1,6 +1,7 @@
 use crate::model::{
-    AttackKind, Coord, Direction, GameStatus, HazardEvent, Intent, Tag, Terrain, TideAxis,
-    TileStatus, UnitStatus, UnitTrait,
+    AttackKind, Coord, Direction, EndEnemyOutcome, EndSpawnOutcome, EndStep, GameStatus,
+    HazardEvent, Intent, OpeningSkipReason, SpawnSkipReason, Tag, Terrain, TideAxis, TileStatus,
+    UnitStatus, UnitTrait,
 };
 use crate::test_support::*;
 use serde_json::json;
@@ -2360,6 +2361,209 @@ fn hazard_kills_enemy_before_attack_and_lethal_removes_all_mechs_for_lose() {
     assert!(has_unit(&outcome.state, "bug_1"));
     assert!(!outcome.state.tags.contains(&Tag::CleanHands));
     assert!(!outcome.state.tags.contains(&Tag::WaterKill));
+}
+
+#[test]
+fn end_resolution_reports_hazard_enemy_and_spawn_steps_in_order() {
+    let mut level = level_value(
+        empty_rows(),
+        (3, 3),
+        (5, 5),
+        vec![
+            enemy(
+                "bug_dead",
+                1,
+                (1, 1),
+                json!([
+                    intent(1, "melee", 1, "east"),
+                    intent(1, "melee", 1, "east")
+                ]),
+            ),
+            enemy(
+                "bug_spit",
+                2,
+                (0, 3),
+                json!([
+                    intent(2, "projectile", 1, "east"),
+                    intent(2, "projectile", 1, "east")
+                ]),
+            ),
+        ],
+        2,
+        5,
+    );
+    level["hazards"] = json!([{
+        "kind": "airstrike",
+        "turn": 1,
+        "targets": [{"x": 1, "y": 1}]
+    }]);
+    level["spawn_schedule"] = json!([
+        {"turn": 2, "pos": {"x": 0, "y": 3}},
+        {"turn": 2, "pos": {"x": 5, "y": 5}},
+        {"turn": 2, "pos": {"x": 0, "y": 5}}
+    ]);
+    let state = game_from_level(level);
+
+    let detailed = super::apply_end_with_resolution(&state).expect("detailed end should succeed");
+    let legacy = end_ok(&state);
+    assert_eq!(detailed.outcome, legacy);
+    assert_eq!(detailed.resolution.version, crate::model::END_RESOLUTION_VERSION);
+    let steps = &detailed.resolution.steps;
+    assert_eq!(steps.len(), 5, "{steps:#?}");
+
+    match &steps[0] {
+        EndStep::Hazard { hazard, state_after } => {
+            assert_eq!(hazard.turn(), 1);
+            assert!(!has_unit(state_after, "bug_dead"));
+            assert_eq!(find_unit(state_after, "mech_a").hp, 3);
+            assert_eq!(state_after.turn, 1);
+        }
+        other => panic!("expected hazard step, got {other:?}"),
+    }
+    match &steps[1] {
+        EndStep::Enemy {
+            actor_id,
+            outcome: EndEnemyOutcome::Resolved { state_after },
+            ..
+        } => {
+            assert_eq!(actor_id, "bug_spit");
+            assert_eq!(find_unit(state_after, "mech_a").hp, 2);
+            assert_eq!(find_unit(state_after, "bug_spit").hp, 2);
+            assert!(!has_unit(state_after, "bug_dead"));
+        }
+        other => panic!("expected resolved enemy step, got {other:?}"),
+    }
+    match &steps[2] {
+        EndStep::Spawn {
+            spawn,
+            outcome: EndSpawnOutcome::Blocked { occupant_id, state_after },
+        } => {
+            assert_eq!(spawn.id, "spawn_t2_0_3");
+            assert_eq!(occupant_id, "bug_spit");
+            assert_eq!(find_unit(state_after, "bug_spit").hp, 1);
+        }
+        other => panic!("expected blocked enemy-occupant spawn, got {other:?}"),
+    }
+    match &steps[3] {
+        EndStep::Spawn {
+            spawn,
+            outcome: EndSpawnOutcome::Spawned { state_after },
+        } => {
+            assert_eq!(spawn.id, "spawn_t2_0_5");
+            let spawned = find_unit(state_after, "spawn_t2_0_5");
+            assert_eq!(spawned.pos, Coord::new(0, 5));
+            assert_eq!(spawned.intent, None);
+        }
+        other => panic!("expected spawned step, got {other:?}"),
+    }
+    match &steps[4] {
+        EndStep::Spawn {
+            spawn,
+            outcome: EndSpawnOutcome::Blocked { occupant_id, state_after },
+        } => {
+            assert_eq!(spawn.id, "spawn_t2_5_5");
+            assert_eq!(occupant_id, "mech_b");
+            assert_eq!(find_unit(state_after, "mech_b").hp, 1);
+        }
+        other => panic!("expected blocked mech-occupant spawn, got {other:?}"),
+    }
+    assert!(find_unit(&detailed.outcome.state, "spawn_t2_0_5")
+        .intent
+        .is_some());
+    assert!(!has_unit(&detailed.outcome.state, "bug_dead"));
+    assert_eq!(detailed.outcome.state.turn, 2);
+    assert!(detailed.outcome.state.tags.contains(&Tag::SpawnBlock));
+    assert_eq!(detailed.outcome.new_tags, vec![Tag::SpawnBlock]);
+    assert!(has_unit(&state, "bug_dead"));
+}
+
+#[test]
+fn end_resolution_reports_skipped_enemy_reason_and_intent() {
+    let level = level_value(
+        empty_rows(),
+        (0, 0),
+        (5, 5),
+        vec![enemy(
+            "bug_frozen",
+            2,
+            (2, 2),
+            json!([
+                intent(1, "melee", 1, "east"),
+                intent(1, "melee", 1, "east")
+            ]),
+        )],
+        2,
+        5,
+    );
+    let mut state = game_from_level(level);
+    find_unit_mut(&mut state, "bug_frozen")
+        .statuses
+        .insert(UnitStatus::Frozen);
+    let detailed = super::apply_end_with_resolution(&state).expect("detailed end should succeed");
+    let (actor_id, intent, outcome) = detailed
+        .resolution
+        .steps
+        .iter()
+        .find_map(|step| match step {
+            EndStep::Enemy {
+                actor_id,
+                intent,
+                outcome,
+            } => Some((actor_id, intent, outcome)),
+            _ => None,
+        })
+        .expect("skipped enemy step");
+    assert_eq!(actor_id, "bug_frozen");
+    assert_eq!(intent.as_ref().map(|intent| intent.order), Some(1));
+    assert!(matches!(
+        outcome,
+        EndEnemyOutcome::Skipped {
+            reason: OpeningSkipReason::Frozen
+        }
+    ));
+    assert_eq!(find_unit(&detailed.outcome.state, "bug_frozen").hp, 2);
+}
+
+#[test]
+fn end_resolution_marks_unstandable_spawn_as_skipped() {
+    let mut level = level_value(
+        empty_rows(),
+        (0, 0),
+        (5, 5),
+        vec![enemy(
+            "bug",
+            2,
+            (3, 3),
+            json!([
+                intent(1, "melee", 1, "east"),
+                intent(1, "melee", 1, "east")
+            ]),
+        )],
+        2,
+        5,
+    );
+    level["spawn_schedule"] = json!([{"turn": 2, "pos": {"x": 2, "y": 2}}]);
+    let mut state = game_from_level(level);
+    state.terrain[2][2] = Terrain::Water;
+    let detailed = super::apply_end_with_resolution(&state).expect("detailed end should succeed");
+    let spawn = detailed
+        .resolution
+        .steps
+        .iter()
+        .find_map(|step| match step {
+            EndStep::Spawn {
+                spawn,
+                outcome:
+                    EndSpawnOutcome::Skipped {
+                        reason: SpawnSkipReason::NotStandable,
+                    },
+            } => Some(spawn),
+            _ => None,
+        })
+        .expect("skipped spawn should be reported");
+    assert_eq!(spawn.id, "spawn_t2_2_2");
+    assert!(!has_unit(&detailed.outcome.state, "spawn_t2_2_2"));
+    assert!(!detailed.outcome.state.tags.contains(&Tag::SpawnBlock));
 }
 
 #[test]

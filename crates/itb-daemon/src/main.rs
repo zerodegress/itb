@@ -14,9 +14,10 @@ use clap::Parser;
 use diff::compute_diff;
 use events::{append_events, build_event};
 use itb_core::{
-    apply_act, apply_deploy_with_opening, apply_end, apply_undo_move, builtin_levels,
-    format_compact_state, new_game, parse_level, ActRequest, Coord, DeployOutcome, GameState,
-    GameStatus, Level, OpeningReport, OpeningStepOutcome,
+    apply_act, apply_deploy_with_opening, apply_end_with_resolution, apply_undo_move,
+    builtin_levels, format_compact_state, new_game, parse_level, ActRequest, Coord, DeployOutcome,
+    EndEnemyOutcome, EndResolution, EndSpawnOutcome, EndStep, GameState, GameStatus, Level,
+    OpeningReport, OpeningStepOutcome,
 };
 use score::score_json;
 use serde::Deserialize;
@@ -951,18 +952,20 @@ fn handle_end(session: &mut Session, body: &[u8]) -> Response {
         Ok(thought) => thought,
         Err(message) => return invalid_action(session, Endpoint::End, &message, body),
     };
-    let outcome = match apply_end(&session.state) {
+    let detailed = match apply_end_with_resolution(&session.state) {
         Ok(outcome) => outcome,
         Err(error) => {
             return invalid_action(session, Endpoint::End, &error.to_string(), body);
         }
     };
+    let outcome = detailed.outcome;
     let tags: Vec<String> = outcome
         .new_tags
         .iter()
         .map(|tag| tag.as_str().to_string())
         .collect();
     let diff = compute_diff(&session.state, &outcome.state, &tags);
+    let resolution = build_end_resolution_payload(&session.state, &detailed.resolution);
     let outcome_status = outcome.state.status;
     let event_seq = session.event_seq.saturating_add(1);
     let event = build_event(
@@ -972,6 +975,7 @@ fn handle_end(session: &mut Session, body: &[u8]) -> Response {
             "thought": &thought,
             "new_tags": &tags,
             "diff": &diff,
+            "resolution": &resolution,
             "outcome": outcome_status.as_str(),
         }),
         tags.clone(),
@@ -999,6 +1003,7 @@ fn handle_end(session: &mut Session, body: &[u8]) -> Response {
             "new_tags": &tags,
             "tags": &tags,
             "diff": &diff,
+            "resolution": &resolution,
             "text": text,
         }),
     )
@@ -1109,6 +1114,122 @@ fn build_opening_payload(report: &OpeningReport) -> (Value, Vec<Option<diff::Dif
         "final_status": report.final_status,
     });
     (opening, step_diffs)
+}
+
+fn step_diff(before: &GameState, after: &GameState) -> diff::Diff {
+    let tags: Vec<String> = after
+        .tags
+        .difference(&before.tags)
+        .map(|tag| tag.as_str().to_string())
+        .collect();
+    compute_diff(before, after, &tags)
+}
+
+fn build_end_resolution_payload(before: &GameState, report: &EndResolution) -> Value {
+    let mut effective = before;
+    let mut steps = Vec::new();
+    for step in &report.steps {
+        match step {
+            EndStep::Hazard {
+                hazard,
+                state_after,
+            } => {
+                let diff = step_diff(effective, state_after);
+                steps.push(json!({
+                    "kind": "hazard",
+                    "hazard": hazard,
+                    "result": "resolved",
+                    "diff": &diff,
+                    "state_after": public_state_json(state_after),
+                }));
+                effective = state_after;
+            }
+            EndStep::Enemy {
+                actor_id,
+                intent,
+                outcome,
+            } => match outcome {
+                EndEnemyOutcome::Resolved { state_after } => {
+                    let diff = step_diff(effective, state_after);
+                    steps.push(json!({
+                        "kind": "enemy",
+                        "actor_id": actor_id,
+                        "intent": intent,
+                        "result": "resolved",
+                        "diff": &diff,
+                        "state_after": public_state_json(state_after),
+                    }));
+                    effective = state_after;
+                }
+                EndEnemyOutcome::Skipped { reason } => {
+                    steps.push(json!({
+                        "kind": "enemy",
+                        "actor_id": actor_id,
+                        "intent": intent,
+                        "result": "skipped",
+                        "skip_reason": reason,
+                    }));
+                }
+            },
+            EndStep::Spawn { spawn, outcome } => match outcome {
+                EndSpawnOutcome::Spawned { state_after } => {
+                    let diff = step_diff(effective, state_after);
+                    steps.push(json!({
+                        "kind": "spawn",
+                        "unit_id": &spawn.id,
+                        "pos": spawn.pos,
+                        "enemy_kind": spawn.enemy_kind,
+                        "result": "spawned",
+                        "diff": &diff,
+                        "state_after": public_state_json(state_after),
+                    }));
+                    effective = state_after;
+                }
+                EndSpawnOutcome::Blocked {
+                    occupant_id,
+                    state_after,
+                } => {
+                    let diff = step_diff(effective, state_after);
+                    steps.push(json!({
+                        "kind": "spawn",
+                        "unit_id": &spawn.id,
+                        "pos": spawn.pos,
+                        "enemy_kind": spawn.enemy_kind,
+                        "result": "blocked",
+                        "occupant_id": occupant_id,
+                        "diff": &diff,
+                        "state_after": public_state_json(state_after),
+                    }));
+                    effective = state_after;
+                }
+                EndSpawnOutcome::Skipped { reason } => {
+                    steps.push(json!({
+                        "kind": "spawn",
+                        "unit_id": &spawn.id,
+                        "pos": spawn.pos,
+                        "enemy_kind": spawn.enemy_kind,
+                        "result": "skipped",
+                        "skip_reason": reason,
+                    }));
+                }
+            },
+            EndStep::Burn { state_after } => {
+                let diff = step_diff(effective, state_after);
+                steps.push(json!({
+                    "kind": "burn",
+                    "result": "resolved",
+                    "diff": &diff,
+                    "state_after": public_state_json(state_after),
+                }));
+                effective = state_after;
+            }
+        }
+    }
+    json!({
+        "version": report.version,
+        "state_before_resolution": public_state_json(before),
+        "steps": steps,
+    })
 }
 
 fn handle_deploy(session: &mut Session, body: &[u8]) -> Response {
