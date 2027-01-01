@@ -1942,7 +1942,7 @@ class PlayerTemplateTests(unittest.TestCase):
             "let src = fs.readFileSync(" + json.dumps(str(player_path)) + ", 'utf8');",
             "const marker = '  window.__ITB_REPLAY__ = api;';",
             "if (src.indexOf(marker) < 0) throw new Error('player export marker missing');",
-            "src = src.replace(marker, '  window.__TEST__ = { parseCompactActiveBurrows: parseCompactActiveBurrows, parseCompactTraits: parseCompactTraits, normalizeTraitKey: normalizeTraitKey, normalizeTraitList: normalizeTraitList, renderBoardRoster: renderBoardRoster, parseCompactStatus: parseCompactStatus, teamPalettes: TEAM_COLOR_PALETTES, resolveTeamPalette: resolveTeamPalette, resolveUnitTeamPalette: resolveUnitTeamPalette, extractExplicitTeamSpec: extractExplicitTeamSpec, normalizeHexColor: normalizeHexColor };\\n' + marker);",
+            "src = src.replace(marker, '  window.__TEST__ = { parseCompactActiveBurrows: parseCompactActiveBurrows, parseCompactTraits: parseCompactTraits, normalizeTraitKey: normalizeTraitKey, normalizeTraitList: normalizeTraitList, renderBoardRoster: renderBoardRoster, parseCompactStatus: parseCompactStatus, teamPalettes: TEAM_COLOR_PALETTES, resolveTeamPalette: resolveTeamPalette, resolveUnitTeamPalette: resolveUnitTeamPalette, extractExplicitTeamSpec: extractExplicitTeamSpec, normalizeHexColor: normalizeHexColor, intentOrigin: intentOrigin, enemyMoveTiles: enemyMoveTiles, computeIntent: computeIntent, validateEndResolution: validateEndResolution, buildEndResolutionPlan: buildEndResolutionPlan, victimsFromResolutionDiff: victimsFromResolutionDiff };\\n' + marker);",
             "const initMarker = '\\n  init();\\n';",
             "if (src.indexOf(initMarker) < 0) throw new Error('player init marker missing');",
             "src = src.replace(initMarker, '\\n');",
@@ -2210,15 +2210,132 @@ ENEMIES (resolve in order):
 
     def test_player_supports_move_to_and_attack_false_intents(self):
         for needle in (
-            "function intentOrigin(unit) {",
+            "function intentOrigin(state, unit) {",
+            "function enemyMoveTiles(state, actor) {",
             "unit.intent.attack === false",
             "var moveTo = isObj(unit.intent) ? coord(unit.intent.move_to) : null;",
+            "var origin = intentOrigin(state, unit) || current;",
             "if (!info || info.attack === false || !info.target) return;",
             "if (!info || info.attack === false || !info.target) return;\n        if (info.hitType === 'edge') return;",
             "var prefix = info.moveTo ? '移动 ' + coordText(info.moveTo) + ' → ' : '';",
             "if (info.attack === false) return prefix ? prefix + '不攻击' : '不攻击';",
         ):
             self.assertIn(needle, self.player_js)
+
+    def test_player_plays_authoritative_end_resolution_without_stale_actors(self):
+        for needle in (
+            "function validateEndResolution(resolution, finalState) {",
+            "function buildEndResolutionPlan(beforeState, finalState, payload) {",
+            "function victimsFromResolutionDiff(beforeState, afterState, diff, hazardKind) {",
+            "plan.usedResolution = true;",
+            "plan.resolutionSteps = resolutionPlan.steps;",
+            "if (plan.mode === 'end' && plan.usedResolution === true && Array.isArray(plan.resolutionSteps)) {",
+            "self.debugAction = resDebug(step, 'hazard');",
+            "self.debugAction = resDebug(step, 'spawn-blocked');",
+            "self.animateEnemySpawn(step.unit, playAudio, function () {",
+            "self.animateVictims(step.victims, playAudio, function () {",
+            "if (finalUnit && isObj(finalUnit.intent)) animUnit.intent = finalUnit.intent;",
+            "var yaw = createdMesh ? 0 : (mesh.userData.lastYaw || 0);",
+            "if (createdMesh && isObj(unit.intent) && lookup(DIR_INFO, txt(unit.intent.dir))) yaw = DIR_INFO[txt(unit.intent.dir)].yaw;",
+            "shooterMesh.rotation.y = aimYaw;",
+            "shooterMesh.userData.lastYaw = aimYaw;",
+        ):
+            self.assertIn(needle, self.player_js)
+        self.assertNotIn("self.animateEnemyTurns(", self.player_js)
+        self.assertIn("VoxelBoardScene.prototype.animateEnemyTurns = function (state, playAudio, onDone) {", self.player_js)
+
+    def test_player_resolution_plan_attributes_damage_and_uses_final_spawn_yaw(self):
+        script = [
+            "function clone(value) { return JSON.parse(JSON.stringify(value)); }",
+            "function coord(x, y) { return { x: x, y: y }; }",
+            "function makeUnit(id, side, kind, hp, x, y, intent, moveRange) {",
+            "  return { id: id, side: side, kind: kind, hp: hp, max_hp: hp, pos: coord(x, y), intent: intent || null, statuses: [], traits: [], move_range: moveRange === undefined ? 3 : moveRange };",
+            "}",
+            "function makeState(units) {",
+            "  return { turn: 1, max_turns: 3, grid_hp: 5, grid_hp_max: 5, status: 'PLAYING', terrain: Array.from({ length: 6 }, function () { return Array(6).fill('plain'); }), units: units, building_hp: [], tile_statuses: [], active_spawns: [], pending_hazards: [], tags: [] };",
+            "}",
+            "function diff(parts) {",
+            "  const base = { grid_hp_before: 5, grid_hp_after: 5, damage: [], displacements: [], deaths: [], threat_building_before: 0, threat_building_after: 0, threat_ids_before: [], threat_ids_after: [], tags: [], terrain_changes: [], unit_status_changes: [], tile_status_changes: [], spawned_units: [] };",
+            "  return Object.assign(base, parts || {});",
+            "}",
+            "const mechA = makeUnit('mech_a', 'mech', 'mech_a', 3, 3, 3, null, 3);",
+            "const mechC = makeUnit('mech_c', 'mech', 'mech_c', 3, 5, 5, null, 3);",
+            "const bugN3 = makeUnit('bug_n3', 'enemy', 'melee_bug', 1, 3, 2, { order: 1, kind: 'melee', damage: 1, dir: 'south', move_to: coord(3, 2) }, 3);",
+            "const bugSpit = makeUnit('bug_spit', 'enemy', 'spitter', 2, 3, 0, { order: 2, kind: 'projectile', damage: 1, dir: 'south', move_to: coord(3, 0) }, 2);",
+            "const oldSpawn = makeUnit('spawn_t2_1_2', 'enemy', 'melee_bug', 2, 1, 2, null, 3);",
+            "const before = makeState([mechA, mechC, bugN3, bugSpit, oldSpawn]);",
+            "const afterHazardUnits = clone(before.units).filter(function (u) { return u.id !== 'bug_n3'; });",
+            "afterHazardUnits.find(function (u) { return u.id === 'spawn_t2_1_2'; }).hp = 1;",
+            "const afterHazard = makeState(afterHazardUnits);",
+            "const afterEnemy = clone(afterHazard);",
+            "afterEnemy.units.find(function (u) { return u.id === 'mech_a'; }).hp = 2;",
+            "const afterBlocked = makeState(clone(afterEnemy.units));",
+            "afterBlocked.units.find(function (u) { return u.id === 'mech_c'; }).hp = 2;",
+            "const afterSpawned = makeState(clone(afterBlocked.units));",
+            "afterSpawned.units.push(makeUnit('spawn_t3_0_5', 'enemy', 'melee_bug', 2, 0, 5, null, 3));",
+            "const finalState = clone(afterSpawned);",
+            "finalState.units.find(function (u) { return u.id === 'spawn_t3_0_5'; }).intent = { order: 1, kind: 'melee', damage: 1, dir: 'east', move_to: coord(1, 5) };",
+            "const resolution = { version: 1, state_before_resolution: before, steps: [",
+            "  { kind: 'hazard', result: 'resolved', hazard: { kind: 'airstrike', turn: 1, targets: [coord(3, 2), coord(1, 2)], damage: 1 }, state_after: afterHazard, diff: diff({ damage: [",
+            "    { unit_id: 'bug_n3', side: 'enemy', hp_before: 1, hp_after: 0, damage: 1, killed: true, from: coord(3, 2) },",
+            "    { unit_id: 'spawn_t2_1_2', side: 'enemy', hp_before: 2, hp_after: 1, damage: 1, killed: false, from: coord(1, 2) }",
+            "  ], deaths: [{ unit_id: 'bug_n3', side: 'enemy', pos: coord(3, 2) }] }) },",
+            "  { kind: 'enemy', actor_id: 'bug_n3', intent: bugN3.intent, result: 'skipped', skip_reason: 'dead' },",
+            "  { kind: 'enemy', actor_id: 'bug_spit', intent: bugSpit.intent, result: 'resolved', state_after: afterEnemy, diff: diff({ damage: [",
+            "    { unit_id: 'mech_a', side: 'mech', hp_before: 3, hp_after: 2, damage: 1, killed: false, from: coord(3, 3) }",
+            "  ] }) },",
+            "  { kind: 'spawn', unit_id: 'spawn_t3_5_5', pos: coord(5, 5), enemy_kind: 'melee_bug', result: 'blocked', occupant_id: 'mech_c', state_after: afterBlocked, diff: diff({ damage: [",
+            "    { unit_id: 'mech_c', side: 'mech', hp_before: 3, hp_after: 2, damage: 1, killed: false, from: coord(5, 5) }",
+            "  ] }) },",
+            "  { kind: 'spawn', unit_id: 'spawn_t3_0_5', pos: coord(0, 5), enemy_kind: 'melee_bug', result: 'spawned', state_after: afterSpawned, diff: diff({ spawned_units: [{ unit_id: 'spawn_t3_0_5', pos: coord(0, 5), enemy_kind: 'melee_bug' }] }) },",
+            "  { kind: 'burn', result: 'resolved', state_after: finalState, diff: diff() }",
+            "] };",
+            "const plan = testApi.buildEndResolutionPlan(before, finalState, { resolution: resolution });",
+            "const invalidVersion = testApi.validateEndResolution(Object.assign({}, resolution, { version: 2 }), finalState);",
+            "const invalidSteps = testApi.validateEndResolution(Object.assign({}, resolution, { steps: null }), finalState);",
+            "const badEnd = testApi.buildEndResolutionPlan(before, finalState, { resolution: Object.assign({}, resolution, { version: 2 }) });",
+            "const unreachable = makeUnit('bug_spit', 'enemy', 'spitter', 2, 2, 0, { kind: 'projectile', dir: 'south', move_to: coord(5, 0), attack: true }, 2);",
+            "const unreachableState = makeState([unreachable]);",
+            "const reachable = clone(unreachable);",
+            "reachable.intent.move_to = coord(3, 0);",
+            "const blocked = clone(unreachable);",
+            "blocked.intent.move_to = coord(4, 0);",
+            "const blockedMech = makeUnit('mech_a', 'mech', 'mech_a', 3, 4, 0, null, 3);",
+            "const blockedState = makeState([blocked, blockedMech]);",
+            "const output = {",
+            "  plan: { ok: plan.ok, steps: plan.steps.map(function (s) { return { kind: s.kind, action: s.action || null, skipped: !!s.skipped, actorId: s.actorId || s.spawnId || null, hasAttack: !!s.hasAttack, attackKind: s.attackKind || null, target: s.target || null, landing: s.landing || null, move: s.move || null, victims: (s.victims || []).map(function (v) { return { id: v.unitId, outcome: v.outcome || null }; }), occupantId: s.occupantId || null, unitIntent: s.unit && s.unit.intent ? s.unit.intent.dir : null, unitPos: s.unit ? s.unit.pos : null }; }) },",
+            "  invalidVersion: invalidVersion.ok, invalidSteps: invalidSteps.ok, badEnd: badEnd.ok,",
+            "  intent: { unreachable: testApi.intentOrigin(unreachableState, unreachable), unreachableTarget: testApi.computeIntent(unreachableState, unreachable).target, reachable: testApi.intentOrigin(unreachableState, reachable), blocked: testApi.intentOrigin(blockedState, blocked) }",
+            "};",
+            "process.stdout.write(JSON.stringify(output));",
+        ]
+        result = self.run_player_js("\n".join(script))
+        self.assertTrue(result["plan"]["ok"])
+        steps = result["plan"]["steps"]
+        self.assertEqual([step["kind"] for step in steps], ["hazard", "enemy", "enemy", "spawn", "spawn", "burn"])
+        self.assertEqual([step["action"] for step in steps], [None, None, None, "blocked", "spawned", None])
+        hazard_victims = {victim["id"]: victim["outcome"] for victim in steps[0]["victims"]}
+        self.assertEqual(hazard_victims, {"bug_n3": "shatter", "spawn_t2_1_2": "hit"})
+        self.assertTrue(steps[1]["skipped"])
+        self.assertEqual(steps[1]["actorId"], "bug_n3")
+        enemy = steps[2]
+        self.assertEqual(enemy["actorId"], "bug_spit")
+        self.assertTrue(enemy["hasAttack"])
+        self.assertEqual(enemy["attackKind"], "projectile")
+        self.assertEqual(enemy["target"], {"x": 3, "y": 3})
+        self.assertEqual(enemy["landing"], {"x": 3, "y": 0})
+        self.assertEqual([victim["id"] for victim in enemy["victims"]], ["mech_a"])
+        self.assertEqual(steps[3]["occupantId"], "mech_c")
+        self.assertEqual([victim["id"] for victim in steps[3]["victims"]], ["mech_c"])
+        self.assertEqual(steps[4]["unitIntent"], "east")
+        self.assertEqual(steps[4]["unitPos"], {"x": 0, "y": 5})
+        self.assertFalse(result["invalidVersion"])
+        self.assertFalse(result["invalidSteps"])
+        self.assertFalse(result["badEnd"])
+        self.assertEqual(result["intent"]["unreachable"], {"x": 2, "y": 0})
+        self.assertEqual(result["intent"]["unreachableTarget"], {"x": 2, "y": 5})
+        self.assertEqual(result["intent"]["reachable"], {"x": 3, "y": 0})
+        self.assertEqual(result["intent"]["blocked"], {"x": 2, "y": 0})
 
     def test_player_sequences_enemy_actions_and_opening_moves(self):
         for needle in (
