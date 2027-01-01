@@ -478,13 +478,73 @@
     if (label) return label + ' Mech';
     return kind || 'Unit';
   }
-  function intentOrigin(unit) {
+  function terrainStandableKey(key) {
+    return key === 'plain' || key === 'forest' || key === 'cracked';
+  }
+  function unitIsMech(unit) {
+    return !!unit && (unit.side === 'mech' || txt(unit.kind).toLowerCase().indexOf('mech_') === 0);
+  }
+  function enemyCanTraverse(state, actor, x, y) {
+    if (!inBounds(x, y)) return false;
+    var traits = normalizeTraitList(actor.traits);
+    if (traits.indexOf('flying') >= 0 || traits.indexOf('leap') >= 0) return true;
+    var terrain = terrainAt(state, x, y);
+    if (!terrainStandableKey(terrain)) return false;
+    var occupant = unitAt(state, x, y);
+    return !(occupant && unitIsMech(occupant));
+  }
+  function enemyMoveTiles(state, actor) {
+    var tiles = {};
+    if (!isObj(actor) || !isObj(actor.pos) || !inBounds(actor.pos.x, actor.pos.y)) return tiles;
+    var statuses = normalizeStatusList(actor.statuses);
+    if (actor.disabled || statuses.indexOf('FROZEN') >= 0) return tiles;
+    if (statuses.indexOf('WEBBED') >= 0) {
+      tiles[actor.pos.x + ',' + actor.pos.y] = true;
+      return tiles;
+    }
+    var traits = normalizeTraitList(actor.traits);
+    var flying = traits.indexOf('flying') >= 0;
+    var maxRange = Math.max(0, num(actor.move_range) === null ? 3 : num(actor.move_range));
+    var startKey = actor.pos.x + ',' + actor.pos.y;
+    var distances = {};
+    distances[startKey] = 0;
+    var queue = [{ x: actor.pos.x, y: actor.pos.y }];
+    while (queue.length) {
+      var current = queue.shift();
+      var distance = distances[current.x + ',' + current.y];
+      if (distance >= maxRange) continue;
+      [DIR_INFO.north, DIR_INFO.east, DIR_INFO.south, DIR_INFO.west].forEach(function (dir) {
+        var nx = current.x + dir.dx;
+        var ny = current.y + dir.dy;
+        if (!inBounds(nx, ny)) return;
+        var key = nx + ',' + ny;
+        if (distances[key] !== undefined) return;
+        if (!enemyCanTraverse(state, actor, nx, ny)) return;
+        distances[key] = distance + 1;
+        queue.push({ x: nx, y: ny });
+      });
+    }
+    Object.keys(distances).forEach(function (key) {
+      var parts = key.split(',');
+      var x = parseInt(parts[0], 10), y = parseInt(parts[1], 10);
+      if (key !== startKey && unitAt(state, x, y)) return;
+      var terrain = terrainAt(state, x, y);
+      var validLanding = flying ? (terrain === 'plain' || terrain === 'forest' || terrain === 'cracked' || terrain === 'water' || terrain === 'chasm') : terrainStandableKey(terrain);
+      if (validLanding) tiles[key] = true;
+    });
+    return tiles;
+  }
+  function intentOrigin(state, unit) {
     if (!isObj(unit) || !isObj(unit.pos)) return null;
     var current = { x: unit.pos.x, y: unit.pos.y };
     if (!inBounds(current.x, current.y)) return null;
     var moveTo = isObj(unit.intent) ? coord(unit.intent.move_to) : null;
-    if (moveTo && inBounds(moveTo.x, moveTo.y) && !coordEq(moveTo, current)) return moveTo;
-    return current;
+    if (!moveTo || coordEq(moveTo, current)) return current;
+    if (unit.disabled || (isInt(unit.hp) && unit.hp <= 0)) return current;
+    var statuses = normalizeStatusList(unit.statuses);
+    if (statuses.indexOf('FROZEN') >= 0 || statuses.indexOf('WEBBED') >= 0) return current;
+    var landings = enemyMoveTiles(state, unit);
+    return landings[moveTo.x + ',' + moveTo.y] ? moveTo : current;
   }
   function computeIntent(state, unit) {
     if (!isObj(unit) || !isObj(unit.pos) || !isObj(unit.intent)) return null;
@@ -499,7 +559,7 @@
       dir = DIR_INFO.north;
     }
     var current = { x: unit.pos.x, y: unit.pos.y };
-    var origin = intentOrigin(unit) || current;
+    var origin = intentOrigin(state, unit) || current;
     var moveTo = !coordEq(origin, current) ? origin : null;
     var push = !!unit.intent.push;
     var attackOff = unit.intent.attack === false;
@@ -1536,6 +1596,7 @@
       seen[id] = true;
       var kind = unitAssetKind(unit);
       var mesh = self.unitMeshes.get(id);
+      var createdMesh = false;
       if (mesh && mesh.userData.kind !== kind) {
         self.unitsGroup.remove(mesh);
         disposeObject(mesh);
@@ -1547,6 +1608,7 @@
         mesh.userData = { id: id, kind: kind, gx: 0, gy: 0, idlePhase: Math.random() * 6.28, lastYaw: 0, hp: unit.hp, explicitTeam: extractExplicitTeamSpec(unit) !== null, teamPaletteKey: resolveUnitTeamPalette(unit).key };
         self.unitsGroup.add(mesh);
         self.unitMeshes.set(id, mesh);
+        createdMesh = true;
       } else {
         var unitPal = resolveUnitTeamPalette(unit);
         mesh.userData.explicitTeam = extractExplicitTeamSpec(unit) !== null;
@@ -1562,8 +1624,8 @@
       self.resetMeshPose(mesh);
       mesh.position.y = unit.submerged ? -0.22 : 0;
       mesh.scale.setScalar(unit.disabled ? 0.76 : 1);
-      var yaw = mesh.userData.lastYaw || 0;
-      if (isObj(unit.intent) && lookup(DIR_INFO, txt(unit.intent.dir))) yaw = DIR_INFO[txt(unit.intent.dir)].yaw;
+      var yaw = createdMesh ? 0 : (mesh.userData.lastYaw || 0);
+      if (createdMesh && isObj(unit.intent) && lookup(DIR_INFO, txt(unit.intent.dir))) yaw = DIR_INFO[txt(unit.intent.dir)].yaw;
       mesh.rotation.y = yaw;
       mesh.userData.lastYaw = yaw;
       mesh.userData.hp = unit.hp;
@@ -2805,39 +2867,61 @@
     var self = this;
     var p0 = gridToWorld(fromGrid[0], fromGrid[1]);
     var p1 = gridToWorld(toGrid[0], toGrid[1]);
-    if (playAudio) playSfx('charge');
-    this.addTween(0.24, function (t) {
-      if (!shooterMesh) return;
-      var pivot = shooterMesh.getObjectByName('bodyPivot');
-      pivot.scale.set(1 + 0.14 * t, 1 - 0.12 * t, 1 + 0.14 * t);
-      pivot.position.z = -0.10 * t;
-    }, function () {
-      if (shooterMesh) {
+    var fire = function () {
+      if (playAudio) playSfx('charge');
+      self.addTween(0.24, function (t) {
+        if (!shooterMesh) return;
         var pivot = shooterMesh.getObjectByName('bodyPivot');
-        pivot.scale.set(1, 1, 1);
-        pivot.position.set(0, 0, 0);
-      }
-      if (playAudio) playSfx('mortar');
-      var bolt = makeSimpleCube(0.18, 0x4ade80, p0.x, 0.34, p0.z, true);
-      self.fxGroup.add(bolt);
-      var trailStep = 0;
-      self.addTween(0.28, function (t) {
-        var x = p0.x + (p1.x - p0.x) * t;
-        var z = p0.z + (p1.z - p0.z) * t;
-        bolt.position.set(x, 0.34, z);
-        bolt.rotation.x += 0.3;
-        trailStep += 1;
-        if (trailStep % 2 === 0) self.spawnParticles(x, 0.34, z, 0x4ade80, 1, 0.3, 0.3, 0.05, 0.08);
+        pivot.scale.set(1 + 0.14 * t, 1 - 0.12 * t, 1 + 0.14 * t);
+        pivot.position.z = -0.10 * t;
       }, function () {
-        self.fxGroup.remove(bolt);
-        if (playAudio) playSfx('boom');
-        self.hitstop = 0.07;
-        self.triggerShake(0.16, 0.24, p1.x - p0.x, p1.z - p0.z);
-        self.spawnParticles(p1.x, 0.32, p1.z, 0x4ade80, 22, 2.8, 3.6, 0.06, 0.12);
-        self.spawnParticles(p1.x, 0.28, p1.z, 0x9333ea, 14, 2.2, 3.0, 0.06, 0.11);
-        if (onImpact) onImpact();
+        if (shooterMesh) {
+          var pivot = shooterMesh.getObjectByName('bodyPivot');
+          pivot.scale.set(1, 1, 1);
+          pivot.position.set(0, 0, 0);
+        }
+        if (playAudio) playSfx('mortar');
+        var bolt = makeSimpleCube(0.18, 0x4ade80, p0.x, 0.34, p0.z, true);
+        self.fxGroup.add(bolt);
+        var trailStep = 0;
+        self.addTween(0.28, function (t) {
+          var x = p0.x + (p1.x - p0.x) * t;
+          var z = p0.z + (p1.z - p0.z) * t;
+          bolt.position.set(x, 0.34, z);
+          bolt.rotation.x += 0.3;
+          trailStep += 1;
+          if (trailStep % 2 === 0) self.spawnParticles(x, 0.34, z, 0x4ade80, 1, 0.3, 0.3, 0.05, 0.08);
+        }, function () {
+          self.fxGroup.remove(bolt);
+          if (playAudio) playSfx('boom');
+          self.hitstop = 0.07;
+          self.triggerShake(0.16, 0.24, p1.x - p0.x, p1.z - p0.z);
+          self.spawnParticles(p1.x, 0.32, p1.z, 0x4ade80, 22, 2.8, 3.6, 0.06, 0.12);
+          self.spawnParticles(p1.x, 0.28, p1.z, 0x9333ea, 14, 2.2, 3.0, 0.06, 0.11);
+          if (onImpact) onImpact();
+        });
       });
-    });
+    };
+    if (shooterMesh) {
+      var aimYaw = Math.atan2(p1.x - p0.x, p1.z - p0.z);
+      var startYaw = shooterMesh.rotation.y;
+      var delta = ((aimYaw - startYaw + Math.PI) % (Math.PI * 2)) - Math.PI;
+      if (delta < -Math.PI) delta += Math.PI * 2;
+      if (Math.abs(delta) >= 0.02) {
+        var turnDur = 0.12 + Math.min(0.12, Math.abs(delta) / Math.PI * 0.12);
+        self.addTween(turnDur, function (t) {
+          shooterMesh.rotation.y = startYaw + delta * ease.inOutCubic(t);
+        }, function () {
+          shooterMesh.rotation.y = aimYaw;
+          shooterMesh.userData.lastYaw = aimYaw;
+          fire();
+        });
+        return;
+      }
+      shooterMesh.rotation.y = aimYaw;
+      shooterMesh.userData.lastYaw = aimYaw;
+    }
+    fire();
   };
 
   VoxelBoardScene.prototype.animateEnemyMelee = function (shooterMesh, targetGrid, playAudio, onImpact) {
@@ -3200,6 +3284,144 @@
       }
       return;
     }
+    if (plan.mode === 'end' && plan.usedResolution === true && Array.isArray(plan.resolutionSteps)) {
+      this.syncState(beforeState);
+      var resSteps = plan.resolutionSteps;
+      var resIndex = 0;
+      var resDebug = function (step, phase) {
+        return {
+          actorId: step.actorId || step.spawnId || step.hazardKind || 'burn',
+          actorKind: step.kind, landing: step.landing || step.pos || null,
+          target: step.target || null, hasAttack: !!step.hasAttack, move: step.move || null,
+          phase: phase, victims: asList(step.victims).map(function (victim) { return victim.unitId; })
+        };
+      };
+      var finishResolution = function () {
+        self.debugAction = null;
+        self.schedule(0.14, function () {
+          if (afterState) self.syncState(afterState || displayState);
+          if (plan.win) {
+            self.spawnParticles(0, 0.5, 0, 0x34d399, 26, 3.0, 4.2, 0.06, 0.11);
+            if (playAudio) playSfx('win');
+          }
+        });
+      };
+      var nextResolutionStep = function () {
+        if (resIndex >= resSteps.length) { finishResolution(); return; }
+        var step = resSteps[resIndex];
+        resIndex += 1;
+        if (step.kind === 'hazard') {
+          self.debugAction = resDebug(step, 'hazard');
+          var tiles = hazardAffectedTiles(step.hazard);
+          tiles.forEach(function (tile) {
+            var tilePos = coord(tile);
+            if (!tilePos) return;
+            if (step.hazardKind === 'tidal_wave') self.spawnVoxelProp('vfx_water_splash', tilePos.x, tilePos.y, -0.06, 0.62, 1.0);
+            else self.spawnVoxelProp('vfx_impact_burst', tilePos.x, tilePos.y, 0.04, 0.46, 1.0);
+            var world = gridToWorld(tilePos.x, tilePos.y);
+            if (step.hazardKind === 'tidal_wave') self.spawnParticles(world.x, 0.2, world.z, 0x38bdf8, 14, 2.2, 3.6, 0.05, 0.1);
+            else self.spawnParticles(world.x, 0.3, world.z, 0xf97316, 16, 2.6, 3.2, 0.05, 0.1);
+          });
+          if (tiles.length) self.triggerShake(step.hazardKind === 'tidal_wave' ? 0.16 : 0.22, 0.26, 0.6, 0.6);
+          if (playAudio && tiles.length) playSfx(step.hazardKind === 'tidal_wave' ? 'splash' : 'boom');
+          self.schedule(0.18, function () {
+            if (asList(step.terrainChanges).length) self.spawnTerrainImpactEffects(step.terrainChanges, null, playAudio);
+            self.animateVictims(step.victims, playAudio, function () {
+              self.syncState(step.afterState);
+              self.schedule(0.12, nextResolutionStep);
+            });
+          });
+          return;
+        }
+        if (step.kind === 'burn') {
+          self.debugAction = resDebug(step, 'burn');
+          self.animateVictims(step.victims, playAudio, function () {
+            self.syncState(step.afterState);
+            self.schedule(0.1, nextResolutionStep);
+          });
+          return;
+        }
+        if (step.kind === 'spawn') {
+          if (step.action === 'skipped') {
+            self.debugAction = resDebug(step, 'skipped');
+            self.schedule(0.08, nextResolutionStep);
+            return;
+          }
+          if (step.action === 'blocked') {
+            self.debugAction = resDebug(step, 'spawn-blocked');
+            var spawnPos = coord(step.pos);
+            if (spawnPos) {
+              var world = gridToWorld(spawnPos.x, spawnPos.y);
+              self.spawnVoxelProp('vfx_impact_burst', spawnPos.x, spawnPos.y, 0.04, 0.42, 0.9);
+              self.spawnParticles(world.x, 0.3, world.z, 0xa855f7, 16, 2.4, 3.0, 0.05, 0.1);
+              self.triggerShake(0.14, 0.22, 0.4, 0.4);
+            }
+            if (playAudio) playSfx('boom');
+            self.schedule(0.16, function () {
+              self.animateVictims(step.victims, playAudio, function () {
+                self.syncState(step.afterState);
+                self.schedule(0.12, nextResolutionStep);
+              });
+            });
+            return;
+          }
+          self.debugAction = resDebug(step, 'spawn');
+          self.animateEnemySpawn(step.unit, playAudio, function () {
+            self.syncState(step.afterState);
+            self.schedule(0.12, nextResolutionStep);
+          });
+          return;
+        }
+        if (step.kind === 'enemy' && !step.skipped) {
+          var actorMesh = self.unitMeshes.get(step.actorId);
+          if (!actorMesh) {
+            self.syncState(step.afterState);
+            self.schedule(0.08, nextResolutionStep);
+            return;
+          }
+          self.debugAction = resDebug(step, step.move ? 'move' : 'pause');
+          var runResolutionAttack = function () {
+            if (!step.hasAttack || !step.target || !actorMesh) {
+              self.debugAction = resDebug(step, 'pause');
+              self.syncState(step.afterState);
+              self.schedule(0.1, nextResolutionStep);
+              return;
+            }
+            self.debugAction = resDebug(step, 'attack');
+            var onResolutionImpact = function () {
+              self.debugAction = resDebug(step, 'impact');
+              if (step.buildingHit && step.target) self.playBuildingImpact(step.target, playAudio);
+              if (asList(step.terrainChanges).length) {
+                self.spawnTerrainImpactEffects(step.terrainChanges, [step.target.x, step.target.y], playAudio);
+              }
+              self.animateVictims(step.victims, playAudio, function () {
+                self.debugAction = resDebug(step, 'pause');
+                self.syncState(step.afterState);
+                self.schedule(0.12, nextResolutionStep);
+              });
+            };
+            var fromGrid = step.landing ? [step.landing.x, step.landing.y] : [step.start.x, step.start.y];
+            if (step.attackKind === 'projectile' || step.attackKind === 'artillery') {
+              self.animateEnemyProjectile(actorMesh, fromGrid, [step.target.x, step.target.y], playAudio, onResolutionImpact);
+            } else {
+              self.animateEnemyMelee(actorMesh, [step.target.x, step.target.y], playAudio, onResolutionImpact);
+            }
+          };
+          if (step.move && step.landing) {
+            self.animateEnemyMove(actorMesh, step.landing.x, step.landing.y, playAudio, function () {
+              self.debugAction = resDebug(step, 'moved');
+              self.schedule(0.08, runResolutionAttack);
+            });
+          } else {
+            self.schedule(0.08, runResolutionAttack);
+          }
+          return;
+        }
+        self.schedule(0.04, nextResolutionStep);
+      };
+      nextResolutionStep();
+      return;
+    }
     if (plan.mode === 'end') {
       this.syncState(beforeState);
       var actions = asList(plan.endActions);
@@ -3228,8 +3450,7 @@
                 }
               });
             };
-            if (afterState) self.animateEnemyTurns(afterState, playAudio, commitEnd);
-            else commitEnd();
+            commitEnd();
           };
           var playExtraTerrain = function () {
             if (extraTerrain.length) {
@@ -4251,6 +4472,195 @@
       v.outcome = 'hit';
     }
   }
+  function victimsFromResolutionDiff(beforeState, afterState, diff, hazardKind) {
+    var victims = [];
+    var map = {};
+    function add(id) {
+      if (!id) return null;
+      if (!map[id]) {
+        map[id] = { unitId: id, from: null, to: null, displaced: false, killed: false, damage: null };
+        victims.push(map[id]);
+      }
+      return map[id];
+    }
+    asList(diff && diff.damage).forEach(function (entry) {
+      if (!isObj(entry)) return;
+      var id = txt(entry.unit_id);
+      if (!id) return;
+      var victim = add(id);
+      var beforeUnit = unitById(beforeState, id);
+      var afterUnit = unitById(afterState, id);
+      victim.damage = entry;
+      victim.killed = !!entry.killed;
+      victim.from = beforeUnit ? coord(beforeUnit.pos) : coord(entry.from);
+      victim.to = afterUnit ? coord(afterUnit.pos) : (coord(entry.to) || victim.from);
+    });
+    asList(diff && diff.deaths).forEach(function (entry) {
+      if (!isObj(entry)) return;
+      var id = txt(entry.unit_id);
+      if (!id) return;
+      var victim = add(id);
+      var beforeUnit = unitById(beforeState, id);
+      victim.killed = true;
+      if (!victim.from) victim.from = beforeUnit ? coord(beforeUnit.pos) : coord(entry.pos);
+      if (!victim.to) victim.to = coord(entry.pos) || victim.from;
+    });
+    asList(diff && diff.displacements).forEach(function (entry) {
+      if (!isObj(entry)) return;
+      var id = txt(entry.unit_id);
+      var from = coord(entry.from), to = coord(entry.to);
+      if (!id || !from || !to) return;
+      var victim = add(id);
+      victim.from = from;
+      victim.to = to;
+      victim.displaced = true;
+    });
+    victims.forEach(function (victim) {
+      if (!victim.from) {
+        var original = unitById(beforeState, victim.unitId);
+        victim.from = original ? coord(original.pos) : null;
+      }
+      if (!victim.to) victim.to = victim.from;
+      var terrainState = afterState || beforeState;
+      var terrain = victim.to ? terrainAt(terrainState, victim.to.x, victim.to.y) : 'plain';
+      if (victim.killed) {
+        if (hazardKind === 'tidal_wave' || terrain === 'water' || terrain === 'chasm') victim.outcome = 'water';
+        else if (terrain === 'mountain' || terrain === 'cracked_mountain' || terrain === 'building') victim.outcome = 'bump';
+        else if (victim.outcome !== 'shatter') victim.outcome = 'shatter';
+      } else if (victim.displaced && victim.to && victim.from && !coordEq(victim.to, victim.from)) {
+        victim.outcome = terrain === 'water' || terrain === 'chasm' ? 'water' : 'slide';
+      } else {
+        victim.outcome = 'hit';
+      }
+    });
+    return victims;
+  }
+  function validateEndResolution(resolution, finalState) {
+    if (!isObj(resolution)) return { ok: false, reason: 'resolution missing' };
+    if (!isInt(resolution.version) || resolution.version !== 1) return { ok: false, reason: 'unsupported resolution version' };
+    if (!Array.isArray(resolution.steps) || !looksLikeBoardState(resolution.state_before_resolution) || !looksLikeBoardState(finalState)) {
+      return { ok: false, reason: 'resolution state or steps invalid' };
+    }
+    for (var i = 0; i < resolution.steps.length; i++) {
+      var step = resolution.steps[i];
+      if (!isObj(step)) return { ok: false, reason: 'resolution step invalid' };
+      var kind = snakeKey(step.kind), result = snakeKey(step.result);
+      if (kind === 'hazard' || kind === 'burn') {
+        if (result !== 'resolved' || !looksLikeBoardState(step.state_after) || !isObj(step.diff)) {
+          return { ok: false, reason: 'resolution ' + kind + ' step invalid' };
+        }
+      } else if (kind === 'enemy') {
+        if (!txt(step.actor_id)) return { ok: false, reason: 'resolution enemy actor invalid' };
+        if (result === 'resolved') {
+          if (!looksLikeBoardState(step.state_after) || !isObj(step.diff)) return { ok: false, reason: 'resolution enemy state invalid' };
+        } else if (result !== 'skipped') {
+          return { ok: false, reason: 'resolution enemy result invalid' };
+        }
+      } else if (kind === 'spawn') {
+        if (!txt(step.unit_id)) return { ok: false, reason: 'resolution spawn id invalid' };
+        if (result === 'spawned' || result === 'blocked') {
+          if (!looksLikeBoardState(step.state_after) || !isObj(step.diff)) return { ok: false, reason: 'resolution spawn state invalid' };
+        } else if (result !== 'skipped') {
+          return { ok: false, reason: 'resolution spawn result invalid' };
+        }
+      } else {
+        return { ok: false, reason: 'resolution step kind invalid' };
+      }
+    }
+    return { ok: true, resolution: resolution };
+  }
+  function buildEndResolutionPlan(beforeState, finalState, payload) {
+    var resolution = payload && payload.resolution;
+    var validation = validateEndResolution(resolution, finalState);
+    if (!validation.ok) return validation;
+    var effective = resolution.state_before_resolution;
+    var outSteps = [];
+    for (var i = 0; i < resolution.steps.length; i++) {
+      var raw = resolution.steps[i];
+      var kind = snakeKey(raw.kind), result = snakeKey(raw.result);
+      var diff = isObj(raw.diff) ? raw.diff : {};
+      if (kind === 'hazard') {
+        var hazardKind = snakeKey(raw.hazard && raw.hazard.kind);
+        var afterHazard = raw.state_after;
+        outSteps.push({
+          kind: 'hazard', hazardKind: hazardKind, hazard: raw.hazard,
+          beforeState: effective, afterState: afterHazard, diff: diff,
+          victims: victimsFromResolutionDiff(effective, afterHazard, diff, hazardKind),
+          terrainChanges: asList(diff.terrain_changes), tileChanges: asList(diff.tile_status_changes)
+        });
+        effective = afterHazard;
+        continue;
+      }
+      if (kind === 'enemy' && result === 'skipped') {
+        outSteps.push({ kind: 'enemy', actorId: txt(raw.actor_id), skipped: true, skipReason: txt(raw.skip_reason), intent: raw.intent, beforeState: effective });
+        continue;
+      }
+      if (kind === 'burn') {
+        var afterBurn = raw.state_after;
+        outSteps.push({ kind: 'burn', beforeState: effective, afterState: afterBurn, diff: diff, victims: victimsFromResolutionDiff(effective, afterBurn, diff, '') });
+        effective = afterBurn;
+        continue;
+      }
+      if (kind === 'spawn') {
+        var spawnId = txt(raw.unit_id);
+        var spawnPos = coord(raw.pos);
+        if (result === 'skipped') {
+          outSteps.push({ kind: 'spawn', action: 'skipped', spawnId: spawnId, pos: spawnPos, skipReason: txt(raw.skip_reason), beforeState: effective });
+          continue;
+        }
+        var afterSpawn = raw.state_after;
+        if (result === 'spawned') {
+          var unitAfter = unitById(afterSpawn, spawnId);
+          if (!unitAfter) return { ok: false, reason: 'spawned unit missing from state_after' };
+          var animUnit = cloneState(unitAfter);
+          var finalUnit = unitById(finalState, spawnId);
+          if (finalUnit && isObj(finalUnit.intent)) animUnit.intent = finalUnit.intent;
+          outSteps.push({ kind: 'spawn', action: 'spawned', spawnId: spawnId, pos: spawnPos, unit: animUnit, beforeState: effective, afterState: afterSpawn, diff: diff });
+          effective = afterSpawn;
+        } else {
+          outSteps.push({
+            kind: 'spawn', action: 'blocked', spawnId: spawnId, pos: spawnPos,
+            occupantId: txt(raw.occupant_id), beforeState: effective, afterState: afterSpawn, diff: diff,
+            victims: victimsFromResolutionDiff(effective, afterSpawn, diff, '')
+          });
+          effective = afterSpawn;
+        }
+        continue;
+      }
+      if (kind === 'enemy' && result === 'resolved') {
+        var actorId = txt(raw.actor_id);
+        var afterEnemy = raw.state_after;
+        var actorBefore = unitById(effective, actorId);
+        var actorAfter = unitById(afterEnemy, actorId);
+        var from = actorBefore ? coord(actorBefore.pos) : null;
+        var landing = actorAfter ? coord(actorAfter.pos) : from;
+        var move = from && landing && !coordEq(from, landing) ? { from: from, to: landing } : null;
+        var intent = isObj(raw.intent) ? raw.intent : {};
+        var kindKey = snakeKey(intent.kind);
+        if (kindKey !== 'melee' && kindKey !== 'projectile' && kindKey !== 'artillery') {
+          kindKey = actorBefore && normalizeEnemyKind(actorBefore.enemy_kind) === 'spitter' ? 'projectile' : 'melee';
+        }
+        var dir = lookup(DIR_INFO, snakeKey(intent.dir)) || DIR_INFO.north;
+        var sim = dedupeStateActor(effective, actorId, landing || from);
+        var attackAllowed = intent.attack !== false;
+        var target = attackAllowed && (landing || from) ? resolveAttackTarget(sim, actorId, landing || from, intent, kindKey, dir) : null;
+        var probe = target ? attackEffectsFor(effective, afterEnemy, diff, actorId, target, kindKey, null) : null;
+        var hasAttack = !!(target && attackEffectsValid(probe));
+        var effects = hasAttack ? attackEffectsFor(effective, afterEnemy, diff, actorId, target, kindKey, null) : { victims: [], terrainChanges: [], buildingHit: false, damage: [], deaths: [], displacements: [] };
+        outSteps.push({
+          kind: 'enemy', actorId: actorId, skipped: false, intent: intent, attackKind: kindKey, dir: dir,
+          beforeState: effective, afterState: afterEnemy, diff: diff,
+          start: from, landing: landing, move: move, hasAttack: hasAttack,
+          target: hasAttack ? target : null, victims: effects.victims,
+          terrainChanges: hasAttack ? effects.terrainChanges : [], buildingHit: hasAttack && effects.buildingHit
+        });
+        effective = afterEnemy;
+        continue;
+      }
+      return { ok: false, reason: 'unsupported resolution step' };
+    }
+    return { ok: true, steps: outSteps, beforeState: resolution.state_before_resolution, resolvedState: effective };
+  }
   function computeEndActions(beforeState, afterState, diff) {
     var actions = [];
     var used = { damage: {}, deaths: {}, disp: {}, terrain: {} };
@@ -4420,7 +4830,7 @@
     return spawns;
   }
   function buildPlanForFrame(frame, index) {
-    var plan = { frame: frame, mode: 'plain', displayState: null, hudState: null, beforeState: null, afterState: null, actorId: null, actorKind: null, weapon: null, repair: false, start: null, hit: null, move: null, attack: null, victims: [], shots: [], enemyMoves: [], endActions: [], endDeaths: [], endTerrain: [], spawns: [], win: false, diff: null, opening: null, openingError: null, openingFallback: null, openingSchedule: null, openingDurationMs: 0, openingBoundaries: [] };
+    var plan = { frame: frame, mode: 'plain', displayState: null, hudState: null, beforeState: null, afterState: null, actorId: null, actorKind: null, weapon: null, repair: false, start: null, hit: null, move: null, attack: null, victims: [], shots: [], enemyMoves: [], endActions: [], endDeaths: [], endTerrain: [], spawns: [], win: false, diff: null, opening: null, openingError: null, openingFallback: null, openingSchedule: null, openingDurationMs: 0, openingBoundaries: [], usedResolution: false, resolutionSteps: [], resolutionError: null };
     var bi = frame && isInt(frame.board_index) && frame.board_index >= 0 && frame.board_index < boards.length ? frame.board_index : null;
     var displayState = bi !== null && boards[bi] && isObj(boards[bi].state) ? boards[bi].state : null;
     plan.displayState = displayState;
@@ -4477,13 +4887,22 @@
         if (!plan.actorId || !plan.actorKind) plan.mode = 'plain';
       } else {
         plan.mode = 'end';
-        var endActions = computeEndActions(prevState, displayState, diff);
-        plan.endActions = endActions.actions;
-        plan.shots = endActions.shots;
-        plan.enemyMoves = endActions.moves;
-        plan.endDeaths = endActions.remainingVictims;
-        plan.endTerrain = endActions.remainingTerrain;
-        plan.spawns = computeEndSpawns(displayState, diff);
+        var resolutionPlan = payload.resolution !== undefined
+          ? buildEndResolutionPlan(prevState, displayState, payload)
+          : { ok: false, reason: 'resolution missing' };
+        if (resolutionPlan.ok) {
+          plan.usedResolution = true;
+          plan.resolutionSteps = resolutionPlan.steps;
+        } else {
+          plan.resolutionError = resolutionPlan.reason || 'resolution invalid';
+          var endActions = computeEndActions(prevState, displayState, diff);
+          plan.endActions = endActions.actions;
+          plan.shots = endActions.shots;
+          plan.enemyMoves = endActions.moves;
+          plan.endDeaths = endActions.remainingVictims;
+          plan.endTerrain = endActions.remainingTerrain;
+          plan.spawns = computeEndSpawns(displayState, diff);
+        }
         plan.win = txt(payload.outcome) === 'WIN' || txt(displayState.status) === 'WIN';
       }
       return plan;
@@ -4528,6 +4947,9 @@
     if (type === 'sim') return 2450;
     if (type === 'act') return coord(payload.attack) ? 2750 : coord(payload.move) ? 1700 : 1300;
     if (type === 'end') {
+      if (plan && Array.isArray(plan.resolutionSteps) && plan.resolutionSteps.length) {
+        return Math.max(2400, 800 + plan.resolutionSteps.length * 850);
+      }
       var actionCount = plan && Array.isArray(plan.endActions) ? plan.endActions.length : 0;
       return Math.max(2000, 700 + actionCount * 1100);
     }
