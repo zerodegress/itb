@@ -1942,7 +1942,7 @@ class PlayerTemplateTests(unittest.TestCase):
             "let src = fs.readFileSync(" + json.dumps(str(player_path)) + ", 'utf8');",
             "const marker = '  window.__ITB_REPLAY__ = api;';",
             "if (src.indexOf(marker) < 0) throw new Error('player export marker missing');",
-            "src = src.replace(marker, '  window.__TEST__ = { parseCompactActiveBurrows: parseCompactActiveBurrows, parseCompactTraits: parseCompactTraits, normalizeTraitKey: normalizeTraitKey, normalizeTraitList: normalizeTraitList, renderBoardRoster: renderBoardRoster, parseCompactStatus: parseCompactStatus };\\n' + marker);",
+            "src = src.replace(marker, '  window.__TEST__ = { parseCompactActiveBurrows: parseCompactActiveBurrows, parseCompactTraits: parseCompactTraits, normalizeTraitKey: normalizeTraitKey, normalizeTraitList: normalizeTraitList, renderBoardRoster: renderBoardRoster, parseCompactStatus: parseCompactStatus, teamPalettes: TEAM_COLOR_PALETTES, resolveTeamPalette: resolveTeamPalette, resolveUnitTeamPalette: resolveUnitTeamPalette, extractExplicitTeamSpec: extractExplicitTeamSpec, normalizeHexColor: normalizeHexColor };\\n' + marker);",
             "const initMarker = '\\n  init();\\n';",
             "if (src.indexOf(initMarker) < 0) throw new Error('player init marker missing');",
             "src = src.replace(initMarker, '\\n');",
@@ -2253,6 +2253,65 @@ ENEMIES (resolve in order):
         self.assertIn("schedule.placement * placementCount", self.player_js)
         self.assertIn("playAccumulator = 0;", self.player_js)
 
+    def test_player_resolves_cold_war_team_palettes_and_unit_overrides(self):
+        script = [
+            "const output = {",
+            "  keys: Object.keys(testApi.teamPalettes).sort(),",
+            "  steel: testApi.resolveTeamPalette('p1', 'steel_blue'),",
+            "  crimson: testApi.resolveTeamPalette('p2', 'steel_blue'),",
+            "  ochre: testApi.resolveTeamPalette('p3', 'steel_blue'),",
+            "  olive: testApi.resolveTeamPalette('p4', 'steel_blue'),",
+            "  numbered: testApi.resolveTeamPalette(2, 'steel_blue'),",
+            "  fallback: testApi.resolveTeamPalette('not-a-palette', 'ochre_amber'),",
+            "  custom: testApi.resolveTeamPalette('#336699', 'steel_blue'),",
+            "  shortHex: testApi.resolveTeamPalette('#abc', 'steel_blue'),",
+            "  unitTeamColor: testApi.resolveUnitTeamPalette({ team_color: 'p2' }),",
+            "  unitTeam: testApi.resolveUnitTeamPalette({ team: 'ochre_amber' }),",
+            "  unitTeamId: testApi.resolveUnitTeamPalette({ team_id: 4 }),",
+            "  unitPlayerId: testApi.resolveUnitTeamPalette({ player_id: 3 }),",
+            "  unitPlayer: testApi.resolveUnitTeamPalette({ player: 'p4' }),",
+            "  unitColor: testApi.resolveUnitTeamPalette({ color: '#ff5500' }),",
+            "  unitDefault: testApi.resolveUnitTeamPalette({}),",
+            "  explicitSpec: testApi.extractExplicitTeamSpec({ player_id: 'p3' }),",
+            "  missingSpec: testApi.extractExplicitTeamSpec({ id: 'mech_a' })",
+            "};",
+            "process.stdout.write(JSON.stringify(output));",
+        ]
+        result = self.run_player_js("\n".join(script))
+        self.assertEqual(result["keys"], ["ochre_amber", "olive_teal", "rust_crimson", "steel_blue"])
+        palettes = {
+            "steel_blue": {"key": "steel_blue", "label": "P1 战术钢蓝", "team_base": "#4d6b85", "team_light": "#6787a3", "team_dark": "#364d61"},
+            "rust_crimson": {"key": "rust_crimson", "label": "P2 锈红军团", "team_base": "#8a413b", "team_light": "#a6564f", "team_dark": "#662c28"},
+            "ochre_amber": {"key": "ochre_amber", "label": "P3 荒漠赭黄", "team_base": "#a68646", "team_light": "#bfa05e", "team_dark": "#7d6230"},
+            "olive_teal": {"key": "olive_teal", "label": "P4 侦察橄榄", "team_base": "#4d705c", "team_light": "#658a75", "team_dark": "#365242"},
+        }
+        self.assertEqual(result["steel"], palettes["steel_blue"])
+        self.assertEqual(result["crimson"], palettes["rust_crimson"])
+        self.assertEqual(result["ochre"], palettes["ochre_amber"])
+        self.assertEqual(result["olive"], palettes["olive_teal"])
+        self.assertEqual(result["numbered"], palettes["rust_crimson"])
+        self.assertEqual(result["fallback"], palettes["ochre_amber"])
+        self.assertEqual(
+            result["custom"],
+            {"key": "#336699", "label": "#336699", "team_base": "#336699", "team_light": "#6088af", "team_dark": "#25496e"},
+        )
+        self.assertEqual(
+            result["shortHex"],
+            {"key": "#aabbcc", "label": "#aabbcc", "team_base": "#aabbcc", "team_light": "#bdcad7", "team_dark": "#7a8793"},
+        )
+        self.assertEqual(result["unitTeamColor"], palettes["rust_crimson"])
+        self.assertEqual(result["unitTeam"], palettes["ochre_amber"])
+        self.assertEqual(result["unitTeamId"], palettes["olive_teal"])
+        self.assertEqual(result["unitPlayerId"], palettes["ochre_amber"])
+        self.assertEqual(result["unitPlayer"], palettes["olive_teal"])
+        self.assertEqual(
+            result["unitColor"],
+            {"key": "#ff5500", "label": "#ff5500", "team_base": "#ff5500", "team_light": "#ff7a38", "team_dark": "#b83d00"},
+        )
+        self.assertEqual(result["unitDefault"], palettes["steel_blue"])
+        self.assertEqual(result["explicitSpec"], "p3")
+        self.assertIsNone(result["missingSpec"])
+
 
 DEMO_LEVEL_IDS = (
     "01_water_kill",
@@ -2540,6 +2599,111 @@ class CliTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(stdout, "")
         self.assertIn("render_replay:", stderr)
+
+
+class ColdWarTeamColorTests(unittest.TestCase):
+    def test_mech_assets_have_team_color_masks_and_player_wiring(self):
+        assets_dir = Path(__file__).resolve().parents[1] / "assets"
+        all_assets = json.loads((assets_dir / "json" / "all_assets.json").read_text(encoding="utf-8"))
+        for mech in ("mech_a", "mech_b", "mech_c"):
+            self.assertIn(mech, all_assets)
+            slots = {v[5] for v in all_assets[mech]["voxels"] if len(v) >= 6 and v[5]}
+            self.assertEqual(slots, {"team_base", "team_light", "team_dark"})
+            self.assertTrue((assets_dir / "vox" / f"{mech}.vox").is_file())
+            self.assertTrue((assets_dir / "glb" / f"{mech}.glb").is_file())
+
+        html_text = render_replay.render_player_html(render_replay.build_player_payload(
+            [{"stream": "pi", "kind": "assistant", "data": {"text": "ok"}, "replay_seq": 1}],
+            title="Team Color Check",
+        ))
+        for token in (
+            'id="team-color-select"',
+            "TEAM_COLOR_PALETTES",
+            "applyTeamPaletteToObject",
+            "setTeamColor",
+            "ITB_SET_TEAM_COLOR",
+        ):
+            self.assertIn(token, html_text)
+
+    def test_mech_assets_keep_steel_blue_defaults_for_team_slots(self):
+        assets_dir = Path(__file__).resolve().parents[1] / "assets"
+        all_assets = json.loads((assets_dir / "json" / "all_assets.json").read_text(encoding="utf-8"))
+        defaults = {"team_base": "#4d6b85", "team_light": "#6787a3", "team_dark": "#364d61"}
+        for mech in ("mech_a", "mech_b", "mech_c"):
+            counts = {slot: 0 for slot in defaults}
+            for voxel in all_assets[mech]["voxels"]:
+                if len(voxel) >= 6 and voxel[5] in defaults:
+                    self.assertEqual(voxel[3], defaults[voxel[5]], f"{mech} {voxel}")
+                    counts[voxel[5]] += 1
+            self.assertTrue(all(count > 0 for count in counts.values()), f"{mech} {counts}")
+
+    def test_player_joint_split_matches_new_mechs_and_all_call_sites(self):
+        player_js = (render_replay.DEFAULT_TEMPLATE.parent / "replay_player.js").read_text(encoding="utf-8")
+        for needle in (
+            "function createArticulatedUnit(kind, unitOrTeam) {",
+            "if (v[0] <= 2 && v[2] >= 5 && v[1] >= 4 && v[1] <= 6) fistVox.push(v);",
+            "var isBarrelSteel = !v[5] && (v[3] === '#434a54' || v[3] === '#2b3038' || v[3] === '#5d6673' || v[3] === '#7c8694'",
+            "if (v[1] >= 7 && v[2] >= 6 && isBarrelSteel) barrelVox.push(v);",
+            "var isCannonSteel = !v[5] && (v[3] === '#434a54' || v[3] === '#2b3038' || v[3] === '#5d6673' || v[3] === '#7c8694'",
+            "if (v[1] >= 5 && v[2] >= 7 && isCannonSteel) tankBarrelVox.push(v);",
+        ):
+            self.assertIn(needle, player_js)
+        owners = {
+            "addGhost": player_js.index("VoxelBoardScene.prototype.addGhost ="),
+            "startOpeningDrop": player_js.index("VoxelBoardScene.prototype.startOpeningDrop ="),
+            "commitState": player_js.index("VoxelBoardScene.prototype.commitState ="),
+            "animateEnemySpawn": player_js.index("VoxelBoardScene.prototype.animateEnemySpawn ="),
+            "restorePreviewUnits": player_js.index("VoxelBoardScene.prototype.restorePreviewUnits ="),
+        }
+        calls = list(re.finditer(r"createArticulatedUnit\(kind, (snapshot|unit)\)", player_js))
+        self.assertEqual(len(calls), 5)
+        self.assertNotIn("createArticulatedUnit(kind)", player_js)
+        seen = {}
+        for match in calls:
+            owner = max((pos, name) for name, pos in owners.items() if pos < match.start())[1]
+            seen[owner] = match.group(1)
+        self.assertEqual(
+            seen,
+            {
+                "addGhost": "snapshot",
+                "startOpeningDrop": "snapshot",
+                "commitState": "unit",
+                "animateEnemySpawn": "unit",
+                "restorePreviewUnits": "unit",
+            },
+        )
+
+    def test_player_maps_team_slots_in_place_and_exposes_api(self):
+        player_js = (render_replay.DEFAULT_TEMPLATE.parent / "replay_player.js").read_text(encoding="utf-8")
+        for needle in (
+            "var teamPalette = o.teamPalette || null;",
+            "var teamSlot = v.length >= 6 && typeof v[5] === 'string' ? v[5] : '';",
+            "var hexColor = (teamSlot && teamPalette && teamPalette[teamSlot]) ? teamPalette[teamSlot] : v[3];",
+            "if (teamSlots.length) im.userData.teamSlots = teamSlots;",
+            "function applyTeamPaletteToObject(root, palette) {",
+            "node.setColorAt(entry.index, tmpCol);",
+            "if (node.instanceColor) node.instanceColor.needsUpdate = true;",
+            "var fields = ['team_color', 'teamColor', 'team_palette', 'teamPalette', 'team', 'team_id', 'teamId', 'player_id', 'playerId', 'player', 'color'];",
+            "api.setTeamColor = setTeamColor;",
+            "api.setUnitTeamColor = setUnitTeamColor;",
+            "api.getTeamColor = function () { return activeTeamColorKey; };",
+            "api.teamPalettes = TEAM_COLOR_PALETTES;",
+            "window.ITB_SET_TEAM_COLOR = setTeamColor;",
+        ):
+            self.assertIn(needle, player_js)
+        html_text = render_replay.render_player_html(render_replay.build_player_payload(
+            [{"stream": "pi", "kind": "assistant", "data": {"text": "ok"}, "replay_seq": 1}],
+            title="Team Palette Check",
+        ))
+        for value, label in (
+            ("steel_blue", "P1 战术钢蓝"),
+            ("rust_crimson", "P2 锈红军团"),
+            ("ochre_amber", "P3 荒漠赭黄"),
+            ("olive_teal", "P4 侦察橄榄"),
+        ):
+            self.assertIn(f'<option value="{value}">{label}</option>', html_text)
+        for token in ("setUnitTeamColor", "getTeamColor", "teamPalettes", "#4d6b85", "#8a413b", "#a68646", "#4d705c"):
+            self.assertIn(token, html_text)
 
 
 if __name__ == "__main__":
