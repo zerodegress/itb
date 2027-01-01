@@ -213,6 +213,7 @@ pub fn new_game(level: &Level) -> Result<GameState, CoreError> {
         }
     } else {
         refresh_intents_for_turn(&mut state, 1);
+        execute_enemy_start_phase(&mut state, |_, _, _| {});
     }
     Ok(state)
 }
@@ -1472,16 +1473,18 @@ pub fn apply_deploy_with_opening(
         })
         .collect();
     let mut steps = Vec::new();
-    execute_enemy_phase(&mut next, |actor_id, after_state, activation| {
+    execute_enemy_start_phase(&mut next, |actor_id, after_state, activation| {
         let intent = match &activation {
-            EnemyActivation::Resolved { intent } => Some(intent.clone()),
-            EnemyActivation::Skipped { intent, .. } => intent.clone(),
+            EnemyStartActivation::Resolved { intent, .. } => Some(intent.clone()),
+            EnemyStartActivation::Skipped { intent, .. } => intent.clone(),
         };
         let outcome = match activation {
-            EnemyActivation::Resolved { .. } => OpeningStepOutcome::Resolved {
+            EnemyStartActivation::Resolved { .. } => OpeningStepOutcome::Resolved {
                 state_after: after_state.clone(),
             },
-            EnemyActivation::Skipped { reason, .. } => OpeningStepOutcome::Skipped { reason },
+            EnemyStartActivation::Skipped { reason, .. } => {
+                OpeningStepOutcome::Skipped { reason }
+            }
         };
         steps.push(OpeningStep {
             actor_id: actor_id.to_string(),
@@ -1496,7 +1499,6 @@ pub fn apply_deploy_with_opening(
     let state_after_opening = next.clone();
     let final_status = next.status;
     if final_status == GameStatus::Playing {
-        refresh_intents_for_turn(&mut next, 1);
         next.active_spawns = spawns_for_turn(&next.spawn_schedule, 2);
         next.pending_hazards = pending_hazards_for(&next.hazards, 1);
     }
@@ -2306,6 +2308,18 @@ enum EnemyActivation {
     },
 }
 
+enum EnemyStartActivation {
+    Resolved {
+        intent: Intent,
+        moved: bool,
+        webbed_target: Option<String>,
+    },
+    Skipped {
+        reason: OpeningSkipReason,
+        intent: Option<Intent>,
+    },
+}
+
 fn enemy_activation_order(state: &GameState) -> Vec<(u32, usize, String)> {
     let mut order: Vec<(u32, usize, String)> = state
         .units
@@ -2374,64 +2388,8 @@ where
         let Some(intent) = intent else {
             continue;
         };
-        let dest = intent_effective_origin(state, &state.units[index], &intent);
-        if dest != state.units[index].pos {
-            state.units[index].pos = dest;
-            enter_terrain_effects(state, &enemy_id, None);
-            reconcile_webbing(state);
-        }
-        let Some(index) = unit_index(state, &enemy_id) else {
-            continue;
-        };
-        if state.units[index].hp <= 0 {
-            on_step(
-                &enemy_id,
-                state,
-                EnemyActivation::Skipped {
-                    reason: OpeningSkipReason::Dead,
-                    intent: Some(intent),
-                },
-            );
-            continue;
-        }
-        if state.units[index].disabled
-            || state.units[index].statuses.contains(&UnitStatus::Frozen)
-            || tile_has_status(state, state.units[index].pos, TileStatus::Smoke)
-        {
-            let reason = enemy_skip_reason(state, &state.units[index])
-                .unwrap_or(OpeningSkipReason::NoIntent);
-            on_step(
-                &enemy_id,
-                state,
-                EnemyActivation::Skipped {
-                    reason,
-                    intent: Some(intent),
-                },
-            );
-            continue;
-        }
         let origin = state.units[index].pos;
         if intent.attack {
-            if state.units[index].enemy_kind == Some(EnemyKind::Webber)
-                && intent.kind == AttackKind::Melee
-            {
-                let target_pos = origin.step(intent.dir);
-                if let Some(target) = state
-                    .units
-                    .iter()
-                    .find(|unit| unit.pos == target_pos && unit.is_active_mech())
-                {
-                    let mech_id = target.id.clone();
-                    if let Some(mech_index) = unit_index(state, &mech_id) {
-                        state.units[mech_index].statuses.insert(UnitStatus::Webbed);
-                    }
-                    state
-                        .webbed_by
-                        .entry(mech_id)
-                        .or_default()
-                        .insert(enemy_id.clone());
-                }
-            }
             match intent.kind {
                 AttackKind::Melee => resolve_enemy_melee(state, origin, &intent),
                 AttackKind::Projectile => resolve_enemy_projectile(state, origin, &intent),
@@ -2443,6 +2401,109 @@ where
         reconcile_webbing(state);
         on_step(&enemy_id, state, EnemyActivation::Resolved { intent });
     }
+}
+
+fn execute_enemy_start_phase<F>(state: &mut GameState, mut on_step: F)
+where
+    F: FnMut(&str, &GameState, EnemyStartActivation),
+{
+    for (_, _, enemy_id) in enemy_activation_order(state) {
+        let Some(index) = unit_index(state, &enemy_id) else {
+            on_step(
+                &enemy_id,
+                state,
+                EnemyStartActivation::Skipped {
+                    reason: OpeningSkipReason::Dead,
+                    intent: None,
+                },
+            );
+            continue;
+        };
+        let intent = state.units[index].intent.clone();
+        if let Some(reason) = enemy_skip_reason(state, &state.units[index]) {
+            on_step(
+                &enemy_id,
+                state,
+                EnemyStartActivation::Skipped { reason, intent },
+            );
+            continue;
+        }
+        let Some(mut intent) = intent else {
+            continue;
+        };
+        let dest = intent_effective_origin(state, &state.units[index], &intent);
+        let mut moved = false;
+        if dest != state.units[index].pos {
+            state.units[index].pos = dest;
+            moved = true;
+            enter_terrain_effects(state, &enemy_id, None);
+            reconcile_webbing(state);
+        }
+        let Some(index) = unit_index(state, &enemy_id) else {
+            on_step(
+                &enemy_id,
+                state,
+                EnemyStartActivation::Skipped {
+                    reason: OpeningSkipReason::Dead,
+                    intent: Some(intent),
+                },
+            );
+            continue;
+        };
+        if let Some(reason) = enemy_skip_reason(state, &state.units[index]) {
+            if let Some(unit_intent) = state.units[index].intent.as_mut() {
+                unit_intent.move_to = None;
+            }
+            intent.move_to = None;
+            on_step(
+                &enemy_id,
+                state,
+                EnemyStartActivation::Skipped {
+                    reason,
+                    intent: Some(intent),
+                },
+            );
+            continue;
+        }
+        if let Some(unit_intent) = state.units[index].intent.as_mut() {
+            unit_intent.move_to = None;
+        }
+        intent.move_to = None;
+        let mut webbed_target = None;
+        if state.units[index].enemy_kind == Some(EnemyKind::Webber)
+            && intent.kind == AttackKind::Melee
+            && intent.attack
+        {
+            let target_pos = state.units[index].pos.step(intent.dir);
+            if let Some(target) = state
+                .units
+                .iter()
+                .find(|unit| unit.pos == target_pos && unit.is_active_mech())
+            {
+                let mech_id = target.id.clone();
+                if let Some(mech_index) = unit_index(state, &mech_id) {
+                    state.units[mech_index].statuses.insert(UnitStatus::Webbed);
+                }
+                state
+                    .webbed_by
+                    .entry(mech_id.clone())
+                    .or_default()
+                    .insert(enemy_id.clone());
+                webbed_target = Some(mech_id);
+            }
+        }
+        reconcile_webbing(state);
+        on_step(
+            &enemy_id,
+            state,
+            EnemyStartActivation::Resolved {
+                intent,
+                moved,
+                webbed_target,
+            },
+        );
+    }
+    reconcile_webbing(state);
 }
 
 pub fn apply_end(state: &GameState) -> Result<StepOutcome, CoreError> {
@@ -2622,17 +2683,35 @@ pub fn apply_end_with_resolution(state: &GameState) -> Result<EndOutcome, CoreEr
         }
         reconcile_webbing(&mut next);
         let new_turn = next.turn;
-        refresh_intents_for_turn(&mut next, new_turn);
-        let preview = spawns_for_turn(&next.spawn_schedule, new_turn.saturating_add(1));
-        next.active_spawns = preview;
-        let pending = pending_hazards_for(&next.hazards, new_turn);
-        next.pending_hazards = pending;
         for unit in next.units.iter_mut().filter(|unit| unit.is_mech()) {
             unit.moved = false;
             unit.acted = false;
             unit.move_origin = None;
         }
         next.displaced_by.clear();
+        let preview = spawns_for_turn(&next.spawn_schedule, new_turn.saturating_add(1));
+        next.active_spawns = preview;
+        let pending = pending_hazards_for(&next.hazards, new_turn);
+        next.pending_hazards = pending;
+        refresh_intents_for_turn(&mut next, new_turn);
+        let mut start_state_before = next.clone();
+        execute_enemy_start_phase(&mut next, |actor_id, after_state, activation| {
+            if let EnemyStartActivation::Resolved {
+                intent,
+                moved,
+                webbed_target,
+            } = activation
+            {
+                if moved || webbed_target.is_some() || after_state != &start_state_before {
+                    steps.push(EndStep::Start {
+                        actor_id: actor_id.to_string(),
+                        intent: Some(intent),
+                        state_after: after_state.clone(),
+                    });
+                }
+                start_state_before = after_state.clone();
+            }
+        });
         reconcile_webbing(&mut next);
     }
     reconcile_webbing(&mut next);

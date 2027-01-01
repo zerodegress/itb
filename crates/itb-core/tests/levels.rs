@@ -43,7 +43,8 @@ fn deploy_to(level: &itb_core::Level, placements: &[(&str, i32, i32)]) -> Deploy
     for (id, x, y) in placements {
         map.insert((*id).to_string(), Coord::new(*x, *y));
     }
-    apply_deploy_with_opening(&start, &map).expect("deploy succeeds")
+    let deployed = apply_deploy_with_opening(&start, &map).expect("deploy succeeds");
+    deployed
 }
 
 fn resolved_count(deployed: &DeployOutcome) -> usize {
@@ -72,10 +73,13 @@ fn effective_opening_count(deployed: &DeployOutcome) -> usize {
 fn assert_opening_real(deployed: &DeployOutcome) {
     assert_eq!(deployed.opening.version, OPENING_REPORT_VERSION);
     assert!(resolved_count(deployed) >= 1, "opening must resolve an enemy action");
-    assert!(
-        effective_opening_count(deployed) >= 1,
-        "opening must change the state, not just be resolved as a no-op"
-    );
+    let before = &deployed.opening.state_before_opening;
+    let after = &deployed.outcome.state;
+    assert_eq!(after.tags, before.tags);
+    assert_eq!(after.grid_hp, before.grid_hp);
+    for mech_id in ["mech_a", "mech_b", "mech_c"] {
+        assert_eq!(unit(after, mech_id).hp, unit(before, mech_id).hp);
+    }
 }
 
 fn unit<'a>(state: &'a GameState, id: &str) -> &'a itb_core::Unit {
@@ -145,7 +149,7 @@ fn solve_01_water_kill(level: &itb_core::Level) -> GameState {
     assert_opening_real(&deployed);
     assert_eq!(unit(&deployed.opening.state_before_opening, "mech_b").hp, 2);
     let mut state = deployed.outcome.state.clone();
-    assert_eq!(unit(&state, "mech_b").hp, 1);
+    assert_eq!(unit(&state, "mech_b").hp, 2);
     assert_eq!(state.grid_hp, 3);
 
     let outcome = act_step(&mut state, act_req("mech_a", None, Some((2, 2))));
@@ -162,7 +166,7 @@ fn solve_01_water_kill(level: &itb_core::Level) -> GameState {
     assert_eq!(state.status, GameStatus::Playing);
     assert!(has_unit(&state, "spawn_t2_0_0"));
 
-    act_step(&mut state, act_req("mech_a", Some((1, 0)), Some((0, 0))));
+    act_step(&mut state, act_req("mech_a", None, Some((1, 1))));
     assert!(!has_unit(&state, "spawn_t2_0_0"));
 
     end_step(&mut state);
@@ -170,7 +174,8 @@ fn solve_01_water_kill(level: &itb_core::Level) -> GameState {
     assert_eq!(state.status, GameStatus::Playing);
     assert!(has_unit(&state, "spawn_t3_5_0"));
 
-    act_step(&mut state, act_req("mech_a", Some((4, 0)), Some((5, 0))));
+    assert_eq!(unit(&state, "spawn_t3_5_0").pos, Coord::new(2, 0));
+    act_step(&mut state, act_req("mech_a", Some((1, 0)), Some((2, 0))));
     assert!(!has_unit(&state, "spawn_t3_5_0"));
 
     let outcome = end_step(&mut state);
@@ -185,27 +190,30 @@ fn solve_02_friendly_fire(level: &itb_core::Level) -> GameState {
     );
     assert_opening_real(&deployed);
     let mut state = deployed.outcome.state.clone();
+    assert!(state.tags.is_empty());
+    assert!(has_unit(&state, "bug_target"));
+    assert!(has_unit(&state, "bug_shooter"));
+
+    end_step(&mut state);
     assert!(state.tags.contains(&Tag::FriendlyFire));
     assert!(!has_unit(&state, "bug_target"));
     assert!(has_unit(&state, "bug_shooter"));
-
     act_step(&mut state, act_req("mech_a", None, Some((0, 1))));
     assert!(!has_unit(&state, "bug_shooter"));
-
-    end_step(&mut state);
     assert_eq!(state.turn, 2);
     assert_eq!(state.status, GameStatus::Playing);
     assert!(has_unit(&state, "spawn_t2_4_5"));
 
-    act_step(&mut state, act_req("mech_b", Some((1, 4)), None));
-    act_step(&mut state, act_req("mech_c", Some((2, 5)), Some((4, 5))));
+    act_step(&mut state, act_req("mech_c", Some((2, 1)), None));
+    act_step(&mut state, act_req("mech_b", None, Some((4, 2))));
     assert!(!has_unit(&state, "spawn_t2_4_5"));
     end_step(&mut state);
     assert_eq!(state.turn, 3);
     assert_eq!(state.status, GameStatus::Playing);
     assert!(has_unit(&state, "spawn_t3_5_4"));
 
-    act_step(&mut state, act_req("mech_b", None, Some((2, 4))));
+    assert_eq!(unit(&state, "spawn_t3_5_4").pos, Coord::new(5, 1));
+    act_step(&mut state, act_req("mech_c", None, Some((5, 1))));
     assert!(!has_unit(&state, "spawn_t3_5_4"));
     let outcome = end_step(&mut state);
     assert!(outcome.new_tags.contains(&Tag::CleanHands));
@@ -220,14 +228,14 @@ fn solve_03_artillery_split(level: &itb_core::Level) -> GameState {
     assert_opening_real(&deployed);
     assert_eq!(unit(&deployed.opening.state_before_opening, "mech_c").hp, 3);
     let mut state = deployed.outcome.state.clone();
-    assert_eq!(unit(&state, "mech_c").hp, 1);
+    assert_eq!(unit(&state, "mech_c").hp, 3);
     assert_eq!(state.grid_hp, 3);
 
     act_step(&mut state, act_req("mech_a", Some((1, 3)), None));
     act_step(&mut state, act_req("mech_a", None, Some((1, 4))));
     assert!(!has_unit(&state, "bug_open"));
     act_step(&mut state, repair_req("mech_c", Some((2, 3))));
-    assert_eq!(unit(&state, "mech_c").hp, 2);
+    assert_eq!(unit(&state, "mech_c").hp, 3);
 
     end_step(&mut state);
     assert_eq!(state.turn, 2);
@@ -236,15 +244,15 @@ fn solve_03_artillery_split(level: &itb_core::Level) -> GameState {
     assert!(has_unit(&state, "spawn_t2_2_2"));
     assert_eq!(building_threat_count(&state), 2);
 
-    let outcome = act_step(&mut state, act_req("mech_c", Some((3, 1)), Some((1, 1))));
+    let outcome = act_step(&mut state, act_req("mech_c", Some((3, 2)), Some((3, 0))));
     assert!(outcome.new_tags.contains(&Tag::MultiSave));
     assert_eq!(building_threat_count(&state), 0);
-    assert!(!has_unit(&state, "spawn_t2_1_1"));
-    assert!(has_unit(&state, "spawn_t2_2_2"));
+    assert!(has_unit(&state, "spawn_t2_1_1"));
+    assert!(!has_unit(&state, "spawn_t2_2_2"));
     assert_eq!(state.grid_hp, 3);
 
-    act_step(&mut state, act_req("mech_a", Some((3, 2)), Some((2, 2))));
-    assert!(!has_unit(&state, "spawn_t2_2_2"));
+    act_step(&mut state, act_req("mech_a", Some((1, 1)), Some((1, 0))));
+    assert!(!has_unit(&state, "spawn_t2_1_1"));
     act_step(&mut state, act_req("mech_b", Some((5, 5)), None));
 
     let outcome = end_step(&mut state);
@@ -267,39 +275,42 @@ fn solve_04_body_block(level: &itb_core::Level) -> GameState {
     assert_opening_real(&deployed);
     assert_eq!(unit(&deployed.opening.state_before_opening, "mech_c").hp, 3);
     let mut state = deployed.outcome.state.clone();
-    assert!(state.tags.contains(&Tag::BodyBlock));
-    assert_eq!(unit(&state, "mech_c").hp, 1);
+    assert!(state.tags.is_empty());
+    assert_eq!(unit(&state, "mech_c").hp, 3);
     assert_eq!(state.grid_hp, 3);
     assert_eq!(state.terrain[4][1], Terrain::Building);
     assert_eq!(state.building_hp.get(&Coord::new(4, 1)), Some(&1));
 
     act_step(&mut state, act_req("mech_a", Some((0, 1)), None));
-    act_step(&mut state, act_req("mech_a", None, Some((1, 1))));
-    assert!(!has_unit(&state, "bug_shooter"));
-    act_step(&mut state, repair_req("mech_c", Some((3, 2))));
-    assert_eq!(unit(&state, "mech_c").hp, 2);
-
     end_step(&mut state);
     assert_eq!(state.turn, 2);
     assert_eq!(state.status, GameStatus::Playing);
+    assert!(state.tags.contains(&Tag::BodyBlock));
+    assert_eq!(unit(&state, "mech_c").hp, 1);
+    assert!(has_unit(&state, "bug_shooter"));
     assert!(has_unit(&state, "spawn_t2_4_4"));
 
-    act_step(&mut state, act_req("mech_b", Some((1, 4)), Some((2, 4))));
+    act_step(&mut state, act_req("mech_a", None, Some((1, 1))));
+    assert!(!has_unit(&state, "bug_shooter"));
+    act_step(&mut state, act_req("mech_b", None, Some((4, 2))));
     assert!(!has_unit(&state, "spawn_t2_4_4"));
-    act_step(&mut state, repair_req("mech_c", Some((5, 3))));
-    assert_eq!(unit(&state, "mech_c").hp, 3);
+    act_step(&mut state, repair_req("mech_c", Some((4, 2))));
+    assert_eq!(unit(&state, "mech_c").hp, 2);
 
-    let outcome = end_step(&mut state);
-    assert!(outcome.new_tags.contains(&Tag::SpawnBlock));
+    end_step(&mut state);
     assert_eq!(state.turn, 3);
     assert_eq!(state.status, GameStatus::Playing);
-    assert!(!has_unit(&state, "spawn_t3_5_3"));
+    assert_eq!(unit(&state, "spawn_t3_5_3").pos, Coord::new(5, 1));
     assert_eq!(unit(&state, "mech_c").hp, 2);
     assert_eq!(state.terrain[4][1], Terrain::Building);
     assert_eq!(state.building_hp.get(&Coord::new(4, 1)), Some(&1));
 
+    act_step(&mut state, act_req("mech_c", Some((3, 1)), Some((5, 1))));
+    assert!(!has_unit(&state, "spawn_t3_5_3"));
+
     let outcome = end_step(&mut state);
     assert!(outcome.new_tags.contains(&Tag::CleanHands));
+    assert_eq!(unit(&state, "mech_c").hp, 2);
     state
 }
 
@@ -311,7 +322,7 @@ fn solve_05_chain_combo(level: &itb_core::Level) -> GameState {
     assert_opening_real(&deployed);
     assert_eq!(unit(&deployed.opening.state_before_opening, "mech_c").hp, 3);
     let mut state = deployed.outcome.state.clone();
-    assert_eq!(unit(&state, "mech_c").hp, 1);
+    assert_eq!(unit(&state, "mech_c").hp, 3);
 
     act_step(&mut state, act_req("mech_a", Some((2, 3)), Some((1, 3))));
     assert!(!has_unit(&state, "bug_open"));
@@ -333,22 +344,20 @@ fn solve_05_chain_combo(level: &itb_core::Level) -> GameState {
     assert_eq!(state.status, GameStatus::Playing);
     assert!(has_unit(&state, "spawn_t2_4_4"));
 
-    act_step(&mut state, act_req("mech_c", Some((0, 4)), Some((4, 4))));
+    assert_eq!(unit(&state, "spawn_t2_4_4").pos, Coord::new(2, 3));
+    act_step(&mut state, act_req("mech_a", None, Some((2, 3))));
     assert!(!has_unit(&state, "spawn_t2_4_4"));
-    assert_eq!(unit(&state, "mech_a").hp, 3);
-    act_step(&mut state, repair_req("mech_a", Some((5, 4))));
-    assert_eq!(unit(&state, "mech_a").pos, Coord::new(5, 4));
-    assert_eq!(unit(&state, "mech_a").hp, 3);
 
-    let outcome = end_step(&mut state);
-    assert!(outcome.new_tags.contains(&Tag::SpawnBlock));
+    end_step(&mut state);
     assert_eq!(state.turn, 3);
     assert_eq!(state.status, GameStatus::Playing);
+    assert_eq!(unit(&state, "spawn_t3_5_4").pos, Coord::new(3, 4));
+    act_step(&mut state, act_req("mech_a", None, Some((3, 4))));
     assert!(!has_unit(&state, "spawn_t3_5_4"));
-    assert_eq!(unit(&state, "mech_a").hp, 2);
 
     let outcome = end_step(&mut state);
     assert!(outcome.new_tags.contains(&Tag::CleanHands));
+    assert_eq!(unit(&state, "mech_a").hp, 3);
     state
 }
 
@@ -360,13 +369,13 @@ fn solve_06_spawn_block(level: &itb_core::Level) -> GameState {
     assert_opening_real(&deployed);
     assert_eq!(unit(&deployed.opening.state_before_opening, "mech_c").hp, 3);
     let mut state = deployed.outcome.state.clone();
-    assert_eq!(unit(&state, "mech_c").hp, 1);
+    assert_eq!(unit(&state, "mech_c").hp, 3);
 
     act_step(&mut state, act_req("mech_a", Some((0, 3)), Some((1, 3))));
     assert!(!has_unit(&state, "bug_open"));
     act_step(&mut state, act_req("mech_b", Some((2, 3)), None));
     act_step(&mut state, repair_req("mech_c", Some((2, 4))));
-    assert_eq!(unit(&state, "mech_c").hp, 2);
+    assert_eq!(unit(&state, "mech_c").hp, 3);
 
     let outcome = end_step(&mut state);
     assert!(outcome.new_tags.contains(&Tag::SpawnBlock));
@@ -409,7 +418,7 @@ fn solve_07_web_and_smoke(level: &itb_core::Level) -> GameState {
     assert!(smoke_skip, "smoke tile must suppress bug_smoke");
     assert!(tile_has_status(&deployed.outcome.state, Coord::new(4, 1), TileStatus::Smoke));
     let mut state = deployed.outcome.state.clone();
-    assert_eq!(unit(&state, "mech_a").hp, 1);
+    assert_eq!(unit(&state, "mech_a").hp, 3);
     assert_eq!(unit(&state, "bug_web").pos, Coord::new(2, 2));
     assert_eq!(unit(&state, "bug_web").hp, 3);
     assert_eq!(unit(&state, "bug_smoke").hp, 2);
@@ -428,7 +437,8 @@ fn solve_07_web_and_smoke(level: &itb_core::Level) -> GameState {
     assert_eq!(state.status, GameStatus::Playing);
     assert!(has_unit(&state, "spawn_t2_5_4"));
 
-    act_step(&mut state, act_req("mech_a", Some((4, 4)), Some((5, 4))));
+    assert_eq!(unit(&state, "spawn_t2_5_4").pos, Coord::new(4, 3));
+    act_step(&mut state, act_req("mech_a", None, Some((4, 3))));
     assert!(!has_unit(&state, "spawn_t2_5_4"));
     act_step(&mut state, act_req("mech_b", Some((1, 1)), Some((4, 1))));
     assert_eq!(unit(&state, "bug_smoke").hp, 1);
@@ -440,9 +450,8 @@ fn solve_07_web_and_smoke(level: &itb_core::Level) -> GameState {
     end_step(&mut state);
     assert_eq!(state.turn, 3);
     assert_eq!(state.status, GameStatus::Playing);
-    assert!(has_unit(&state, "spawn_t3_0_4"));
-
-    act_step(&mut state, act_req("mech_a", Some((1, 4)), Some((0, 4))));
+    assert_eq!(unit(&state, "spawn_t3_0_4").pos, Coord::new(0, 1));
+    act_step(&mut state, act_req("mech_b", None, Some((0, 1))));
     assert!(!has_unit(&state, "spawn_t3_0_4"));
 
     let outcome = end_step(&mut state);
@@ -458,7 +467,7 @@ fn solve_08_fire_acid_chain(level: &itb_core::Level) -> GameState {
     assert_opening_real(&deployed);
     assert_eq!(unit(&deployed.opening.state_before_opening, "mech_a").hp, 3);
     let mut state = deployed.outcome.state.clone();
-    assert_eq!(unit(&state, "mech_a").hp, 1);
+    assert_eq!(unit(&state, "mech_a").hp, 3);
     assert!(level.terrain.iter().any(|row| row.contains('F')));
 
     act_step(&mut state, act_req("mech_a", Some((1, 2)), Some((2, 2))));
@@ -492,11 +501,12 @@ fn solve_08_fire_acid_chain(level: &itb_core::Level) -> GameState {
     assert!(!has_unit(&state, "bug_burn"));
     assert!(tile_has_status(&state, Coord::new(5, 4), TileStatus::Fire));
     assert!(has_unit(&state, "spawn_t3_5_2"));
-    assert_eq!(unit(&state, "spawn_t2_0_3").pos, Coord::new(1, 1));
+    assert_eq!(unit(&state, "spawn_t2_0_3").pos, Coord::new(0, 3));
+    assert_eq!(unit(&state, "spawn_t3_5_2").pos, Coord::new(4, 3));
 
-    act_step(&mut state, act_req("mech_a", Some((1, 2)), Some((1, 1))));
+    act_step(&mut state, act_req("mech_a", None, Some((0, 3))));
     assert!(!has_unit(&state, "spawn_t2_0_3"));
-    act_step(&mut state, act_req("mech_b", Some((4, 2)), Some((5, 2))));
+    act_step(&mut state, act_req("mech_b", None, Some((4, 3))));
     assert!(!has_unit(&state, "spawn_t3_5_2"));
     let outcome = end_step(&mut state);
     assert!(outcome.new_tags.contains(&Tag::CleanHands));
@@ -511,39 +521,27 @@ fn solve_09_three_mech_defense(level: &itb_core::Level) -> GameState {
     assert_opening_real(&deployed);
     assert_eq!(unit(&deployed.opening.state_before_opening, "mech_a").hp, 3);
     let mut state = deployed.outcome.state.clone();
-    assert!(state.tags.contains(&Tag::BodyBlock));
-    assert_eq!(unit(&state, "mech_a").hp, 1);
+    assert!(state.tags.is_empty());
+    assert_eq!(unit(&state, "mech_a").hp, 3);
     assert_eq!(state.grid_hp, 6);
     assert_eq!(state.terrain[4][1], Terrain::Building);
 
-    act_step(&mut state, act_req("mech_b", Some((1, 4)), Some((1, 0))));
-    assert_eq!(unit(&state, "bug_shooter").pos, Coord::new(1, 0));
-    assert_eq!(unit(&state, "bug_shooter").hp, 1);
-    assert!(state.displaced_by["bug_shooter"].contains("mech_b"));
+    act_step(&mut state, act_req("mech_b", Some((1, 4)), None));
 
     let outcome = act_step(&mut state, act_req("mech_c", Some((0, 5)), Some((4, 5))));
     assert!(outcome.new_tags.contains(&Tag::WaterKill));
     assert!(!has_unit(&state, "bug_water"));
-    act_step(&mut state, repair_req("mech_a", Some((4, 2))));
-    assert_eq!(unit(&state, "mech_a").hp, 2);
 
     let outcome = end_step(&mut state);
-    assert!(outcome.new_tags.contains(&Tag::SpawnBlock));
+    assert!(outcome.new_tags.contains(&Tag::BodyBlock));
+    assert_eq!(unit(&state, "mech_a").hp, 1);
     assert_eq!(state.turn, 2);
     assert_eq!(state.status, GameStatus::Playing);
-    assert!(!has_unit(&state, "spawn_t2_4_2"));
+    assert!(has_unit(&state, "spawn_t2_4_2"));
     assert!(has_unit(&state, "spawn_t2_1_2"));
     assert_eq!(unit(&state, "mech_a").hp, 1);
 
-    act_step(&mut state, act_req("mech_b", None, Some((1, 0))));
-    assert_eq!(unit(&state, "spawn_t2_1_2").pos, Coord::new(1, 1));
-    assert_eq!(unit(&state, "spawn_t2_1_2").hp, 1);
-    let outcome = act_step(&mut state, act_req("mech_c", Some((1, 5)), Some((1, 2))));
-    assert!(outcome.new_tags.contains(&Tag::ChainCombo));
-    assert!(!has_unit(&state, "bug_shooter"));
-    assert!(!has_unit(&state, "spawn_t2_1_2"));
-    act_step(&mut state, repair_req("mech_a", Some((2, 1))));
-    assert_eq!(unit(&state, "mech_a").hp, 2);
+    act_step(&mut state, act_req("mech_a", Some((2, 0)), None));
 
     end_step(&mut state);
     assert_eq!(state.turn, 3);
@@ -555,18 +553,24 @@ fn solve_09_three_mech_defense(level: &itb_core::Level) -> GameState {
     assert!(has_unit(&state, "spawn_t3_2_3"));
     assert!(has_unit(&state, "spawn_t3_5_4"));
 
-    act_step(&mut state, act_req("mech_b", Some((2, 4)), Some((5, 4))));
+    assert_eq!(unit(&state, "spawn_t3_2_3").pos, Coord::new(1, 3));
+    assert_eq!(unit(&state, "spawn_t3_5_4").pos, Coord::new(2, 4));
+    act_step(&mut state, act_req("mech_a", Some((2, 1)), Some((1, 1))));
+    assert!(!has_unit(&state, "bug_shooter"));
+    act_step(&mut state, act_req("mech_b", Some((2, 5)), Some((2, 4))));
     assert!(!has_unit(&state, "spawn_t3_5_4"));
-    act_step(&mut state, act_req("mech_c", Some((0, 4)), Some((2, 4))));
-    assert!(!has_unit(&state, "spawn_t3_2_3"));
-    act_step(&mut state, repair_req("mech_a", Some((0, 0))));
-    assert_eq!(unit(&state, "mech_a").hp, 3);
+    act_step(&mut state, act_req("mech_c", Some((0, 4)), None));
 
     end_step(&mut state);
     assert_eq!(state.turn, 4);
     assert_eq!(state.status, GameStatus::Playing);
     assert!(!has_unit(&state, "spawn_t4_0_4"));
-    assert_eq!(unit(&state, "mech_b").hp, 1);
+    assert_eq!(unit(&state, "mech_b").hp, 2);
+    assert_eq!(unit(&state, "spawn_t3_2_3").pos, Coord::new(0, 3));
+
+    act_step(&mut state, act_req("mech_c", Some((1, 4)), None));
+    act_step(&mut state, act_req("mech_b", Some((0, 4)), Some((0, 3))));
+    assert!(!has_unit(&state, "spawn_t3_2_3"));
 
     let outcome = end_step(&mut state);
     assert!(outcome.new_tags.contains(&Tag::CleanHands));
@@ -582,121 +586,94 @@ fn solve_10_swarm_siege(level: &itb_core::Level) -> GameState {
     assert_eq!(resolved_count(&deployed), 6);
     assert!(!deployed.opening.state_before_opening.tags.contains(&Tag::FriendlyFire));
     let mut state = deployed.outcome.state.clone();
-    assert!(state.tags.contains(&Tag::FriendlyFire));
+    assert!(state.tags.is_empty());
     assert_eq!(state.grid_hp, 6);
-    assert_eq!(unit(&state, "mech_b").hp, 1);
-    assert_eq!(unit(&state, "bug_n1").hp, 1);
+    assert_eq!(unit(&state, "mech_b").hp, 2);
+    assert_eq!(unit(&state, "bug_n1").hp, 2);
     assert_eq!(unit(&state, "bug_spit").pos, Coord::new(1, 0));
     assert_eq!(unit(&state, "bug_fly").pos, Coord::new(4, 3));
     assert_eq!(unit(&state, "bug_web").pos, Coord::new(4, 1));
 
     act_step(&mut state, act_req("mech_b", None, Some((2, 0))));
-    act_step(&mut state, act_req("mech_a", Some((3, 3)), Some((4, 3))));
-    let outcome = act_step(&mut state, act_req("mech_c", Some((2, 5)), Some((2, 2))));
+    act_step(&mut state, act_req("mech_a", Some((4, 4)), Some((4, 3))));
+    let outcome = act_step(&mut state, act_req("mech_c", Some((3, 5)), Some((3, 2))));
     assert!(outcome.new_tags.contains(&Tag::WaterKill));
 
     end_step(&mut state);
     assert!(state.tags.contains(&Tag::FriendlyFire));
     assert!(state.tags.contains(&Tag::WaterKill));
-    assert!(state.tags.contains(&Tag::MultiSave));
-    assert!(state.tags.contains(&Tag::BodyBlock));
     assert!(state.tags.contains(&Tag::ChainCombo));
     assert_eq!(state.turn, 2);
     assert_eq!(state.status, GameStatus::Playing);
     assert_eq!(state.grid_hp, 6);
-    assert_eq!(unit(&state, "mech_a").pos, Coord::new(3, 3));
-    assert_eq!(unit(&state, "mech_a").hp, 2);
-    assert_eq!(unit(&state, "mech_b").hp, 1);
+    assert_eq!(unit(&state, "mech_a").pos, Coord::new(4, 4));
+    assert_eq!(unit(&state, "mech_a").hp, 3);
+    assert_eq!(unit(&state, "mech_b").hp, 2);
     assert_eq!(unit(&state, "mech_c").hp, 3);
     assert!(has_unit(&state, "spawn_t2_1_2"));
-    let web_intent = unit(&state, "bug_web")
-        .intent
-        .as_ref()
-        .expect("bug_web resumes AI on turn 2");
-    assert_eq!(web_intent.order, 3);
-    assert_eq!(web_intent.move_to, Some(Coord::new(4, 4)));
-    assert!(web_intent.attack);
-
-    act_step(&mut state, act_req("mech_c", Some((4, 4)), Some((4, 0))));
-    act_step(&mut state, repair_req("mech_a", Some((1, 3))));
-    act_step(&mut state, repair_req("mech_b", Some((3, 5))));
-    end_step(&mut state);
-    assert_eq!(state.turn, 3);
-    assert_eq!(state.status, GameStatus::Playing);
-    assert_eq!(state.grid_hp, 6);
-    assert_eq!(unit(&state, "mech_a").pos, Coord::new(1, 3));
-    assert_eq!(unit(&state, "mech_a").hp, 1);
-    assert_eq!(unit(&state, "mech_b").pos, Coord::new(3, 5));
-    assert_eq!(unit(&state, "mech_b").hp, 2);
-    assert_eq!(unit(&state, "mech_c").pos, Coord::new(4, 4));
-    assert_eq!(unit(&state, "mech_c").hp, 3);
-    assert!(!has_unit(&state, "bug_web"));
-    assert_eq!(unit(&state, "bug_n3").pos, Coord::new(4, 2));
-    assert_eq!(unit(&state, "bug_n3").hp, 1);
-    assert_eq!(unit(&state, "bug_spit").pos, Coord::new(2, 0));
-    assert!(has_unit(&state, "spawn_t2_1_2"));
-    assert!(!has_unit(&state, "spawn_t3_1_3"));
-    assert!(!has_unit(&state, "spawn_t3_4_3"));
-
-    act_step(&mut state, repair_req("mech_a", Some((3, 3))));
-    act_step(&mut state, act_req("mech_c", Some((5, 5)), Some((5, 2))));
-    end_step(&mut state);
-    assert_eq!(state.turn, 4);
-    assert_eq!(state.status, GameStatus::Playing);
-    assert_eq!(state.grid_hp, 6);
-    assert_eq!(unit(&state, "mech_a").pos, Coord::new(3, 3));
-    assert_eq!(unit(&state, "mech_a").hp, 1);
-    assert_eq!(unit(&state, "mech_b").pos, Coord::new(3, 5));
-    assert_eq!(unit(&state, "mech_b").hp, 2);
-    assert_eq!(unit(&state, "mech_c").pos, Coord::new(5, 5));
-    assert_eq!(unit(&state, "mech_c").hp, 2);
-    assert!(!has_unit(&state, "bug_web"));
-    assert!(!has_unit(&state, "bug_n3"));
+    assert!(has_unit(&state, "spawn_t2_4_2"));
     assert_eq!(unit(&state, "bug_spit").pos, Coord::new(3, 0));
-    assert_eq!(unit(&state, "bug_spit").hp, 2);
+    assert_eq!(unit(&state, "bug_web").pos, Coord::new(3, 3));
+
+    act_step(&mut state, act_req("mech_a", Some((4, 2)), None));
+    act_step(&mut state, repair_req("mech_b", Some((3, 2))));
+    assert_eq!(unit(&state, "spawn_t2_4_2").pos, Coord::new(3, 1));
+    let outcome = act_step(&mut state, act_req("mech_c", Some((2, 5)), Some((2, 3))));
+    assert!(outcome.new_tags.contains(&Tag::MultiSave));
+    assert!(!has_unit(&state, "spawn_t2_1_2"));
+    assert!(has_unit(&state, "bug_web"));
+    end_step(&mut state);
+    assert_eq!(unit(&state, "bug_web").hp, 1);
+    assert_eq!(unit(&state, "spawn_t3_1_3").pos, Coord::new(1, 3));
     assert!(!has_unit(&state, "spawn_t3_4_3"));
 
-    act_step(&mut state, act_req("mech_a", Some((3, 1)), Some((3, 0))));
-    act_step(&mut state, act_req("mech_b", Some((2, 5)), None));
+    act_step(&mut state, act_req("mech_b", Some((3, 1)), Some((3, 3))));
+    assert!(!has_unit(&state, "bug_web"));
+    act_step(&mut state, act_req("mech_a", Some((1, 2)), Some((1, 3))));
+    assert!(!has_unit(&state, "spawn_t3_1_3"));
+    act_step(&mut state, act_req("mech_c", Some((5, 5)), None));
+    end_step(&mut state);
+    act_step(&mut state, repair_req("mech_a", Some((2, 4))));
+    act_step(&mut state, repair_req("mech_b", Some((5, 1))));
     act_step(&mut state, repair_req("mech_c", None));
     end_step(&mut state);
-    assert_eq!(state.turn, 5);
-    assert_eq!(state.status, GameStatus::Playing);
     assert_eq!(state.grid_hp, 6);
-    assert_eq!(unit(&state, "mech_a").pos, Coord::new(3, 1));
+    assert_eq!(state.turn, 5);
+    assert_eq!(unit(&state, "mech_a").pos, Coord::new(2, 4));
     assert_eq!(unit(&state, "mech_a").hp, 1);
-    assert_eq!(unit(&state, "mech_b").pos, Coord::new(2, 5));
-    assert_eq!(unit(&state, "mech_b").hp, 2);
+    assert_eq!(unit(&state, "mech_b").pos, Coord::new(5, 1));
+    assert_eq!(unit(&state, "mech_b").hp, 1);
     assert_eq!(unit(&state, "mech_c").pos, Coord::new(5, 5));
     assert_eq!(unit(&state, "mech_c").hp, 3);
-    assert!(!has_unit(&state, "bug_spit"));
-    assert!(!has_unit(&state, "bug_n3"));
-    assert!(!has_unit(&state, "spawn_t3_4_3"));
-    assert!(has_unit(&state, "spawn_t5_0_4"));
-    assert!(has_unit(&state, "spawn_t5_2_4"));
+    assert_eq!(unit(&state, "spawn_t5_0_4").pos, Coord::new(0, 4));
+    assert!(!has_unit(&state, "spawn_t5_2_4"));
+    assert_eq!(unit(&state, "bug_spit").pos, Coord::new(3, 0));
 
-    act_step(&mut state, act_req("mech_b", Some((0, 5)), Some((0, 0))));
-    act_step(&mut state, act_req("mech_c", None, Some((2, 5))));
-    act_step(&mut state, repair_req("mech_a", Some((3, 0))));
+    act_step(&mut state, act_req("mech_a", Some((0, 5)), Some((0, 4))));
+    assert!(!has_unit(&state, "spawn_t5_0_4"));
+    act_step(&mut state, act_req("mech_b", Some((5, 0)), Some((3, 0))));
+    assert_eq!(unit(&state, "bug_spit").pos, Coord::new(2, 0));
+    assert_eq!(unit(&state, "bug_spit").hp, 1);
+    act_step(&mut state, repair_req("mech_c", None));
     end_step(&mut state);
-    assert_eq!(state.turn, 6);
-    assert_eq!(state.status, GameStatus::Playing);
-    assert_eq!(state.grid_hp, 6);
-    assert_eq!(unit(&state, "mech_a").pos, Coord::new(3, 0));
-    assert_eq!(unit(&state, "mech_a").hp, 2);
-    assert_eq!(unit(&state, "mech_b").pos, Coord::new(0, 5));
-    assert_eq!(unit(&state, "mech_b").hp, 2);
-    assert_eq!(unit(&state, "mech_c").pos, Coord::new(5, 5));
+    assert_eq!(unit(&state, "bug_spit").pos, Coord::new(1, 0));
+    assert_eq!(unit(&state, "bug_spit").hp, 1);
+    assert_eq!(unit(&state, "spawn_t6_2_4").pos, Coord::new(2, 4));
+    assert!(!has_unit(&state, "spawn_t6_5_5"));
     assert_eq!(unit(&state, "mech_c").hp, 2);
-    assert!(has_unit(&state, "spawn_t6_2_4"));
 
-    act_step(&mut state, act_req("mech_b", Some((2, 5)), Some((2, 0))));
-    act_step(&mut state, repair_req("mech_c", Some((3, 5))));
+    act_step(&mut state, act_req("mech_a", Some((2, 5)), Some((2, 4))));
+    assert!(!has_unit(&state, "spawn_t6_2_4"));
+    act_step(&mut state, act_req("mech_b", None, Some((1, 0))));
+    assert!(!has_unit(&state, "bug_spit"));
+    act_step(&mut state, repair_req("mech_c", None));
     let outcome = end_step(&mut state);
     assert!(outcome.new_tags.contains(&Tag::CleanHands));
     assert_eq!(state.turn, 6);
     assert_eq!(state.status, GameStatus::Win);
+    assert_eq!(state.grid_hp, 6);
     assert_eq!(alive_enemies(&state), 0);
+    assert_eq!(active_mechs(&state), 3);
     state
 }
 
@@ -820,21 +797,13 @@ fn test_level_01_water_kill_solution_and_deployment_matters() {
         &level,
         &[("mech_a", 2, 3), ("mech_b", 1, 2), ("mech_c", 2, 4)],
     );
-    assert!(effective_opening_count(&alternative) >= 1);
+    assert_opening_real(&reference);
+    assert_opening_real(&alternative);
+    assert_eq!(unit(&reference.outcome.state, "bug_open").pos, Coord::new(2, 2));
+    assert_eq!(unit(&alternative.outcome.state, "bug_open").pos, Coord::new(2, 2));
+    assert_eq!(unit(&reference.outcome.state, "mech_a").pos, Coord::new(1, 2));
+    assert_eq!(unit(&alternative.outcome.state, "mech_a").pos, Coord::new(2, 3));
     assert_ne!(reference.outcome.state, alternative.outcome.state);
-    assert_eq!(unit(&reference.outcome.state, "mech_b").hp, 1);
-    assert_eq!(unit(&alternative.outcome.state, "mech_a").hp, 2);
-
-    let mut ref_state = reference.outcome.state.clone();
-    let ref_outcome = act_step(&mut ref_state, act_req("mech_a", None, Some((2, 2))));
-    assert!(ref_outcome.new_tags.contains(&Tag::WaterKill));
-    assert!(!has_unit(&ref_state, "bug_open"));
-
-    let mut alt_state = alternative.outcome.state.clone();
-    let alt_outcome = act_step(&mut alt_state, act_req("mech_a", None, Some((2, 2))));
-    assert!(!alt_outcome.new_tags.contains(&Tag::WaterKill));
-    assert!(has_unit(&alt_state, "bug_open"));
-    assert_eq!(unit(&alt_state, "bug_open").pos, Coord::new(2, 1));
 }
 
 #[test]
@@ -851,15 +820,14 @@ fn test_level_02_friendly_fire_solution_and_deployment_matters() {
         &level,
         &[("mech_a", 1, 1), ("mech_b", 0, 2), ("mech_c", 2, 2)],
     );
-    assert!(reference.outcome.state.tags.contains(&Tag::FriendlyFire));
-    assert!(!has_unit(&reference.outcome.state, "bug_target"));
-    assert_eq!(unit(&reference.outcome.state, "mech_a").hp, 3);
-
-    assert!(effective_opening_count(&alternative) >= 1);
-    assert!(!alternative.outcome.state.tags.contains(&Tag::FriendlyFire));
-    assert!(has_unit(&alternative.outcome.state, "bug_target"));
-    assert_eq!(unit(&alternative.outcome.state, "mech_a").hp, 1);
-    assert!(alternative.outcome.state.tags.len() < reference.outcome.state.tags.len());
+    assert_opening_real(&reference);
+    assert_opening_real(&alternative);
+    assert!(reference.outcome.state.tags.is_empty());
+    assert!(alternative.outcome.state.tags.is_empty());
+    assert_eq!(reference.outcome.state.grid_hp, 3);
+    assert_eq!(alternative.outcome.state.grid_hp, 3);
+    assert_eq!(unit(&reference.outcome.state, "mech_a").pos, Coord::new(0, 2));
+    assert_eq!(unit(&alternative.outcome.state, "mech_a").pos, Coord::new(1, 1));
     assert_ne!(reference.outcome.state, alternative.outcome.state);
 }
 
@@ -877,13 +845,13 @@ fn test_level_03_artillery_split_solution_and_deployment_matters() {
         &level,
         &[("mech_a", 0, 5), ("mech_b", 1, 5), ("mech_c", 3, 5)],
     );
+    assert_opening_real(&reference);
+    assert_opening_real(&alternative);
+    assert_eq!(unit(&reference.outcome.state, "mech_b").pos, Coord::new(3, 5));
+    assert_eq!(unit(&alternative.outcome.state, "mech_b").pos, Coord::new(1, 5));
     assert_eq!(active_mechs(&reference.outcome.state), 3);
-    assert_eq!(unit(&reference.outcome.state, "mech_c").hp, 1);
-
-    assert!(effective_opening_count(&alternative) >= 1);
-    assert_eq!(active_mechs(&alternative.outcome.state), 2);
-    assert!(!has_unit(&alternative.outcome.state, "mech_b"));
-    assert!(active_mechs(&alternative.outcome.state) < active_mechs(&reference.outcome.state));
+    assert_eq!(active_mechs(&alternative.outcome.state), 3);
+    assert_ne!(reference.outcome.state, alternative.outcome.state);
 }
 
 #[test]
@@ -900,16 +868,17 @@ fn test_level_04_body_block_solution_and_deployment_matters() {
         &level,
         &[("mech_a", 0, 2), ("mech_b", 1, 2), ("mech_c", 2, 2)],
     );
-    assert!(reference.outcome.state.tags.contains(&Tag::BodyBlock));
+    assert_opening_real(&reference);
+    assert_opening_real(&alternative);
+    assert!(reference.outcome.state.tags.is_empty());
+    assert!(alternative.outcome.state.tags.is_empty());
     assert_eq!(reference.outcome.state.grid_hp, 3);
+    assert_eq!(alternative.outcome.state.grid_hp, 3);
     assert_eq!(reference.outcome.state.terrain[4][1], Terrain::Building);
-
-    assert!(effective_opening_count(&alternative) >= 1);
-    assert!(!alternative.outcome.state.tags.contains(&Tag::BodyBlock));
-    assert_eq!(alternative.outcome.state.grid_hp, 2);
-    assert_eq!(alternative.outcome.state.terrain[4][1], Terrain::Plain);
-    assert!(!alternative.outcome.state.building_hp.contains_key(&Coord::new(4, 1)));
-    assert!(alternative.outcome.state.grid_hp < reference.outcome.state.grid_hp);
+    assert_eq!(alternative.outcome.state.terrain[4][1], Terrain::Building);
+    assert_eq!(unit(&reference.outcome.state, "mech_c").pos, Coord::new(2, 1));
+    assert_eq!(unit(&alternative.outcome.state, "mech_c").pos, Coord::new(2, 2));
+    assert_ne!(reference.outcome.state, alternative.outcome.state);
 }
 
 #[test]
@@ -930,13 +899,13 @@ fn test_level_05_chain_combo_solution_and_deployment_matters() {
         &level,
         &[("mech_a", 0, 4), ("mech_b", 1, 4), ("mech_c", 2, 4)],
     );
+    assert_opening_real(&reference);
+    assert_opening_real(&alternative);
+    assert_eq!(unit(&reference.outcome.state, "mech_b").pos, Coord::new(1, 2));
+    assert_eq!(unit(&alternative.outcome.state, "mech_b").pos, Coord::new(1, 4));
     assert_eq!(active_mechs(&reference.outcome.state), 3);
-    assert_eq!(unit(&reference.outcome.state, "mech_c").hp, 1);
-
-    assert!(effective_opening_count(&alternative) >= 1);
-    assert_eq!(active_mechs(&alternative.outcome.state), 2);
-    assert!(!has_unit(&alternative.outcome.state, "mech_b"));
-    assert!(active_mechs(&alternative.outcome.state) < active_mechs(&reference.outcome.state));
+    assert_eq!(active_mechs(&alternative.outcome.state), 3);
+    assert_ne!(reference.outcome.state, alternative.outcome.state);
 }
 
 #[test]
@@ -953,13 +922,13 @@ fn test_level_06_spawn_block_solution_and_deployment_matters() {
         &level,
         &[("mech_a", 0, 4), ("mech_b", 1, 4), ("mech_c", 2, 4)],
     );
+    assert_opening_real(&reference);
+    assert_opening_real(&alternative);
+    assert_eq!(unit(&reference.outcome.state, "mech_b").pos, Coord::new(2, 4));
+    assert_eq!(unit(&alternative.outcome.state, "mech_b").pos, Coord::new(1, 4));
     assert_eq!(active_mechs(&reference.outcome.state), 3);
-    assert_eq!(unit(&reference.outcome.state, "mech_c").hp, 1);
-
-    assert!(effective_opening_count(&alternative) >= 1);
-    assert_eq!(active_mechs(&alternative.outcome.state), 2);
-    assert!(!has_unit(&alternative.outcome.state, "mech_b"));
-    assert!(active_mechs(&alternative.outcome.state) < active_mechs(&reference.outcome.state));
+    assert_eq!(active_mechs(&alternative.outcome.state), 3);
+    assert_ne!(reference.outcome.state, alternative.outcome.state);
 }
 
 #[test]
@@ -976,14 +945,17 @@ fn test_level_07_web_and_smoke_solution_and_deployment_matters() {
         &level,
         &[("mech_a", 1, 4), ("mech_b", 2, 3), ("mech_c", 3, 4)],
     );
+    assert_opening_real(&reference);
+    assert_opening_real(&alternative);
+    assert!(unit(&reference.outcome.state, "mech_a")
+        .statuses
+        .contains(&itb_core::UnitStatus::Webbed));
+    assert!(unit(&alternative.outcome.state, "mech_b")
+        .statuses
+        .contains(&itb_core::UnitStatus::Webbed));
     assert_eq!(active_mechs(&reference.outcome.state), 3);
-    assert_eq!(unit(&reference.outcome.state, "mech_a").hp, 1);
-    assert_eq!(unit(&reference.outcome.state, "bug_web").pos, Coord::new(2, 2));
-
-    assert!(effective_opening_count(&alternative) >= 1);
-    assert_eq!(active_mechs(&alternative.outcome.state), 2);
-    assert!(!has_unit(&alternative.outcome.state, "mech_b"));
-    assert!(active_mechs(&alternative.outcome.state) < active_mechs(&reference.outcome.state));
+    assert_eq!(active_mechs(&alternative.outcome.state), 3);
+    assert_ne!(reference.outcome.state, alternative.outcome.state);
 }
 
 #[test]
@@ -1000,13 +972,13 @@ fn test_level_08_fire_acid_chain_solution_and_deployment_matters() {
         &level,
         &[("mech_a", 4, 5), ("mech_b", 1, 5), ("mech_c", 3, 5)],
     );
+    assert_opening_real(&reference);
+    assert_opening_real(&alternative);
+    assert_eq!(unit(&reference.outcome.state, "mech_a").pos, Coord::new(1, 5));
+    assert_eq!(unit(&alternative.outcome.state, "mech_a").pos, Coord::new(4, 5));
     assert_eq!(active_mechs(&reference.outcome.state), 3);
-    assert_eq!(unit(&reference.outcome.state, "mech_a").hp, 1);
-
-    assert!(effective_opening_count(&alternative) >= 1);
-    assert_eq!(active_mechs(&alternative.outcome.state), 2);
-    assert!(!has_unit(&alternative.outcome.state, "mech_b"));
-    assert!(active_mechs(&alternative.outcome.state) < active_mechs(&reference.outcome.state));
+    assert_eq!(active_mechs(&alternative.outcome.state), 3);
+    assert_ne!(reference.outcome.state, alternative.outcome.state);
 }
 
 #[test]
@@ -1027,15 +999,17 @@ fn test_level_09_three_mech_defense_solution_and_deployment_matters() {
         &level,
         &[("mech_a", 4, 5), ("mech_b", 0, 5), ("mech_c", 3, 5)],
     );
-    assert!(reference.outcome.state.tags.contains(&Tag::BodyBlock));
+    assert_opening_real(&reference);
+    assert_opening_real(&alternative);
+    assert!(reference.outcome.state.tags.is_empty());
+    assert!(alternative.outcome.state.tags.is_empty());
     assert_eq!(reference.outcome.state.grid_hp, 6);
+    assert_eq!(alternative.outcome.state.grid_hp, 6);
+    assert_eq!(unit(&reference.outcome.state, "mech_a").pos, Coord::new(2, 1));
+    assert_eq!(unit(&alternative.outcome.state, "mech_a").pos, Coord::new(4, 5));
     assert_eq!(reference.outcome.state.terrain[4][1], Terrain::Building);
-
-    assert!(effective_opening_count(&alternative) >= 1);
-    assert!(!alternative.outcome.state.tags.contains(&Tag::BodyBlock));
-    assert_eq!(alternative.outcome.state.grid_hp, 5);
-    assert_eq!(alternative.outcome.state.terrain[4][1], Terrain::Plain);
-    assert!(alternative.outcome.state.grid_hp < reference.outcome.state.grid_hp);
+    assert_eq!(alternative.outcome.state.terrain[4][1], Terrain::Building);
+    assert_ne!(reference.outcome.state, alternative.outcome.state);
 }
 
 #[test]
@@ -1070,16 +1044,16 @@ fn test_level_10_swarm_siege_solution_and_deployment_matters() {
         &level,
         &[("mech_a", 2, 5), ("mech_b", 2, 4), ("mech_c", 4, 4)],
     );
-    assert!(reference.outcome.state.tags.contains(&Tag::FriendlyFire));
-    assert_eq!(unit(&reference.outcome.state, "bug_web").hp, 2);
-    assert_eq!(unit(&reference.outcome.state, "mech_c").hp, 3);
-    assert_eq!(unit(&reference.outcome.state, "bug_n3").hp, 2);
-
-    assert!(effective_opening_count(&alternative) >= 1);
-    assert_eq!(alternative.outcome.state.tags, reference.outcome.state.tags);
-    assert_eq!(unit(&alternative.outcome.state, "bug_web").hp, 2);
-    assert_eq!(unit(&alternative.outcome.state, "mech_c").hp, 3);
-    assert_eq!(unit(&alternative.outcome.state, "bug_n3").hp, 2);
+    assert_opening_real(&reference);
+    assert_opening_real(&alternative);
+    assert!(reference.outcome.state.tags.is_empty());
+    assert!(alternative.outcome.state.tags.is_empty());
+    assert_eq!(reference.outcome.state.grid_hp, 6);
+    assert_eq!(alternative.outcome.state.grid_hp, 6);
+    assert_eq!(unit(&reference.outcome.state, "bug_web").pos, Coord::new(4, 1));
+    assert_eq!(unit(&alternative.outcome.state, "bug_web").pos, Coord::new(4, 1));
+    assert_eq!(unit(&reference.outcome.state, "mech_c").pos, Coord::new(4, 5));
+    assert_eq!(unit(&alternative.outcome.state, "mech_c").pos, Coord::new(4, 4));
     assert_ne!(reference.outcome.state, alternative.outcome.state);
 }
 

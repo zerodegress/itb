@@ -1399,7 +1399,7 @@ fn deploy_mixed_static_and_ai_assigns_first_turn_intents_and_preview_spawns() {
             dir: crate::model::Direction::North,
             target: None,
             push: false,
-            move_to: Some(Coord::new(3, 1)),
+            move_to: None,
             attack: false,
         })
     );
@@ -1420,7 +1420,7 @@ fn deploy_mixed_static_and_ai_assigns_first_turn_intents_and_preview_spawns() {
         .last()
         .expect("opening should record a resolved step");
     assert_eq!(&deployed.opening.state_after_opening, last_resolved);
-    assert_ne!(deployed.opening.state_after_opening, deployed.outcome.state);
+    assert_eq!(deployed.opening.state_after_opening, deployed.outcome.state);
     assert_eq!(
         find_unit(&deployed.opening.state_after_opening, "bug_s").pos,
         Coord::new(5, 0)
@@ -1449,21 +1449,21 @@ fn deploy_mixed_static_and_ai_assigns_first_turn_intents_and_preview_spawns() {
 
 #[test]
 fn webbed_ai_enemy_stays_put_and_aims_while_unwebbed_control_moves() {
-    let webbed_state = {
-        let level = level_value(
-            empty_rows(),
-            (1, 2),
-            (5, 5),
-            vec![{
-                let mut bug = ai_enemy("bug", 2, (2, 2), "melee_bug", 1, 2);
-                bug["statuses"] = json!(["Webbed"]);
-                bug
-            }],
-            1,
-            5,
-        );
-        game_from_level(level)
-    };
+    let mut webbed_state = game_from_level(level_value(
+        empty_rows(),
+        (1, 2),
+        (5, 5),
+        vec![ai_enemy("bug", 2, (2, 2), "melee_bug", 1, 2)],
+        1,
+        5,
+    ));
+    {
+        let bug = find_unit_mut(&mut webbed_state, "bug");
+        bug.pos = Coord::new(2, 2);
+        bug.statuses.insert(UnitStatus::Webbed);
+        bug.intent = None;
+    }
+    super::refresh_intents_for_turn(&mut webbed_state, 1);
     let bug = find_unit(&webbed_state, "bug");
     assert_eq!(bug.pos, Coord::new(2, 2));
     assert_eq!(
@@ -1493,7 +1493,7 @@ fn webbed_ai_enemy_stays_put_and_aims_while_unwebbed_control_moves() {
         5,
     ));
     let control_bug = find_unit(&control_state, "bug");
-    assert_eq!(control_bug.pos, Coord::new(2, 2));
+    assert_eq!(control_bug.pos, Coord::new(1, 1));
     assert!(super::enemy_move_tiles(&control_state, control_bug).len() > 1);
     assert_eq!(
         control_bug.intent,
@@ -1504,7 +1504,7 @@ fn webbed_ai_enemy_stays_put_and_aims_while_unwebbed_control_moves() {
             dir: Direction::South,
             target: None,
             push: false,
-            move_to: Some(Coord::new(1, 1)),
+            move_to: None,
             attack: true,
         })
     );
@@ -3100,7 +3100,7 @@ fn hazards_sort_stably_preview_and_deploy_refreshes_pending_hazards() {
 }
 
 #[test]
-fn opening_runs_once_with_post_placement_intents_and_enables_player_actions() {
+fn opening_runs_once_with_post_placement_intents_and_leaves_attacks_pending() {
     let mut level = level_value(
         empty_rows(),
         (4, 4),
@@ -3119,7 +3119,7 @@ fn opening_runs_once_with_post_placement_intents_and_enables_player_actions() {
     assert_eq!(state, before);
     let opening = &deployed.opening;
     assert_eq!(opening.version, OPENING_REPORT_VERSION);
-    assert_eq!(opening.version, 1);
+    assert_eq!(opening.version, 2);
     assert_eq!(
         opening.initial_enemies,
         vec![OpeningEnemy {
@@ -3166,19 +3166,19 @@ fn opening_runs_once_with_post_placement_intents_and_enables_player_actions() {
         OpeningStepOutcome::Resolved { state_after } => state_after.clone(),
         other => panic!("expected resolved opening step, got {other:?}"),
     };
-    assert_eq!(find_unit(&state_after, "mech_a").hp, 1);
+    assert_eq!(find_unit(&state_after, "mech_a").hp, 3);
     assert_eq!(find_unit(&state_after, "mech_b").hp, 2);
     assert_eq!(opening.final_status, GameStatus::Playing);
     assert_eq!(deployed.outcome.state, state_after);
     assert_eq!(deployed.outcome.state.turn, 1);
-    assert_eq!(find_unit(&deployed.outcome.state, "mech_a").hp, 1);
+    assert_eq!(find_unit(&deployed.outcome.state, "mech_a").hp, 3);
     assert_eq!(deployed.outcome.new_tags, Vec::<Tag>::new());
     let acted = act_ok(&deployed.outcome.state, "mech_a", None, Some(Coord::new(0, 1)));
     assert!(!has_unit(&acted.state, "bug_ai"));
 }
 
 #[test]
-fn opening_damages_kills_builds_tags_and_chain_matches_apply_deploy() {
+fn opening_defers_attacks_until_end() {
     let terrain = ["....B.", "......", "......", "......", "......", "......"];
     let mut level = level_value(
         terrain,
@@ -3221,73 +3221,89 @@ fn opening_damages_kills_builds_tags_and_chain_matches_apply_deploy() {
             attack: true,
         })
     );
-    let after_first = match &opening.steps[0].outcome {
-        OpeningStepOutcome::Resolved { state_after } => state_after.clone(),
-        other => panic!("expected resolved step, got {other:?}"),
+    for step in &opening.steps {
+        if let OpeningStepOutcome::Resolved { state_after } = &step.outcome {
+            assert_eq!(state_after, &opening.state_before_opening);
+        }
+    }
+    assert_eq!(opening.state_after_opening, opening.state_before_opening);
+    assert_eq!(opening.final_status, GameStatus::Playing);
+    assert_eq!(deployed.outcome.state, opening.state_after_opening);
+    assert!(deployed.outcome.new_tags.is_empty());
+    assert_eq!(find_unit(&deployed.outcome.state, "mech_b").hp, 2);
+    assert_eq!(deployed.outcome.state.grid_hp, 5);
+    assert!(has_unit(&deployed.outcome.state, "bug_2"));
+
+    let detailed = crate::engine::apply_end_with_resolution(&deployed.outcome.state)
+        .expect("end succeeds");
+    let ended = &detailed.outcome;
+    assert_eq!(ended.state.status, GameStatus::Win);
+    assert_eq!(ended.state.turn, 1);
+    assert_eq!(ended.state.phase, BattlePhase::Combat);
+    assert_eq!(detailed.resolution.version, crate::model::END_RESOLUTION_VERSION);
+    let steps = &detailed.resolution.steps;
+    assert_eq!(steps.len(), 4, "{steps:#?}");
+    let after_first = match &steps[0] {
+        crate::model::EndStep::Enemy {
+            actor_id,
+            intent,
+            outcome: crate::model::EndEnemyOutcome::Resolved { state_after },
+        } => {
+            assert_eq!(actor_id, "bug_1");
+            assert_eq!(intent.as_ref().map(|intent| intent.damage), Some(5));
+            state_after
+        }
+        other => panic!("expected bug_1 resolved attack, got {other:?}"),
     };
-    assert!(!has_unit(&after_first, "bug_2"));
+    assert!(!has_unit(after_first, "bug_2"));
     assert!(after_first.tags.contains(&Tag::FriendlyFire));
-    assert_eq!(find_unit(&after_first, "mech_a").hp, 3);
+    assert_eq!(find_unit(after_first, "mech_a").hp, 3);
     assert_eq!(
-        opening.steps[1].outcome,
-        OpeningStepOutcome::Skipped {
-            reason: OpeningSkipReason::Dead,
+        steps[1],
+        crate::model::EndStep::Enemy {
+            actor_id: "bug_2".to_string(),
+            intent: None,
+            outcome: crate::model::EndEnemyOutcome::Skipped {
+                reason: OpeningSkipReason::Dead,
+            },
         }
     );
-    assert_eq!(opening.steps[1].intent, None);
-    let after_third = match &opening.steps[2].outcome {
-        OpeningStepOutcome::Resolved { state_after } => state_after.clone(),
-        other => panic!("expected resolved step, got {other:?}"),
+    let after_third = match &steps[2] {
+        crate::model::EndStep::Enemy {
+            actor_id,
+            outcome: crate::model::EndEnemyOutcome::Resolved { state_after },
+            ..
+        } => {
+            assert_eq!(actor_id, "bug_3");
+            state_after
+        }
+        other => panic!("expected bug_3 resolved attack, got {other:?}"),
     };
     assert_eq!(after_third.grid_hp, 4);
     assert_eq!(after_third.terrain[4][0], Terrain::Plain);
     assert!(!after_third.building_hp.contains_key(&Coord::new(4, 0)));
-    let after_fourth = match &opening.steps[3].outcome {
-        OpeningStepOutcome::Resolved { state_after } => state_after.clone(),
-        other => panic!("expected resolved step, got {other:?}"),
-    };
-    assert!(!has_unit(&after_fourth, "mech_b"));
-    assert!(has_unit(&after_fourth, "mech_a"));
-    assert_eq!(after_fourth.grid_hp, 4);
-    assert_eq!(
-        opening.steps[3].intent,
-        Some(Intent {
-            order: 4,
-            kind: AttackKind::Melee,
-            damage: 2,
-            dir: Direction::South,
-            target: None,
-            push: false,
-            move_to: None,
-            attack: true,
-        })
-    );
-    let mut previous = opening.state_before_opening.clone();
-    assert!(has_unit(&previous, "bug_2"));
-    assert!(previous.tags.is_empty());
-    for step in &opening.steps {
-        if let OpeningStepOutcome::Resolved { state_after } = &step.outcome {
-            assert!(state_after.tags.is_superset(&previous.tags));
-            assert!(state_after.grid_hp <= previous.grid_hp);
-            if step.actor_id == "bug_1" {
-                assert_eq!(*state_after, after_first);
-            }
-            if step.actor_id == "bug_3" {
-                assert_eq!(*state_after, after_third);
-            }
-            if step.actor_id == "bug_4" {
-                assert_eq!(*state_after, after_fourth);
-            }
-            previous = state_after.clone();
+    let after_fourth = match &steps[3] {
+        crate::model::EndStep::Enemy {
+            actor_id,
+            intent,
+            outcome: crate::model::EndEnemyOutcome::Resolved { state_after },
+        } => {
+            assert_eq!(actor_id, "bug_4");
+            assert_eq!(intent.as_ref().map(|intent| intent.damage), Some(2));
+            state_after
         }
-    }
-    assert_eq!(deployed.outcome.state, previous);
-    assert_eq!(deployed.outcome.state.status, GameStatus::Playing);
-    assert_eq!(deployed.outcome.state.turn, 1);
-    assert_eq!(deployed.outcome.state.phase, BattlePhase::Combat);
-    assert_eq!(opening.final_status, GameStatus::Playing);
-    assert_eq!(deployed.outcome.new_tags, vec![Tag::FriendlyFire]);
-    assert!(deployed.outcome.state.tags.contains(&Tag::FriendlyFire));
+        other => panic!("expected bug_4 resolved attack, got {other:?}"),
+    };
+    assert!(!has_unit(after_fourth, "mech_b"));
+    assert!(has_unit(after_fourth, "mech_a"));
+    assert_eq!(after_fourth.grid_hp, 4);
+    assert_eq!(after_fourth.status, GameStatus::Playing);
+    assert_eq!(ended.state.status, GameStatus::Win);
+    assert_eq!(ended.new_tags, vec![Tag::FriendlyFire, Tag::CleanHands]);
+    assert_eq!(
+        ended.state.tags,
+        BTreeSet::from([Tag::FriendlyFire, Tag::CleanHands])
+    );
 }
 
 #[test]
@@ -3322,9 +3338,9 @@ fn opening_refreshes_next_intents_and_apply_end_does_not_replay_opening() {
     );
     assert_eq!(next_intent, opening_intent);
     assert_eq!(opening.steps.len(), 1);
-    assert_eq!(find_unit(&deployed.outcome.state, "mech_a").hp, 2);
+    assert_eq!(find_unit(&deployed.outcome.state, "mech_a").hp, 3);
     let ended = end_ok(&deployed.outcome.state);
-    assert_eq!(find_unit(&ended.state, "mech_a").hp, 1);
+    assert_eq!(find_unit(&ended.state, "mech_a").hp, 2);
     assert_eq!(ended.state.turn, 2);
     assert_eq!(ended.state.status, GameStatus::Playing);
     assert_eq!(find_unit(&ended.state, "bug_ai").pos, Coord::new(0, 1));
@@ -3413,7 +3429,7 @@ fn opening_does_not_resolve_hazards_spawns_or_end_effects() {
 }
 
 #[test]
-fn opening_immediate_lose_blocks_actions_and_win_is_deferred() {
+fn opening_defers_lose_and_win_until_end() {
     let mut loss_level = level_value(
         empty_rows(),
         (4, 4),
@@ -3451,39 +3467,39 @@ fn opening_immediate_lose_blocks_actions_and_win_is_deferred() {
     assert_eq!(loss_state.phase, BattlePhase::Deploying);
     assert!(loss_state.active_spawns.is_empty());
     assert!(loss_state.pending_hazards.is_empty());
-    let lost = deploy_with_opening_ok(
+    let deployed = deploy_with_opening_ok(
         &loss_state,
         &[("mech_a", (0, 0)), ("mech_b", (1, 0))],
     );
-    assert_eq!(lost.opening.final_status, GameStatus::Lose);
-    assert_eq!(lost.outcome.state.status, GameStatus::Lose);
-    assert_eq!(lost.outcome.state.turn, 1);
-    assert_eq!(lost.opening.state_after_opening, lost.outcome.state);
-    assert!(lost.opening.state_after_opening.active_spawns.is_empty());
-    assert!(lost.opening.state_after_opening.pending_hazards.is_empty());
-    assert!(lost.outcome.state.active_spawns.is_empty());
-    assert!(lost.outcome.state.pending_hazards.is_empty());
-    assert_eq!(lost.opening.steps.len(), 2);
+    assert_eq!(deployed.opening.final_status, GameStatus::Playing);
+    assert_eq!(deployed.outcome.state.status, GameStatus::Playing);
+    assert_eq!(deployed.outcome.state.turn, 1);
+    assert_eq!(deployed.opening.steps.len(), 2);
+    for step in &deployed.opening.steps {
+        assert!(matches!(step.outcome, OpeningStepOutcome::Resolved { .. }));
+    }
+    assert_eq!(find_unit(&deployed.outcome.state, "mech_a").hp, 3);
+    assert_eq!(find_unit(&deployed.outcome.state, "mech_b").hp, 2);
+    assert!(deployed.opening.state_after_opening.active_spawns.is_empty());
+    assert!(deployed.opening.state_after_opening.pending_hazards.is_empty());
+    assert_eq!(deployed.outcome.state.active_spawns.len(), 1);
+    assert_eq!(deployed.outcome.state.pending_hazards.len(), 2);
+
+    let lost = end_ok(&deployed.outcome.state);
+    assert_eq!(lost.state.status, GameStatus::Lose);
+    assert_eq!(lost.state.turn, 1);
+    assert!(!has_unit(&lost.state, "mech_a"));
+    assert!(!has_unit(&lost.state, "mech_b"));
     assert!(matches!(
-        lost.opening.steps[0].outcome,
-        OpeningStepOutcome::Resolved { .. }
-    ));
-    assert!(matches!(
-        lost.opening.steps[1].outcome,
-        OpeningStepOutcome::Resolved { .. }
-    ));
-    assert!(!has_unit(&lost.outcome.state, "mech_a"));
-    assert!(!has_unit(&lost.outcome.state, "mech_b"));
-    assert!(matches!(
-        act(&lost.outcome.state, "mech_a", None, Some(Coord::new(0, 1))),
+        act(&lost.state, "mech_a", None, Some(Coord::new(0, 1))),
         Err(CoreError::GameOver(GameStatus::Lose))
     ));
     assert!(matches!(
-        crate::engine::apply_end(&lost.outcome.state),
+        crate::engine::apply_end(&lost.state),
         Err(CoreError::GameOver(GameStatus::Lose))
     ));
     assert!(matches!(
-        undo(&lost.outcome.state, "mech_a"),
+        undo(&lost.state, "mech_a"),
         Err(CoreError::GameOver(GameStatus::Lose))
     ));
 
@@ -3502,15 +3518,18 @@ fn opening_immediate_lose_blocks_actions_and_win_is_deferred() {
     );
     grid_level["deploy_zone"] = json!([{"x": 0, "y": 0}, {"x": 1, "y": 0}]);
     let grid_state = game_from_level(grid_level);
-    let grid_lost = deploy_with_opening_ok(
+    let grid_deployed = deploy_with_opening_ok(
         &grid_state,
         &[("mech_a", (0, 0)), ("mech_b", (1, 0))],
     );
-    assert_eq!(grid_lost.outcome.state.grid_hp, 0);
-    assert_eq!(grid_lost.opening.final_status, GameStatus::Lose);
-    assert!(has_unit(&grid_lost.outcome.state, "mech_a"));
+    assert_eq!(grid_deployed.outcome.state.grid_hp, 1);
+    assert_eq!(grid_deployed.opening.final_status, GameStatus::Playing);
+    assert!(has_unit(&grid_deployed.outcome.state, "mech_a"));
+    let grid_lost = end_ok(&grid_deployed.outcome.state);
+    assert_eq!(grid_lost.state.grid_hp, 0);
+    assert_eq!(grid_lost.state.status, GameStatus::Lose);
     assert!(matches!(
-        act(&grid_lost.outcome.state, "mech_a", None, Some(Coord::new(0, 1))),
+        act(&grid_lost.state, "mech_a", None, Some(Coord::new(0, 1))),
         Err(CoreError::GameOver(GameStatus::Lose))
     ));
 
@@ -3527,20 +3546,20 @@ fn opening_immediate_lose_blocks_actions_and_win_is_deferred() {
     );
     win_level["deploy_zone"] = json!([{"x": 0, "y": 4}, {"x": 1, "y": 4}]);
     let win_state = game_from_level(win_level);
-    let deployed = deploy_with_opening_ok(
+    let win_deployed = deploy_with_opening_ok(
         &win_state,
         &[("mech_a", (0, 4)), ("mech_b", (1, 4))],
     );
-    assert!(!has_unit(&deployed.outcome.state, "bug_2"));
-    assert!(has_unit(&deployed.outcome.state, "bug_1"));
-    assert_eq!(deployed.opening.final_status, GameStatus::Playing);
-    assert_eq!(deployed.outcome.state.status, GameStatus::Playing);
-    assert_eq!(deployed.outcome.state.turn, 1);
-    assert_eq!(deployed.outcome.new_tags, vec![Tag::FriendlyFire]);
-    let ended = end_ok(&deployed.outcome.state);
+    assert!(has_unit(&win_deployed.outcome.state, "bug_2"));
+    assert!(has_unit(&win_deployed.outcome.state, "bug_1"));
+    assert_eq!(win_deployed.opening.final_status, GameStatus::Playing);
+    assert_eq!(win_deployed.outcome.state.status, GameStatus::Playing);
+    assert!(win_deployed.outcome.state.tags.is_empty());
+    assert_eq!(win_deployed.outcome.state.turn, 1);
+    let ended = end_ok(&win_deployed.outcome.state);
     assert_eq!(ended.state.status, GameStatus::Win);
     assert_eq!(ended.state.turn, 1);
-    assert_eq!(ended.new_tags, vec![Tag::CleanHands]);
+    assert_eq!(ended.new_tags, vec![Tag::FriendlyFire, Tag::CleanHands]);
 }
 
 #[test]
@@ -3744,7 +3763,7 @@ fn non_deploy_custom_levels_keep_act_and_end_behavior_without_opening() {
 }
 
 #[test]
-fn deploying_new_game_has_no_previews_and_deploy_fills_turn_one_window() {
+fn deploying_new_game_has_no_previews_and_deploy_runs_start_phase() {
     let mut level = level_value(
         empty_rows(),
         (4, 4),
@@ -3804,10 +3823,10 @@ fn deploying_new_game_has_no_previews_and_deploy_fills_turn_one_window() {
     let after_intent = find_unit(after, "bug_ai")
         .intent
         .clone()
-        .expect("refreshed intent");
-    assert_eq!(before_intent.move_to, Some(Coord::new(3, 2)));
-    assert_eq!(after_intent.move_to, Some(Coord::new(3, 1)));
-    assert_ne!(before_intent, after_intent);
+        .expect("turn start intent");
+    assert_eq!(before_intent.move_to, None);
+    assert_eq!(after_intent, before_intent);
+    assert_eq!(find_unit(after, "bug_ai").pos, Coord::new(3, 2));
 }
 
 #[test]

@@ -786,7 +786,7 @@ fn end_continues_after_grid_hp_reaches_zero() {
 }
 
 #[test]
-fn new_game_runs_ai_melee_bug_move_and_attack() {
+fn new_game_executes_ai_melee_move_and_end_only_attacks() {
     let state = game_full(
         empty_rows(),
         (2, 2),
@@ -796,7 +796,7 @@ fn new_game_runs_ai_melee_bug_move_and_attack() {
         5,
     );
     let bug = find_unit(&state, "bug_1");
-    assert_eq!(bug.pos, Coord::new(4, 2));
+    assert_eq!(bug.pos, Coord::new(3, 2));
     assert_eq!(
         bug.intent,
         Some(Intent {
@@ -806,11 +806,12 @@ fn new_game_runs_ai_melee_bug_move_and_attack() {
             dir: Direction::West,
             target: None,
             push: false,
-            move_to: Some(Coord::new(3, 2)),
+            move_to: None,
             attack: true,
         })
     );
     assert_eq!(state.turn, 1);
+    assert_eq!(find_unit(&state, "mech_a").hp, 3);
     let outcome = end_ok(&state);
     let moved = find_unit(&outcome.state, "bug_1");
     assert_eq!(moved.pos, Coord::new(3, 2));
@@ -863,7 +864,7 @@ fn new_game_ai_pure_order_ties_and_spitter_los() {
 }
 
 #[test]
-fn new_game_ai_plans_move_to_best_landing_without_moving() {
+fn new_game_ai_executes_move_to_best_landing() {
     let state = game_full(
         empty_rows(),
         (2, 2),
@@ -873,7 +874,7 @@ fn new_game_ai_plans_move_to_best_landing_without_moving() {
         5,
     );
     let bug = find_unit(&state, "bug");
-    assert_eq!(bug.pos, Coord::new(0, 0));
+    assert_eq!(bug.pos, Coord::new(2, 0));
     assert_eq!(
         bug.intent,
         Some(Intent {
@@ -883,7 +884,7 @@ fn new_game_ai_plans_move_to_best_landing_without_moving() {
             dir: Direction::South,
             target: None,
             push: false,
-            move_to: Some(Coord::new(2, 0)),
+            move_to: None,
             attack: false,
         })
     );
@@ -968,7 +969,7 @@ fn new_game_ai_artillery_bug_targets_sorted_with_push_and_direction() {
 }
 
 #[test]
-fn new_game_ai_webber_uses_melee_and_applies_webbing() {
+fn new_game_ai_webber_webs_and_end_only_attacks() {
     let state = game_full(
         empty_rows(),
         (0, 1),
@@ -991,6 +992,12 @@ fn new_game_ai_webber_uses_melee_and_applies_webbing() {
             attack: true,
         })
     );
+    assert_eq!(
+        state.webbed_by.get("mech_a"),
+        Some(&BTreeSet::from(["bug_web".to_string()]))
+    );
+    assert!(find_unit(&state, "mech_a").statuses.contains(&UnitStatus::Webbed));
+    assert_eq!(find_unit(&state, "mech_a").hp, 3);
     let outcome = end_ok(&state);
     let state = &outcome.state;
     assert_eq!(
@@ -998,6 +1005,7 @@ fn new_game_ai_webber_uses_melee_and_applies_webbing() {
         Some(&BTreeSet::from(["bug_web".to_string()]))
     );
     assert!(find_unit(state, "mech_a").statuses.contains(&UnitStatus::Webbed));
+    assert_eq!(find_unit(state, "mech_a").hp, 1);
 }
 
 #[test]
@@ -2409,7 +2417,7 @@ fn end_resolution_reports_hazard_enemy_and_spawn_steps_in_order() {
     assert_eq!(detailed.outcome, legacy);
     assert_eq!(detailed.resolution.version, crate::model::END_RESOLUTION_VERSION);
     let steps = &detailed.resolution.steps;
-    assert_eq!(steps.len(), 5, "{steps:#?}");
+    assert_eq!(steps.len(), 6, "{steps:#?}");
 
     match &steps[0] {
         EndStep::Hazard { hazard, state_after } => {
@@ -2467,6 +2475,34 @@ fn end_resolution_reports_hazard_enemy_and_spawn_steps_in_order() {
         }
         other => panic!("expected blocked mech-occupant spawn, got {other:?}"),
     }
+    match &steps[5] {
+        EndStep::Start {
+            actor_id,
+            intent,
+            state_after,
+        } => {
+            assert_eq!(actor_id, "spawn_t2_0_5");
+            assert_eq!(
+                intent,
+                &Some(Intent {
+                    order: 3,
+                    kind: AttackKind::Melee,
+                    damage: 1,
+                    dir: Direction::East,
+                    target: None,
+                    push: false,
+                    move_to: None,
+                    attack: false,
+                })
+            );
+            assert_eq!(
+                find_unit(state_after, "spawn_t2_0_5").pos,
+                Coord::new(1, 3)
+            );
+            assert_eq!(state_after, &detailed.outcome.state);
+        }
+        other => panic!("expected next-turn start step, got {other:?}"),
+    }
     assert!(find_unit(&detailed.outcome.state, "spawn_t2_0_5")
         .intent
         .is_some());
@@ -2475,6 +2511,46 @@ fn end_resolution_reports_hazard_enemy_and_spawn_steps_in_order() {
     assert!(detailed.outcome.state.tags.contains(&Tag::SpawnBlock));
     assert_eq!(detailed.outcome.new_tags, vec![Tag::SpawnBlock]);
     assert!(has_unit(&state, "bug_dead"));
+}
+
+#[test]
+fn end_resolution_reports_start_step_when_start_only_clears_move_to() {
+    let level = level_value(
+        empty_rows(),
+        (5, 4),
+        (5, 5),
+        vec![enemy(
+            "bug_stay",
+            2,
+            (2, 2),
+            json!([
+                {"order": 1, "kind": "melee", "damage": 1, "dir": "south", "attack": false},
+                {"order": 2, "kind": "melee", "damage": 1, "dir": "south", "attack": false, "move_to": {"x": 2, "y": 2}}
+            ]),
+        )],
+        2,
+        5,
+    );
+    let state = game_from_level(level);
+    let detailed = super::apply_end_with_resolution(&state).expect("detailed end should succeed");
+    let steps = &detailed.resolution.steps;
+    assert_eq!(steps.len(), 2, "{steps:#?}");
+    match &steps[1] {
+        EndStep::Start {
+            actor_id,
+            intent,
+            state_after,
+        } => {
+            assert_eq!(actor_id, "bug_stay");
+            assert_eq!(
+                intent.as_ref().map(|intent| intent.move_to),
+                Some(None)
+            );
+            assert_eq!(find_unit(state_after, "bug_stay").pos, Coord::new(2, 2));
+            assert_eq!(state_after, &detailed.outcome.state);
+        }
+        other => panic!("expected start step, got {other:?}"),
+    }
 }
 
 #[test]
@@ -2746,10 +2822,11 @@ fn partial_static_intents_resume_ai_on_later_turns() {
     let outcome = end_ok(&state);
     assert_eq!(outcome.state.turn, 2);
     let bug = find_unit(&outcome.state, "bug_partial");
+    assert_eq!(bug.pos, Coord::new(0, 1));
     let intent = bug.intent.as_ref().expect("AI intent resumes on turn 2");
     assert_eq!(intent.order, 1);
     assert_eq!(intent.dir, Direction::South);
-    assert_eq!(intent.move_to, Some(Coord::new(0, 1)));
+    assert_eq!(intent.move_to, None);
     assert!(intent.attack);
     assert_eq!(intent.damage, 1);
 }
@@ -2765,12 +2842,14 @@ fn flying_and_webber_move_ranges_reach_new_tiles() {
         5,
     );
     flying_level["enemies"][0]["traits"] = json!(["Flying"]);
-    let flying_state = game_from_level(flying_level.clone());
+    let mut flying_state = game_from_level(flying_level.clone());
+    find_unit_mut(&mut flying_state, "bug_fly").pos = Coord::new(0, 0);
     let flying_bug = find_unit(&flying_state, "bug_fly");
     let tiles = super::enemy_move_tiles(&flying_state, flying_bug);
     assert!(tiles.contains(&Coord::new(4, 0)));
     flying_level["enemies"][0]["move_range"] = json!(3);
-    let old_flying = game_from_level(flying_level);
+    let mut old_flying = game_from_level(flying_level);
+    find_unit_mut(&mut old_flying, "bug_fly").pos = Coord::new(0, 0);
     let old_bug = find_unit(&old_flying, "bug_fly");
     assert!(!super::enemy_move_tiles(&old_flying, old_bug).contains(&Coord::new(4, 0)));
 
@@ -2782,11 +2861,13 @@ fn flying_and_webber_move_ranges_reach_new_tiles() {
         1,
         5,
     );
-    let web_state = game_from_level(web_level.clone());
+    let mut web_state = game_from_level(web_level.clone());
+    find_unit_mut(&mut web_state, "bug_web").pos = Coord::new(0, 0);
     let web = find_unit(&web_state, "bug_web");
     assert!(super::enemy_move_tiles(&web_state, web).contains(&Coord::new(3, 0)));
     web_level["enemies"][0]["move_range"] = json!(2);
-    let old_web = game_from_level(web_level);
+    let mut old_web = game_from_level(web_level);
+    find_unit_mut(&mut old_web, "bug_web").pos = Coord::new(0, 0);
     let old_web_bug = find_unit(&old_web, "bug_web");
     assert!(!super::enemy_move_tiles(&old_web, old_web_bug).contains(&Coord::new(3, 0)));
 }
@@ -2802,7 +2883,8 @@ fn leap_enemy_traverses_barriers_and_lands_by_ground_rules() {
         5,
     );
     leap_level["enemies"][0]["traits"] = json!(["Leap"]);
-    let state = game_from_level(leap_level);
+    let mut state = game_from_level(leap_level);
+    find_unit_mut(&mut state, "bug_leap").pos = Coord::new(0, 0);
     let bug = find_unit(&state, "bug_leap");
     assert_eq!(
         super::enemy_move_tiles(&state, bug),

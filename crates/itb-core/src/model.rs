@@ -960,8 +960,8 @@ pub struct StepOutcome {
     pub new_tags: Vec<Tag>,
 }
 
-pub const OPENING_REPORT_VERSION: u32 = 1;
-pub const END_RESOLUTION_VERSION: u32 = 1;
+pub const OPENING_REPORT_VERSION: u32 = 2;
+pub const END_RESOLUTION_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
@@ -1004,6 +1004,11 @@ pub enum EndStep {
         outcome: EndSpawnOutcome,
     },
     Burn { state_after: GameState },
+    Start {
+        actor_id: String,
+        intent: Option<Intent>,
+        state_after: GameState,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
