@@ -1708,6 +1708,59 @@ class RenderHtmlTests(unittest.TestCase):
         self.assertIn("Copyright 2010-2021 Three.js Authors", self.html)
         self.assertIn("THREE.InstancedMesh", self.html)
 
+    def test_new_terrain_and_vfx_assets_are_embedded(self):
+        assets = extract_json_script(self.html, "voxel-assets")
+        expected = {
+            "tile_forest",
+            "tile_cracked",
+            "tile_cracked_mountain",
+            "tile_chasm",
+            "vfx_spawn_burrow",
+            "vfx_hazard_airstrike",
+            "vfx_hazard_tidal_wave",
+            "vfx_deploy_zone",
+            "vfx_artillery_push",
+            "vfx_status_fire",
+            "vfx_status_smoke",
+            "vfx_status_acid",
+            "vfx_building_reinforced",
+            "vfx_unit_shield",
+            "vfx_unit_web",
+        }
+        self.assertEqual(len(assets), len(render_replay.REQUIRED_VOXEL_ASSETS))
+        self.assertTrue(expected <= set(assets))
+        for key in expected:
+            self.assertTrue(assets[key]["voxels"], key)
+
+    def test_player_asset_references_exist_in_bundle(self):
+        assets = extract_json_script(self.html, "voxel-assets")
+        player_js = (render_replay.DEFAULT_TEMPLATE.parent / "replay_player.js").read_text(encoding="utf-8")
+        referenced = set(re.findall(r"'(vfx_[a-z0-9_]+)'", player_js))
+        referenced |= set(re.findall(r"ASSETS\.(vfx_[a-z0-9_]+)", player_js))
+        referenced |= set(re.findall(
+            r"'(tile_(?:plain|water|building|mountain|forest|cracked|cracked_mountain|chasm))'",
+            player_js,
+        ))
+        self.assertTrue(referenced)
+        self.assertEqual(referenced - set(assets), set())
+        self.assertTrue({
+            "tile_forest",
+            "tile_cracked",
+            "tile_cracked_mountain",
+            "tile_chasm",
+            "vfx_status_fire",
+            "vfx_status_smoke",
+            "vfx_status_acid",
+            "vfx_unit_shield",
+            "vfx_unit_web",
+            "vfx_building_reinforced",
+            "vfx_deploy_zone",
+            "vfx_spawn_burrow",
+            "vfx_hazard_airstrike",
+            "vfx_hazard_tidal_wave",
+            "vfx_artillery_push",
+        } <= referenced)
+
     def test_single_file_contains_five_inline_script_blocks(self):
         script_ids = re.findall(r'<script(?: id="([^"]+)")?[^>]*>', self.html)
         self.assertEqual(len(script_ids), 5)
@@ -2074,6 +2127,46 @@ ENEMIES (resolve in order):
         self.assertIn("function isDeployState(state) {", self.player_js)
         self.assertIn("if (isDeployState(state) && Array.isArray(state.deploy_zone)) {", self.player_js)
         self.assertIn("if (!terminal && asList(state.pending_hazards).length)", self.player_js)
+
+    def test_player_renders_new_terrain_and_vfx_overlays(self):
+        for needle in (
+            "var TILE_ASSET_KEYS = { P: 'tile_plain', W: 'tile_water', B: 'tile_building', M: 'tile_mountain', F: 'tile_forest', R: 'tile_cracked', C: 'tile_cracked_mountain', H: 'tile_chasm' };",
+            "function buildInstancedFromList(voxels, size, scale, castShadow, opts) {",
+            "function createVoxelOverlay(assetKey, scaleFactor, castShadow, opts) {",
+            "var isTransparent = !!(o.transparent || (typeof layerOpacity === 'number' && layerOpacity < 1));",
+            "var castShadow = typeChar === 'B' || typeChar === 'M' || typeChar === 'C' || typeChar === 'F';",
+            "createVoxelOverlay('vfx_artillery_push', 0.92, false)",
+            "createVoxelOverlay('vfx_status_smoke', 1.04, false, {",
+            "createVoxelOverlay('vfx_status_fire', 0.96, false)",
+            "createVoxelOverlay('vfx_status_acid', 0.98, false)",
+            "createVoxelOverlay('vfx_building_reinforced', 1.0, false)",
+            "createVoxelOverlay('vfx_deploy_zone', 1.0, false)",
+            "createVoxelOverlay('vfx_spawn_burrow', 0.98, false)",
+            "createVoxelOverlay('vfx_hazard_tidal_wave', 1.0, false, {",
+            "createVoxelOverlay('vfx_unit_shield', 1.02, false, {",
+            "createVoxelOverlay('vfx_unit_web', 0.96, false)",
+            "ASSETS.vfx_hazard_airstrike",
+            "var frameVox = airVoxels.filter(function (v) { return v[1] === 0; });",
+            "beaconMesh.name = 'hoverArrow';",
+            "var tideYaw = axis === 'column' ? (Math.PI / 2) : 0;",
+            "shieldMesh.name = 'unit-status-SHIELD';",
+            "webMesh.name = 'unit-status-WEBBED';",
+            "mesh.userData.animKind = 'smoke';",
+            "mesh.userData.animKind = 'fire';",
+            "mesh.userData.animKind = 'acid';",
+            "hazardMesh.userData.animKind = 'tide';",
+            "zoneMesh.userData.animKind = 'deploy';",
+            "spawnMesh.userData.animKind = 'spawn';",
+            "hpMesh.userData.animKind = 'pulse';",
+            "if (ak === 'smoke') {",
+            "} else if (ak === 'fire') {",
+            "} else if (ak === 'acid') {",
+            "} else if (ak === 'tide') {",
+            "} else if (ak === 'spawn') {",
+            "} else if (ak === 'deploy') {",
+            "} else if (ak === 'pulse') {",
+        ):
+            self.assertIn(needle, self.player_js)
 
     def test_player_prefers_event_command_over_batched_tool_call(self):
         start = self.player_js.index("function frameCommand(frame) {")

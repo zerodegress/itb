@@ -95,7 +95,7 @@ mise exec -- python skills/itb-local-eval/scripts/render_replay.py \
   --title "01_water_kill · local-llm"
 ```
 
-播放器是 3D 体素回放，支持部署阶段、新地形/地块状态、单位状态与特性、建筑耐久、增援与灾害预告等状态字段以及 `deploy`/`undo`/`repair` 等事件；兼容旧回放与脱敏后的公共状态（`active_spawns` 仅含 `turn`/`pos`，`ACTIVE BURROWS` 仅含坐标）。对带有 `opening` 的 `deploy` 事件，播放器会依次演出开局现身 → 逐机部署轮廓 → 垂直降落 → 开局敌方行动 → 交接；敌人行动按 `intent.order` 逐个演出（先移动后攻击，随后结算受害者、击退与死亡），`attack:false` 或没有有效目标时只移动不播放攻击动画，`opening` 与 `sim` 预览也逐个移动/还原；旧回放缺少 `opening` 时回退到传统逐帧展示。它把 three.js、12 组体素资产、回放数据和内置关卡演示都内联进单个 HTML，不请求网络。关卡下拉框包含当前回放及 `01_water_kill`、`02_friendly_fire`、`03_artillery_split`、`04_body_block`、`05_chain_combo` 的演示，也可导入 `replay.jsonl` 或回放 JSON。界面提供单屏/四视角、时间轴、本帧详情、棋盘单位名册、敌方意图与危险路径、Tactical Tags、模型思考与工具调用；可拖拽旋转、滚轮缩放镜头，并可用键盘 `Space`、`Left`/`Right`、`Home`/`End`、`Q`/`E`/`R`。
+播放器是 3D 体素回放，支持部署阶段、新地形/地块状态、单位状态与特性、建筑耐久、增援与灾害预告等状态字段以及 `deploy`/`undo`/`repair` 等事件；森林/裂纹/裂纹山/深坑使用独立体素地块，烟/火/酸、护盾/蛛网、建筑加固、部署区、地洞、空袭与潮汐等以体素 VFX 覆盖层渲染；兼容旧回放与脱敏后的公共状态（`active_spawns` 仅含 `turn`/`pos`，`ACTIVE BURROWS` 仅含坐标）。对带有 `opening` 的 `deploy` 事件，播放器会依次演出开局现身 → 逐机部署轮廓 → 垂直降落 → 开局敌方行动 → 交接；敌人行动按 `intent.order` 逐个演出（先移动后攻击，随后结算受害者、击退与死亡），`attack:false` 或没有有效目标时只移动不播放攻击动画，`opening` 与 `sim` 预览也逐个移动/还原；旧回放缺少 `opening` 时回退到传统逐帧展示。它把 three.js、28 组体素资产、回放数据和内置关卡演示都内联进单个 HTML，不请求网络。关卡下拉框包含当前回放及 `01_water_kill`、`02_friendly_fire`、`03_artillery_split`、`04_body_block`、`05_chain_combo` 的演示，也可导入 `replay.jsonl` 或回放 JSON。界面提供单屏/四视角、时间轴、本帧详情、棋盘单位名册、敌方意图与危险路径、Tactical Tags、模型思考与工具调用；可拖拽旋转、滚轮缩放镜头，并可用键盘 `Space`、`Left`/`Right`、`Home`/`End`、`Q`/`E`/`R`。
 
 工具栏的「● 导出录像」会按 1x 自动播放当前回放，只录 3D 画布（自动隐藏工具栏、HUD 与面板），完成后自动下载视频（优先 WebM/VP9）。
 

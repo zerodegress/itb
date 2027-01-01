@@ -603,7 +603,7 @@
   var OPENING_DROP_HEIGHT = 2.7;
   var VOX_SCALE = TILE_SIZE / 12.0;
   var SHARED_BOX = HAS_THREE ? new THREE.BoxGeometry(1, 1, 1) : null;
-  var TILE_ASSET_KEYS = { P: 'tile_plain', W: 'tile_water', B: 'tile_building', M: 'tile_mountain', F: 'tile_plain', R: 'tile_plain', C: 'tile_mountain', H: 'tile_plain' };
+  var TILE_ASSET_KEYS = { P: 'tile_plain', W: 'tile_water', B: 'tile_building', M: 'tile_mountain', F: 'tile_forest', R: 'tile_cracked', C: 'tile_cracked_mountain', H: 'tile_chasm' };
   var TERRAIN_OVERLAY_COLORS = { forest: 0x22c55e, cracked: 0xb45309, cracked_mountain: 0x9ca3af, chasm: 0x0f172a };
   var TILE_STATUS_COLORS = { SMOKE: 0x94a3b8, FIRE: 0xf97316, ACID: 0x84cc16 };
   function noop() {}
@@ -660,7 +660,7 @@
       }
     });
   }
-  function buildInstancedFromList(voxels, size, scale, castShadow) {
+  function buildInstancedFromList(voxels, size, scale, castShadow, opts) {
     var group = new THREE.Group();
     var matte = [];
     var emissive = [];
@@ -673,14 +673,24 @@
     var cz = (size[2] - 1) / 2;
     var dummy = new THREE.Object3D();
     var col = new THREE.Color();
+    var o = isObj(opts) ? opts : {};
     function addLayer(list, isEmissive) {
       if (!list.length) return;
+      var layerOpacity = isEmissive ? o.emissiveOpacity : o.matteOpacity;
+      var isTransparent = !!(o.transparent || (typeof layerOpacity === 'number' && layerOpacity < 1));
+      var matOpts = { color: 0xffffff };
+      if (isTransparent) {
+        matOpts.transparent = true;
+        matOpts.opacity = typeof layerOpacity === 'number' ? layerOpacity : (typeof o.opacity === 'number' ? o.opacity : 0.7);
+        if (o.depthWrite === false) matOpts.depthWrite = false;
+      }
       var mat = isEmissive
-        ? new THREE.MeshBasicMaterial({ color: 0xffffff })
-        : new THREE.MeshLambertMaterial({ color: 0xffffff });
+        ? new THREE.MeshBasicMaterial(matOpts)
+        : new THREE.MeshLambertMaterial(matOpts);
       var im = new THREE.InstancedMesh(SHARED_BOX, mat, list.length);
-      im.castShadow = castShadow && !isEmissive;
-      im.receiveShadow = !isEmissive;
+      im.castShadow = castShadow && !isEmissive && !isTransparent;
+      im.receiveShadow = !isEmissive && !isTransparent;
+      if (typeof o.renderOrder === 'number') im.renderOrder = o.renderOrder;
       for (var i = 0; i < list.length; i++) {
         var v = list[i];
         dummy.position.set((v[0] - cx) * scale, (v[1] + 0.5) * scale, (v[2] - cz) * scale);
@@ -699,10 +709,15 @@
     addLayer(emissive, true);
     return group;
   }
+  function createVoxelOverlay(assetKey, scaleFactor, castShadow, opts) {
+    var data = ASSETS[assetKey];
+    if (!data || !Array.isArray(data.voxels) || !data.voxels.length) return null;
+    return buildInstancedFromList(data.voxels, data.size || [12, 12, 12], VOX_SCALE * (scaleFactor || 1.0), !!castShadow, opts);
+  }
   function createTerrainTile(typeChar, gx, gy) {
     var data = ASSETS[TILE_ASSET_KEYS[typeChar] || 'tile_plain'] || ASSETS.tile_plain;
     if (!data) return new THREE.Group();
-    var castShadow = typeChar === 'B' || typeChar === 'M' || typeChar === 'C';
+    var castShadow = typeChar === 'B' || typeChar === 'M' || typeChar === 'C' || typeChar === 'F';
     var group = buildInstancedFromList(data.voxels, data.size, VOX_SCALE, castShadow);
     var pos = gridToWorld(gx, gy);
     group.position.set(pos.x, -4 * VOX_SCALE, pos.z);
@@ -791,10 +806,17 @@
           var ny = info.target.y + step.dy;
           if (!inBounds(nx, ny)) return;
           var p2 = gridToWorld(nx, ny);
-          var cube = makeSimpleCube(0.1, 0xf97316, p2.x, 0.08, p2.z, true);
-          cube.material.transparent = true;
-          cube.material.opacity = 0.75;
-          g.add(cube);
+          var pushMesh = createVoxelOverlay('vfx_artillery_push', 0.92, false);
+          if (pushMesh) {
+            pushMesh.position.set(p2.x, 0.02, p2.z);
+            pushMesh.rotation.y = Math.atan2(step.dx, step.dy);
+            g.add(pushMesh);
+          } else {
+            var cube = makeSimpleCube(0.1, 0xf97316, p2.x, 0.08, p2.z, true);
+            cube.material.transparent = true;
+            cube.material.opacity = 0.75;
+            g.add(cube);
+          }
         });
       }
       return g;
@@ -1454,52 +1476,82 @@
       }, this);
     }
     var self = this;
-    for (var y = 0; y < 6; y++) {
-      for (var x = 0; x < 6; x++) {
-        var terrainKey = terrainAt(state, x, y);
-        var terrainColor = lookup(TERRAIN_OVERLAY_COLORS, terrainKey);
-        if (terrainColor === undefined) continue;
-        var terrainPos = gridToWorld(x, y);
-        var terrainCube = makeSimpleCube(0.26, terrainColor, terrainPos.x, 0.04, terrainPos.z, true);
-        terrainCube.material.transparent = true;
-        terrainCube.material.opacity = 0.55;
-        terrainCube.name = 'terrain-' + terrainKey;
-        self.markersGroup.add(terrainCube);
-      }
-    }
     coordMapEntries(state.tile_statuses).forEach(function (entry) {
       var statuses = toValueList(entry.value).map(normalizeStatusKey);
-      statuses.forEach(function (status, index) {
-        var statusColor = lookup(TILE_STATUS_COLORS, status);
-        if (statusColor === undefined) return;
+      statuses.forEach(function (status) {
         var statusPos = gridToWorld(entry.pos.x, entry.pos.y);
-        var statusCube = makeSimpleCube(0.17, statusColor, statusPos.x + (index - 1) * 0.09, 0.14 + index * 0.03, statusPos.z, true);
-        statusCube.material.transparent = true;
-        statusCube.material.opacity = 0.78;
-        statusCube.name = 'tile-status-' + status;
-        self.markersGroup.add(statusCube);
+        var mesh = null;
+        if (status === 'SMOKE') {
+          mesh = createVoxelOverlay('vfx_status_smoke', 1.04, false, {
+            transparent: true,
+            matteOpacity: 0.52,
+            emissiveOpacity: 0.24,
+            depthWrite: false,
+            renderOrder: 6
+          });
+          if (mesh) {
+            mesh.position.set(statusPos.x, 0.02, statusPos.z);
+            mesh.userData.animKind = 'smoke';
+            mesh.userData.baseY = 0.02;
+          }
+        } else if (status === 'FIRE') {
+          mesh = createVoxelOverlay('vfx_status_fire', 0.96, false);
+          if (mesh) {
+            mesh.position.set(statusPos.x, 0.01, statusPos.z);
+            mesh.userData.animKind = 'fire';
+          }
+        } else if (status === 'ACID') {
+          mesh = createVoxelOverlay('vfx_status_acid', 0.98, false);
+          if (mesh) {
+            mesh.position.set(statusPos.x, 0.01, statusPos.z);
+            mesh.userData.animKind = 'acid';
+            mesh.userData.baseY = 0.01;
+          }
+        }
+        if (!mesh) {
+          var statusColor = lookup(TILE_STATUS_COLORS, status);
+          if (statusColor === undefined) return;
+          mesh = makeSimpleCube(0.17, statusColor, statusPos.x, 0.14, statusPos.z, true);
+          mesh.material.transparent = true;
+          mesh.material.opacity = 0.78;
+        }
+        mesh.name = 'tile-status-' + status;
+        self.markersGroup.add(mesh);
       });
     });
     coordMapEntries(state.building_hp).forEach(function (entry) {
       var hp = entry.value;
       if (!isInt(hp) || hp <= 1) return;
       var hpPos = gridToWorld(entry.pos.x, entry.pos.y);
-      var hpCube = makeSimpleCube(0.12, 0xf59e0b, hpPos.x, 0.22, hpPos.z, true);
-      hpCube.material.transparent = true;
-      hpCube.material.opacity = 0.85;
-      hpCube.name = 'building-hp';
-      self.markersGroup.add(hpCube);
+      var hpMesh = createVoxelOverlay('vfx_building_reinforced', 1.0, false);
+      if (hpMesh) {
+        hpMesh.position.set(hpPos.x, 0.0, hpPos.z);
+        hpMesh.userData.animKind = 'pulse';
+      } else {
+        hpMesh = makeSimpleCube(0.12, 0xf59e0b, hpPos.x, 0.22, hpPos.z, true);
+        hpMesh.material.transparent = true;
+        hpMesh.material.opacity = 0.85;
+      }
+      hpMesh.name = 'building-hp';
+      self.markersGroup.add(hpMesh);
     });
     if (deploying) {
       asList(state.deploy_zone).forEach(function (zoneValue) {
         var zone = coord(zoneValue);
         if (!zone || !inBounds(zone.x, zone.y)) return;
         var zonePos = gridToWorld(zone.x, zone.y);
-        var zoneCube = makeSimpleCube(0.15, 0x38bdf8, zonePos.x, 0.04, zonePos.z, true);
-        zoneCube.material.transparent = true;
-        zoneCube.material.opacity = 0.75;
-        zoneCube.name = 'deploy-zone';
-        self.markersGroup.add(zoneCube);
+        var zoneMesh = createVoxelOverlay('vfx_deploy_zone', 1.0, false);
+        if (zoneMesh) {
+          zoneMesh.position.set(zonePos.x, 0.015, zonePos.z);
+          zoneMesh.userData.animKind = 'deploy';
+          zoneMesh.userData.baseY = 0.015;
+        } else {
+          zoneMesh = makeSimpleCube(0.15, 0x38bdf8, zonePos.x, 0.04, zonePos.z, true);
+          zoneMesh.material.transparent = true;
+          zoneMesh.material.opacity = 0.75;
+        }
+        zoneMesh.name = 'deploy-zone';
+        self.markersGroup.add(zoneMesh);
       });
     }
     asList(state.active_spawns).forEach(function (spawn) {
@@ -1507,27 +1559,97 @@
       var spawnPosValue = coord(spawn.pos);
       if (!spawnPosValue || !inBounds(spawnPosValue.x, spawnPosValue.y)) return;
       var spawnPos = gridToWorld(spawnPosValue.x, spawnPosValue.y);
-      var spawnCube = makeSimpleCube(0.14, 0xa855f7, spawnPos.x, 0.12, spawnPos.z, true);
-      spawnCube.material.transparent = true;
-      spawnCube.material.opacity = 0.8;
-      spawnCube.name = 'active-spawn';
-      self.markersGroup.add(spawnCube);
+      var spawnMesh = createVoxelOverlay('vfx_spawn_burrow', 0.98, false);
+      if (spawnMesh) {
+        spawnMesh.position.set(spawnPos.x, 0.01, spawnPos.z);
+        spawnMesh.userData.animKind = 'spawn';
+      } else {
+        spawnMesh = makeSimpleCube(0.14, 0xa855f7, spawnPos.x, 0.12, spawnPos.z, true);
+        spawnMesh.material.transparent = true;
+        spawnMesh.material.opacity = 0.8;
+      }
+      spawnMesh.name = 'active-spawn';
+      self.markersGroup.add(spawnMesh);
     });
     if (!terminal) {
       asList(state.pending_hazards).forEach(function (hazard) {
         var kind = snakeKey(hazard && hazard.kind);
-        var color = kind === 'airstrike' ? 0xef4444 : (kind === 'tidal_wave' ? 0x0ea5e9 : null);
-        if (color === null) return;
+        if (kind !== 'airstrike' && kind !== 'tidal_wave') return;
+        var axis = snakeKey(hazard && hazard.axis);
+        var tideYaw = axis === 'column' ? (Math.PI / 2) : 0;
         hazardAffectedTiles(hazard).forEach(function (tile) {
           var hazardPos = gridToWorld(tile.x, tile.y);
-          var hazardCube = makeSimpleCube(0.2, color, hazardPos.x, 0.07, hazardPos.z, true);
-          hazardCube.material.transparent = true;
-          hazardCube.material.opacity = 0.5;
-          hazardCube.name = 'hazard-' + kind;
-          self.markersGroup.add(hazardCube);
+          var hazardMesh = null;
+          if (kind === 'airstrike' && ASSETS.vfx_hazard_airstrike) {
+            var gAir = new THREE.Group();
+            var airVoxels = asList(ASSETS.vfx_hazard_airstrike.voxels);
+            var airSize = ASSETS.vfx_hazard_airstrike.size || [12, 10, 12];
+            var frameVox = airVoxels.filter(function (v) { return v[1] === 0; });
+            var beaconVox = airVoxels.filter(function (v) { return v[1] > 0; });
+            if (frameVox.length) {
+              var frameMesh = buildInstancedFromList(frameVox, airSize, VOX_SCALE, false);
+              frameMesh.position.set(hazardPos.x, 0.015, hazardPos.z);
+              gAir.add(frameMesh);
+            }
+            if (beaconVox.length) {
+              var beaconMesh = buildInstancedFromList(beaconVox, airSize, VOX_SCALE, false);
+              beaconMesh.position.set(hazardPos.x, 0.16, hazardPos.z);
+              beaconMesh.name = 'hoverArrow';
+              gAir.add(beaconMesh);
+            }
+            hazardMesh = gAir;
+          } else if (kind === 'tidal_wave') {
+            hazardMesh = createVoxelOverlay('vfx_hazard_tidal_wave', 1.0, false, {
+              transparent: true,
+              matteOpacity: 0.88,
+              emissiveOpacity: 0.95
+            });
+            if (hazardMesh) {
+              hazardMesh.position.set(hazardPos.x, 0.01, hazardPos.z);
+              hazardMesh.rotation.y = tideYaw;
+              hazardMesh.userData.animKind = 'tide';
+              hazardMesh.userData.baseY = 0.01;
+            }
+          }
+          if (!hazardMesh) {
+            var color = kind === 'airstrike' ? 0xef4444 : 0x0ea5e9;
+            hazardMesh = makeSimpleCube(0.2, color, hazardPos.x, 0.07, hazardPos.z, true);
+            hazardMesh.material.transparent = true;
+            hazardMesh.material.opacity = 0.5;
+          }
+          hazardMesh.name = 'hazard-' + kind;
+          self.markersGroup.add(hazardMesh);
         });
       });
     }
+    unitsFromState(state).forEach(function (unit) {
+      var uPos = coord(unit.pos);
+      if (!uPos || !inBounds(uPos.x, uPos.y) || unit.hp <= 0) return;
+      var uStatuses = normalizeStatusList(unit.statuses);
+      var wp = gridToWorld(uPos.x, uPos.y);
+      if (uStatuses.indexOf('SHIELD') !== -1) {
+        var shieldMesh = createVoxelOverlay('vfx_unit_shield', 1.02, false, {
+          transparent: true,
+          emissiveOpacity: 0.30,
+          depthWrite: false,
+          renderOrder: 5
+        });
+        if (shieldMesh) {
+          shieldMesh.position.set(wp.x, 0.02, wp.z);
+          shieldMesh.name = 'unit-status-SHIELD';
+          shieldMesh.userData.animKind = 'pulse';
+          self.markersGroup.add(shieldMesh);
+        }
+      }
+      if (uStatuses.indexOf('WEBBED') !== -1) {
+        var webMesh = createVoxelOverlay('vfx_unit_web', 0.96, false);
+        if (webMesh) {
+          webMesh.position.set(wp.x, 0.015, wp.z);
+          webMesh.name = 'unit-status-WEBBED';
+          self.markersGroup.add(webMesh);
+        }
+      }
+    });
   };
 
   VoxelBoardScene.prototype.schedule = function (delaySec, fn) {
@@ -3371,6 +3493,32 @@
     this.markersGroup.children.forEach(function (marker, idx) {
       var arrow = marker.getObjectByName('hoverArrow');
       if (arrow) arrow.position.y = 0.16 + Math.sin(elapsed * 5.2 + idx) * 0.09;
+      var ak = marker.userData && marker.userData.animKind;
+      if (ak === 'smoke') {
+        var baseY = marker.userData.baseY || 0.02;
+        marker.position.y = baseY + Math.sin(elapsed * 1.4 + idx * 1.3) * 0.035;
+        var s = 1.0 + Math.sin(elapsed * 1.1 + idx) * 0.035;
+        marker.scale.set(s, 1.0 + Math.cos(elapsed * 1.3 + idx) * 0.04, s);
+      } else if (ak === 'fire') {
+        var fy = 0.92 + Math.sin(elapsed * 9.5 + idx * 1.7) * 0.10;
+        var fxz = 0.97 + Math.cos(elapsed * 7.2 + idx) * 0.04;
+        marker.scale.set(fxz, fy, fxz);
+      } else if (ak === 'acid') {
+        var aBase = marker.userData.baseY || 0.01;
+        marker.position.y = aBase + Math.sin(elapsed * 3.0 + idx) * 0.012;
+      } else if (ak === 'tide') {
+        var tBase = marker.userData.baseY || 0.01;
+        marker.position.y = tBase + Math.sin(elapsed * 3.6 + idx * 0.6) * 0.025;
+      } else if (ak === 'spawn') {
+        var sp = 0.97 + Math.sin(elapsed * 4.2 + idx) * 0.04;
+        marker.scale.set(sp, 0.96 + Math.sin(elapsed * 4.2 + idx) * 0.06, sp);
+      } else if (ak === 'deploy') {
+        var dBase = marker.userData.baseY || 0.015;
+        marker.position.y = dBase + Math.sin(elapsed * 2.8 + idx) * 0.018;
+      } else if (ak === 'pulse') {
+        var ps = 1.0 + Math.sin(elapsed * 3.2 + idx) * 0.025;
+        marker.scale.set(ps, ps, ps);
+      }
       marker.children.forEach(function (child) {
         if (child.userData.phase !== undefined) {
           child.position.y = 0.02 + Math.max(0, Math.sin(elapsed * 6.5 - child.userData.phase)) * 0.06;
