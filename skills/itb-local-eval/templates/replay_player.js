@@ -119,6 +119,7 @@
     var key = snakeKey(value);
     if (key === 'Flying' || key === 'flying') return 'flying';
     if (key === 'Armor' || key === 'armor') return 'armor';
+    if (key === 'Leap' || key === 'leap') return 'leap';
     return key;
   }
   function toValueList(value) {
@@ -4332,10 +4333,10 @@
     var values = [];
     parts.forEach(function (part) {
       var key = part.toLowerCase().replace(/_/g, '');
-      var value = key === 'flying' ? 'flying' : (key === 'armor' ? 'armor' : part.toLowerCase());
+      var value = key === 'flying' ? 'flying' : (key === 'armor' ? 'armor' : (key === 'leap' ? 'leap' : part.toLowerCase()));
       if (values.indexOf(value) < 0) values.push(value);
     });
-    var order = ['flying', 'armor'];
+    var order = ['flying', 'armor', 'leap'];
     values.sort(function (a, b) { var ia = order.indexOf(a), ib = order.indexOf(b); if (ia < 0) ia = order.length; if (ib < 0) ib = order.length; return ia - ib || a.localeCompare(b); });
     return values;
   }
@@ -4437,14 +4438,16 @@
     return coords && coords.length ? coords : null;
   }
   function parseCompactActiveBurrows(text) {
-    var leftover = text.replace(/\((\d+),(\d+)\):([A-Za-z0-9_]+)/g, '').replace(/,/g, '').trim();
+    var leftover = text.replace(/\((\d+),(\d+)\)(?::([A-Za-z0-9_]+))?/g, '').replace(/,/g, '').trim();
     if (leftover) return null;
-    var re = /\((\d+),(\d+)\):([A-Za-z0-9_]+)/g;
+    var re = /\((\d+),(\d+)\)(?::([A-Za-z0-9_]+))?/g;
     var m, output = [];
     while ((m = re.exec(text))) {
       var x = parseInt(m[1], 10), y = parseInt(m[2], 10);
       if (!inBounds(x, y)) return null;
-      output.push({ pos: { x: x, y: y }, enemy_kind: normalizeEnemyKind(m[3]) });
+      var entry = { pos: { x: x, y: y } };
+      if (m[3] !== undefined) entry.enemy_kind = normalizeEnemyKind(m[3]);
+      output.push(entry);
     }
     return output.length ? output : null;
   }
@@ -5121,7 +5124,14 @@
       appendSection('地洞预告', asList(state.active_spawns).map(function (spawn) {
         if (!isObj(spawn)) return '';
         var spawnPos = coord(spawn.pos);
-        return coordText(spawnPos) + ':' + (enemyKindLabel({ side: 'enemy', enemy_kind: spawn.enemy_kind }) || 'Enemy');
+        if (!spawnPos) return '';
+        var spawnLabel = coordText(spawnPos);
+        var spawnKind = txt(spawn.enemy_kind);
+        if (spawnKind) {
+          var kindLabel = enemyKindLabel({ side: 'enemy', enemy_kind: spawnKind });
+          if (kindLabel) spawnLabel += ':' + kindLabel;
+        }
+        return spawnLabel;
       }).filter(Boolean));
     }
     if (!terminal && asList(state.pending_hazards).length) appendSection('灾害预告', asList(state.pending_hazards).map(hazardLabelText).filter(Boolean));

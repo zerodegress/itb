@@ -48,7 +48,7 @@ COMPACT_ENEMY_RE = re.compile(
 COMPACT_COORD_RE = re.compile(r"\((\d+),(\d+)\)")
 COMPACT_EVENT_SEQ_RE = re.compile(r"^\[event_seq=\d+\]$")
 COMPACT_BUILDING_HP_RE = re.compile(r"\((\d+),(\d+)\)=(\d+)")
-COMPACT_BURROW_RE = re.compile(r"\((\d+),(\d+)\):([A-Za-z0-9_]+)")
+COMPACT_BURROW_RE = re.compile(r"\((\d+),(\d+)\)(?::([A-Za-z0-9_]+))?")
 COMPACT_AIRSTRIKE_RE = re.compile(
     r"^turn\s+(\d+)\s+Airstrike\[(.*?)\]\s+Dmg=(\d+)(\s+LETHAL)?$"
 )
@@ -87,7 +87,7 @@ TERRAIN_LABELS = {
     "Chasm": "chasm",
 }
 STATUS_ORDER = ["SHIELD", "FROZEN", "ON_FIRE", "ACID", "WEBBED"]
-TRAIT_ORDER = ["flying", "armor"]
+TRAIT_ORDER = ["flying", "armor", "leap"]
 TILE_STATUS_LABELS = {"Smoke": "SMOKE", "Fire": "FIRE", "Acid": "ACID"}
 
 
@@ -211,6 +211,8 @@ def _parse_traits(raw: str) -> list[str] | None:
             values.add('flying')
         elif key == 'armor':
             values.add('armor')
+        elif key == 'leap':
+            values.add('leap')
         else:
             values.add(part.lower())
     return sorted(values, key=lambda item: (TRAIT_ORDER.index(item) if item in TRAIT_ORDER else len(TRAIT_ORDER), item))
@@ -344,7 +346,10 @@ def _parse_compact_active_burrows(text: str) -> list[dict[str, Any]] | None:
         x, y = int(match.group(1)), int(match.group(2))
         if not (0 <= x < 6 and 0 <= y < 6):
             return None
-        output.append({'pos': {'x': x, 'y': y}, 'enemy_kind': _canonical_enemy_kind(match.group(3))})
+        entry: dict[str, Any] = {'pos': {'x': x, 'y': y}}
+        if match.group(3) is not None:
+            entry['enemy_kind'] = _canonical_enemy_kind(match.group(3))
+        output.append(entry)
     return output
 
 

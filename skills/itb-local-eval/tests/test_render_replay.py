@@ -5,6 +5,8 @@ import copy
 import io
 import json
 import re
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -73,7 +75,7 @@ TERRAIN: Water=(0,0) | Mountain=(5,5) | Building=(1,1) | Forest=(2,2) | Cracked=
 BUILDINGS_HP: (1,1)=2, (1,2)=3
 TILE STATUS: Smoke=(0,1),(1,1) | Fire=(2,2) | Acid=(3,3)
 DEPLOY ZONE: (1,4), (2,4), (3,4)
-ACTIVE BURROWS: (2,1):ArtilleryBug, (4,1):MeleeBug
+ACTIVE BURROWS: (2,1), (4,1)
 HAZARD PREVIEW: turn 1 Airstrike[(0,2), (4,2)] Dmg=2; turn 2 TidalWave[Column 2]; turn 3 Airstrike[(2,3)] Dmg=1 LETHAL
 MECHS:
 - mech_a (Punch, HP=3, Move=3) at (1,4) [DEPLOYING]
@@ -890,8 +892,8 @@ class SyntheticPayloadTests(unittest.TestCase):
         self.assertEqual(
             state["active_spawns"],
             [
-                {"pos": {"x": 2, "y": 1}, "enemy_kind": "artillery_bug"},
-                {"pos": {"x": 4, "y": 1}, "enemy_kind": "melee_bug"},
+                {"pos": {"x": 2, "y": 1}},
+                {"pos": {"x": 4, "y": 1}},
             ],
         )
         self.assertEqual(
@@ -962,6 +964,109 @@ class SyntheticPayloadTests(unittest.TestCase):
         self.assertNotIn("push", units["bug_4"]["intent"])
         self.assertEqual(units["bug_5"]["enemy_kind"], "melee_bug")
         self.assertIsNone(units["bug_5"]["intent"])
+
+    def test_compact_active_burrows_new_and_legacy_formats(self):
+        self.assertEqual(
+            render_replay._parse_compact_active_burrows("(0,0), (5,0)"),
+            [{"pos": {"x": 0, "y": 0}}, {"pos": {"x": 5, "y": 0}}],
+        )
+        self.assertEqual(
+            render_replay._parse_compact_active_burrows("(2,1):ArtilleryBug, (4,1):MeleeBug"),
+            [
+                {"pos": {"x": 2, "y": 1}, "enemy_kind": "artillery_bug"},
+                {"pos": {"x": 4, "y": 1}, "enemy_kind": "melee_bug"},
+            ],
+        )
+        self.assertEqual(
+            render_replay._parse_compact_active_burrows("(0,0), (1,1):Spitter"),
+            [
+                {"pos": {"x": 0, "y": 0}},
+                {"pos": {"x": 1, "y": 1}, "enemy_kind": "spitter"},
+            ],
+        )
+        for text in (
+            "",
+            "(0,0), (6,0)",
+            "(-1,0)",
+            "(0,0), (1,1):",
+            "(0,0), (1,1):Bad!",
+            "(0,0) junk",
+            "(0,0), (1,1):Melee Bug",
+            "(0,0), (1,1):MeleeBug:Extra",
+        ):
+            with self.subTest(text=text):
+                self.assertIsNone(render_replay._parse_compact_active_burrows(text))
+
+    def test_compact_status_legacy_active_burrows_compatibility(self):
+        legacy = COMPACT_STATUS_MULTITURN_DEPLOY.replace(
+            "ACTIVE BURROWS: (2,1), (4,1)",
+            "ACTIVE BURROWS: (2,1):ArtilleryBug, (4,1):MeleeBug",
+        )
+        state = render_replay._parse_compact_status(legacy)
+        self.assertIsNotNone(state)
+        self.assertEqual(
+            state["active_spawns"],
+            [
+                {"pos": {"x": 2, "y": 1}, "enemy_kind": "artillery_bug"},
+                {"pos": {"x": 4, "y": 1}, "enemy_kind": "melee_bug"},
+            ],
+        )
+        new_state = render_replay._parse_compact_status(COMPACT_STATUS_MULTITURN_DEPLOY)
+        self.assertIsNotNone(new_state)
+        self.assertEqual(
+            new_state["active_spawns"],
+            [{"pos": {"x": 2, "y": 1}}, {"pos": {"x": 4, "y": 1}}],
+        )
+
+    def test_compact_status_parses_and_orders_leap_trait(self):
+        self.assertEqual(render_replay.TRAIT_ORDER, ["flying", "armor", "leap"])
+        self.assertEqual(render_replay._parse_traits("Leap,Flying,Armor"), ["flying", "armor", "leap"])
+        self.assertEqual(render_replay._parse_traits("leap"), ["leap"])
+        leap_status = COMPACT_STATUS_NEW_MARKERS.replace(
+            "[Traits: Flying,Armor]", "[Traits: Leap,Flying,Armor]"
+        )
+        state = render_replay._parse_compact_status(leap_status)
+        self.assertIsNotNone(state)
+        self.assertEqual(state["units"][0]["traits"], ["flying", "armor", "leap"])
+
+    def test_trimmed_state_and_pos_only_active_spawns_render(self):
+        state = make_multiturn_state(phase="COMBAT")
+        state.pop("spawn_schedule")
+        state.pop("hazards")
+        state.pop("intent_schedule", None)
+        state["active_spawns"] = [{"turn": 3, "pos": {"x": 4, "y": 1}}]
+        state["units"][0]["traits"] = ["leap"]
+        records = [
+            make_record("pi", "assistant", assistant_data(), replay_seq=1),
+            make_record(
+                "pi",
+                "tool_result",
+                tool_result_data(state),
+                replay_seq=2,
+                event_seq=0,
+                anchor="[event_seq=0]",
+            ),
+            make_record("engine", "engine_act", engine_data(state), replay_seq=3, event_seq=1),
+        ]
+        payload = render_replay.build_player_payload(records)
+        self.assertEqual(len(payload["boards"]), 2)
+        self.assertEqual(payload["boards"][0]["origin"], "status")
+        for board in payload["boards"]:
+            board_state = board["state"]
+            self.assertNotIn("spawn_schedule", board_state)
+            self.assertNotIn("hazards", board_state)
+            self.assertNotIn("intent_schedule", board_state)
+            self.assertEqual(board_state["active_spawns"], [{"turn": 3, "pos": {"x": 4, "y": 1}}])
+            self.assertEqual(board_state["units"][0]["traits"], ["leap"])
+        self.assertEqual(payload["overview"]["status"], "PLAYING")
+        self.assertEqual(payload["overview"]["mechs_alive"], 3)
+        self.assertEqual(payload["overview"]["enemies_alive"], 2)
+        serialized = json.dumps(payload, ensure_ascii=False)
+        for needle in ('"spawn_schedule"', '"hazards"', '"intent_schedule"'):
+            self.assertNotIn(needle, serialized)
+        html_text = render_replay.render_player_html(payload)
+        self.assertEqual(extract_embedded_payload(html_text), payload)
+        self.assertEqual(html_text.count("</script>"), 5)
 
     def test_compact_status_new_markers_weapons_and_rejections(self):
         state = render_replay._parse_compact_status(COMPACT_STATUS_NEW_MARKERS)
@@ -1772,6 +1877,180 @@ class PlayerTemplateTests(unittest.TestCase):
         cls.player_js = (
             render_replay.DEFAULT_TEMPLATE.parent / "replay_player.js"
         ).read_text(encoding="utf-8")
+
+    def run_player_js(self, script):
+        node = shutil.which("node")
+        if node is None:
+            self.skipTest("node is not available")
+        player_path = render_replay.DEFAULT_TEMPLATE.parent / "replay_player.js"
+        harness = [
+            "const fs = require('fs');",
+            "const vm = require('vm');",
+            "let src = fs.readFileSync(" + json.dumps(str(player_path)) + ", 'utf8');",
+            "const marker = '  window.__ITB_REPLAY__ = api;';",
+            "if (src.indexOf(marker) < 0) throw new Error('player export marker missing');",
+            "src = src.replace(marker, '  window.__TEST__ = { parseCompactActiveBurrows: parseCompactActiveBurrows, parseCompactTraits: parseCompactTraits, normalizeTraitKey: normalizeTraitKey, normalizeTraitList: normalizeTraitList, renderBoardRoster: renderBoardRoster, parseCompactStatus: parseCompactStatus };\\n' + marker);",
+            "const initMarker = '\\n  init();\\n';",
+            "if (src.indexOf(initMarker) < 0) throw new Error('player init marker missing');",
+            "src = src.replace(initMarker, '\\n');",
+            "function makeNode(tag) {",
+            "  const node = { tagName: String(tag || '').toUpperCase(), className: '', textContent: '', children: [], style: {}, dataset: {}, classList: { add: function () {}, remove: function () {}, toggle: function () {}, contains: function () { return false; } }, appendChild: function (child) { this.children.push(child); return child; }, removeChild: function (child) { const i = this.children.indexOf(child); if (i >= 0) this.children.splice(i, 1); return child; }, addEventListener: function () {}, querySelector: function () { return null; }, querySelectorAll: function () { return []; } };",
+            "  Object.defineProperty(node, 'firstChild', { get: function () { return this.children.length ? this.children[0] : null; } });",
+            "  return node;",
+            "}",
+            "const elements = {};",
+            "const document = { getElementById: function (id) { if (!elements[id]) elements[id] = makeNode('div'); return elements[id]; }, createElement: function (tag) { return makeNode(tag); }, createTextNode: function (text) { const n = makeNode('#text'); n.textContent = String(text); return n; }, body: makeNode('body'), addEventListener: function () {} };",
+            "const window = { addEventListener: function () {}, matchMedia: function () { return { matches: false }; }, innerWidth: 800, innerHeight: 600, devicePixelRatio: 1, AudioContext: null, webkitAudioContext: null, requestAnimationFrame: function () { return 1; }, cancelAnimationFrame: function () {} };",
+            "const sandbox = { window: window, document: document, console: console, performance: { now: function () { return 0; } }, JSON: JSON, Math: Math, Date: Date, Object: Object, Array: Array, String: String, Number: Number, Boolean: Boolean, RegExp: RegExp, Error: Error, isFinite: isFinite, parseInt: parseInt, parseFloat: parseFloat, setTimeout: setTimeout, clearTimeout: clearTimeout };",
+            "vm.runInNewContext(src, sandbox, { filename: 'replay_player.js' });",
+            "const testApi = window.__TEST__;",
+            "function collectText(node) { var out = []; if (node.textContent) out.push(node.textContent); node.children.forEach(function (child) { out = out.concat(collectText(child)); }); return out; }",
+            "function rosterSections() { return elements['board-roster'].children.map(function (section) { if (section.className !== 'roster-section') return null; var title = section.children[0] ? section.children[0].textContent : ''; var chipsNode = section.children[1]; var chips = chipsNode ? chipsNode.children.map(function (chip) { return chip.textContent; }) : []; return { title: title, chips: chips }; }).filter(Boolean); }",
+        ]
+        proc = subprocess.run(
+            [node, "-e", "\n".join(harness + script.splitlines())],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode != 0:
+            self.fail(f"node failed ({proc.returncode}): {proc.stderr}")
+        return json.loads(proc.stdout)
+
+    def test_player_parses_coord_only_and_legacy_active_burrows(self):
+        for needle in (
+            "function parseCompactActiveBurrows(text) {",
+            r"var leftover = text.replace(/\((\d+),(\d+)\)(?::([A-Za-z0-9_]+))?/g, '').replace(/,/g, '').trim();",
+            r"var re = /\((\d+),(\d+)\)(?::([A-Za-z0-9_]+))?/g;",
+            "var entry = { pos: { x: x, y: y } };",
+            "if (m[3] !== undefined) entry.enemy_kind = normalizeEnemyKind(m[3]);",
+            "return output.length ? output : null;",
+        ):
+            self.assertIn(needle, self.player_js)
+        self.assertNotIn("output.push({ pos: { x: x, y: y }, enemy_kind: normalizeEnemyKind(m[3]) });", self.player_js)
+
+    def test_player_active_spawn_roster_does_not_assume_enemy_kind(self):
+        start = self.player_js.index("if (asList(state.active_spawns).length) {")
+        end = self.player_js.index("if (!terminal && asList(state.pending_hazards).length)", start)
+        body = self.player_js[start:end]
+        self.assertIn("var spawnLabel = coordText(spawnPos);", body)
+        self.assertIn("var spawnKind = txt(spawn.enemy_kind);", body)
+        self.assertIn("if (spawnKind) {", body)
+        self.assertIn("return spawnLabel;", body)
+        self.assertNotIn("|| 'Enemy'", body)
+        self.assertNotIn(":Enemy", body)
+        self.assertNotIn("spawn_schedule", self.player_js)
+        self.assertNotIn("intent_schedule", self.player_js)
+
+    def test_player_normalizes_and_orders_leap_trait(self):
+        self.assertIn("if (key === 'Leap' || key === 'leap') return 'leap';", self.player_js)
+        self.assertIn("key === 'leap' ? 'leap'", self.player_js)
+        self.assertIn("var order = ['flying', 'armor', 'leap'];", self.player_js)
+
+    def test_player_js_parses_burrows_traits_and_renders_trimmed_state(self):
+        trimmed_state = {
+            "turn": 2,
+            "max_turns": 4,
+            "grid_hp": 3,
+            "grid_hp_max": 3,
+            "status": "PLAYING",
+            "phase": "COMBAT",
+            "tags": [],
+            "terrain": [["plain"] * 6 for _ in range(6)],
+            "units": [
+                {
+                    "id": "mech_a", "side": "mech", "kind": "mech_a", "hp": 3, "max_hp": 3,
+                    "pos": {"x": 1, "y": 4}, "acted": False, "intent": None, "traits": ["leap"],
+                },
+                {
+                    "id": "bug_1", "side": "enemy", "kind": "enemy", "hp": 2, "max_hp": 2,
+                    "pos": {"x": 4, "y": 2}, "acted": False, "intent": None,
+                },
+            ],
+            "active_spawns": [{"turn": 3, "pos": {"x": 4, "y": 1}}],
+        }
+        legacy_state = copy.deepcopy(trimmed_state)
+        legacy_state["active_spawns"] = [
+            {"turn": 3, "pos": {"x": 4, "y": 1}, "enemy_kind": "artillery_bug"}
+        ]
+        compact_new = """[TURN 2/4 | GRID_HP: 3/3 | STATUS: PLAYING]
+TERRAIN: none
+ACTIVE BURROWS: (2,1), (4,1)
+MECHS:
+- mech_a (Punch, HP=3, Move=3) at (1,4) [READY] [Traits: Leap,Flying,Armor]
+ENEMIES (resolve in order):
+- none
+[event_seq=0]
+"""
+        compact_legacy = compact_new.replace(
+            "ACTIVE BURROWS: (2,1), (4,1)",
+            "ACTIVE BURROWS: (2,1):ArtilleryBug, (4,1):MeleeBug",
+        )
+        script = "\n".join([
+            "const trimmedState = " + json.dumps(trimmed_state) + ";",
+            "const legacyState = " + json.dumps(legacy_state) + ";",
+            "const compactNew = " + json.dumps(compact_new) + ";",
+            "const compactLegacy = " + json.dumps(compact_legacy) + ";",
+            "testApi.renderBoardRoster(trimmedState);",
+            "const trimmedSections = rosterSections();",
+            "const trimmedText = collectText(elements['board-roster']);",
+            "testApi.renderBoardRoster(legacyState);",
+            "const legacySections = rosterSections();",
+            "const parsedNew = testApi.parseCompactStatus(compactNew);",
+            "const parsedLegacy = testApi.parseCompactStatus(compactLegacy);",
+            "const output = {",
+            "  newBurrows: testApi.parseCompactActiveBurrows('(0,0), (5,0)'),",
+            "  legacyBurrows: testApi.parseCompactActiveBurrows('(2,1):ArtilleryBug, (4,1):MeleeBug'),",
+            "  mixedBurrows: testApi.parseCompactActiveBurrows('(0,0), (1,1):Spitter'),",
+            "  invalidBurrows: ['', '(0,0), (6,0)', '(0,0), (1,1):', '(0,0) junk', '(0,0), (1,1):Bad!'].map(function (text) { return testApi.parseCompactActiveBurrows(text); }),",
+            "  traits: testApi.parseCompactTraits('Leap,Flying,Armor'),",
+            "  traitKey: testApi.normalizeTraitKey('Leap'),",
+            "  trimmedSections: trimmedSections,",
+            "  trimmedText: trimmedText,",
+            "  legacySections: legacySections,",
+            "  compactNewActive: parsedNew ? parsedNew.active_spawns : null,",
+            "  compactNewTraits: parsedNew ? parsedNew.units[0].traits : null,",
+            "  compactLegacyActive: parsedLegacy ? parsedLegacy.active_spawns : null",
+            "};",
+            "process.stdout.write(JSON.stringify(output));",
+        ])
+        result = self.run_player_js(script)
+        self.assertEqual(result["newBurrows"], [{"pos": {"x": 0, "y": 0}}, {"pos": {"x": 5, "y": 0}}])
+        self.assertEqual(
+            result["legacyBurrows"],
+            [
+                {"pos": {"x": 2, "y": 1}, "enemy_kind": "artillery_bug"},
+                {"pos": {"x": 4, "y": 1}, "enemy_kind": "melee_bug"},
+            ],
+        )
+        self.assertEqual(
+            result["mixedBurrows"],
+            [{"pos": {"x": 0, "y": 0}}, {"pos": {"x": 1, "y": 1}, "enemy_kind": "spitter"}],
+        )
+        self.assertEqual(result["invalidBurrows"], [None, None, None, None, None])
+        self.assertEqual(result["traits"], ["flying", "armor", "leap"])
+        self.assertEqual(result["traitKey"], "leap")
+        self.assertEqual(
+            [section for section in result["trimmedSections"] if section["title"] == "地洞预告"],
+            [{"title": "地洞预告", "chips": ["(4,1)"]}],
+        )
+        self.assertIn("特性：leap", result["trimmedText"])
+        self.assertEqual(
+            [section for section in result["legacySections"] if section["title"] == "地洞预告"],
+            [{"title": "地洞预告", "chips": ["(4,1):Artillery Bug"]}],
+        )
+        self.assertEqual(
+            result["compactNewActive"],
+            [{"pos": {"x": 2, "y": 1}}, {"pos": {"x": 4, "y": 1}}],
+        )
+        self.assertEqual(result["compactNewTraits"], ["flying", "armor", "leap"])
+        self.assertEqual(
+            result["compactLegacyActive"],
+            [
+                {"pos": {"x": 2, "y": 1}, "enemy_kind": "artillery_bug"},
+                {"pos": {"x": 4, "y": 1}, "enemy_kind": "melee_bug"},
+            ],
+        )
 
     def test_player_uses_weapon_driven_mech_models(self):
         self.assertIn("if (weapon === 'artillery') return 'mech_b';", self.player_js)
