@@ -230,6 +230,7 @@
   var canvas = byId('three-canvas');
   var elTitle = byId('replay-title');
   var elScenarioSelect = byId('scenario-select');
+  var elTeamColorSelect = byId('team-color-select');
   var elBtnSingle = byId('btn-mode-single');
   var elBtnQuad = byId('btn-mode-quad');
   var elBtnTimeline = byId('btn-timeline');
@@ -660,6 +661,114 @@
       }
     });
   }
+  var TEAM_COLOR_PALETTES = {
+    steel_blue: { key: 'steel_blue', label: 'P1 战术钢蓝', team_base: '#4d6b85', team_light: '#6787a3', team_dark: '#364d61' },
+    rust_crimson: { key: 'rust_crimson', label: 'P2 锈红军团', team_base: '#8a413b', team_light: '#a6564f', team_dark: '#662c28' },
+    ochre_amber: { key: 'ochre_amber', label: 'P3 荒漠赭黄', team_base: '#a68646', team_light: '#bfa05e', team_dark: '#7d6230' },
+    olive_teal: { key: 'olive_teal', label: 'P4 侦察橄榄', team_base: '#4d705c', team_light: '#658a75', team_dark: '#365242' }
+  };
+  var TEAM_COLOR_ALIASES = {
+    p1: 'steel_blue', '1': 'steel_blue', player1: 'steel_blue', player_1: 'steel_blue', blue: 'steel_blue', steel_blue: 'steel_blue', nato: 'steel_blue', default: 'steel_blue',
+    p2: 'rust_crimson', '2': 'rust_crimson', player2: 'rust_crimson', player_2: 'rust_crimson', red: 'rust_crimson', crimson: 'rust_crimson', rust_crimson: 'rust_crimson', pact: 'rust_crimson',
+    p3: 'ochre_amber', '3': 'ochre_amber', player3: 'ochre_amber', player_3: 'ochre_amber', yellow: 'ochre_amber', amber: 'ochre_amber', ochre: 'ochre_amber', ochre_amber: 'ochre_amber', desert: 'ochre_amber',
+    p4: 'olive_teal', '4': 'olive_teal', player4: 'olive_teal', player_4: 'olive_teal', green: 'olive_teal', olive: 'olive_teal', teal: 'olive_teal', olive_teal: 'olive_teal', recon: 'olive_teal'
+  };
+  var activeTeamColorKey = 'steel_blue';
+  function normalizeHexColor(value) {
+    var s = txt(value).trim();
+    if (/^#[0-9a-fA-F]{6}$/.test(s)) return s.toLowerCase();
+    if (/^#[0-9a-fA-F]{3}$/.test(s)) {
+      return ('#' + s[1] + s[1] + s[2] + s[2] + s[3] + s[3]).toLowerCase();
+    }
+    return '';
+  }
+  function shiftHexTone(hex, delta) {
+    var clean = normalizeHexColor(hex);
+    if (!clean) return '#4d6b85';
+    var r = parseInt(clean.slice(1, 3), 16);
+    var g = parseInt(clean.slice(3, 5), 16);
+    var b = parseInt(clean.slice(5, 7), 16);
+    var clampByte = function (v) { return Math.max(0, Math.min(255, Math.round(v))); };
+    var nr = clampByte(delta >= 0 ? r + (255 - r) * delta : r * (1 + delta));
+    var ng = clampByte(delta >= 0 ? g + (255 - g) * delta : g * (1 + delta));
+    var nb = clampByte(delta >= 0 ? b + (255 - b) * delta : b * (1 + delta));
+    var toHex = function (v) { return (v < 16 ? '0' : '') + v.toString(16); };
+    return '#' + toHex(nr) + toHex(ng) + toHex(nb);
+  }
+  function resolveTeamPalette(spec, fallbackKey) {
+    if (isObj(spec)) {
+      var objBase = normalizeHexColor(spec.team_base || spec.base || spec.color);
+      if (objBase) {
+        return {
+          key: txt(spec.key) || objBase,
+          label: txt(spec.label) || objBase,
+          team_base: objBase,
+          team_light: normalizeHexColor(spec.team_light || spec.light) || shiftHexTone(objBase, 0.22),
+          team_dark: normalizeHexColor(spec.team_dark || spec.dark) || shiftHexTone(objBase, -0.28)
+        };
+      }
+    }
+    if (typeof spec === 'number' && isFinite(spec)) {
+      var numAlias = lookup(TEAM_COLOR_ALIASES, String(Math.floor(spec)));
+      if (numAlias && lookup(TEAM_COLOR_PALETTES, numAlias)) return TEAM_COLOR_PALETTES[numAlias];
+    }
+    if (typeof spec === 'string' && spec.trim()) {
+      var hex = normalizeHexColor(spec);
+      if (hex) {
+        return {
+          key: hex,
+          label: hex,
+          team_base: hex,
+          team_light: shiftHexTone(hex, 0.22),
+          team_dark: shiftHexTone(hex, -0.28)
+        };
+      }
+      var normKey = snakeKey(spec);
+      var alias = lookup(TEAM_COLOR_ALIASES, normKey);
+      if (alias && lookup(TEAM_COLOR_PALETTES, alias)) return TEAM_COLOR_PALETTES[alias];
+    }
+    var fb = fallbackKey || activeTeamColorKey || 'steel_blue';
+    if (typeof fb === 'string' && fb !== spec) return resolveTeamPalette(fb, 'steel_blue');
+    return TEAM_COLOR_PALETTES.steel_blue;
+  }
+  function extractExplicitTeamSpec(unit) {
+    if (!isObj(unit)) return null;
+    var fields = ['team_color', 'teamColor', 'team_palette', 'teamPalette', 'team', 'team_id', 'teamId', 'player_id', 'playerId', 'player', 'color'];
+    for (var i = 0; i < fields.length; i++) {
+      var val = unit[fields[i]];
+      if (val !== undefined && val !== null && val !== '') return val;
+    }
+    return null;
+  }
+  function resolveUnitTeamPalette(unitOrSpec) {
+    if (isObj(unitOrSpec)) {
+      var explicit = extractExplicitTeamSpec(unitOrSpec);
+      if (explicit !== null) return resolveTeamPalette(explicit, activeTeamColorKey);
+      if (unitOrSpec.team_base || unitOrSpec.base) return resolveTeamPalette(unitOrSpec, activeTeamColorKey);
+      return resolveTeamPalette(activeTeamColorKey, 'steel_blue');
+    }
+    if (unitOrSpec !== undefined && unitOrSpec !== null && unitOrSpec !== '') {
+      return resolveTeamPalette(unitOrSpec, activeTeamColorKey);
+    }
+    return resolveTeamPalette(activeTeamColorKey, 'steel_blue');
+  }
+  function applyTeamPaletteToObject(root, palette) {
+    if (!root || !root.traverse || !palette) return;
+    var tmpCol = new THREE.Color();
+    root.traverse(function (node) {
+      if (!node || !node.isInstancedMesh || !node.userData || !Array.isArray(node.userData.teamSlots) || !node.userData.teamSlots.length) return;
+      var slots = node.userData.teamSlots;
+      for (var i = 0; i < slots.length; i++) {
+        var entry = slots[i];
+        var hex = palette[entry.slot];
+        if (!hex) continue;
+        tmpCol.set(hex);
+        node.setColorAt(entry.index, tmpCol);
+      }
+      if (node.instanceColor) node.instanceColor.needsUpdate = true;
+    });
+    if (root.userData) root.userData.teamPaletteKey = palette.key;
+  }
   function buildInstancedFromList(voxels, size, scale, castShadow, opts) {
     var group = new THREE.Group();
     var matte = [];
@@ -691,18 +800,24 @@
       im.castShadow = castShadow && !isEmissive && !isTransparent;
       im.receiveShadow = !isEmissive && !isTransparent;
       if (typeof o.renderOrder === 'number') im.renderOrder = o.renderOrder;
+      var teamPalette = o.teamPalette || null;
+      var teamSlots = [];
       for (var i = 0; i < list.length; i++) {
         var v = list[i];
         dummy.position.set((v[0] - cx) * scale, (v[1] + 0.5) * scale, (v[2] - cz) * scale);
         dummy.scale.setScalar(scale);
         dummy.updateMatrix();
         im.setMatrixAt(i, dummy.matrix);
-        col.set(v[3]);
+        var teamSlot = v.length >= 6 && typeof v[5] === 'string' ? v[5] : '';
+        var hexColor = (teamSlot && teamPalette && teamPalette[teamSlot]) ? teamPalette[teamSlot] : v[3];
+        if (teamSlot) teamSlots.push({ index: i, slot: teamSlot });
+        col.set(hexColor);
         im.setColorAt(i, col);
       }
       im.instanceMatrix.needsUpdate = true;
       if (im.instanceColor) im.instanceColor.needsUpdate = true;
       im.userData.isEmissiveLayer = isEmissive;
+      if (teamSlots.length) im.userData.teamSlots = teamSlots;
       group.add(im);
     }
     addLayer(matte, false);
@@ -723,13 +838,16 @@
     group.position.set(pos.x, -4 * VOX_SCALE, pos.z);
     return group;
   }
-  function createArticulatedUnit(kind) {
+  function createArticulatedUnit(kind, unitOrTeam) {
     var data = ASSETS[kind] || ASSETS.enemy_melee || ASSETS.mech_a;
     var unitRoot = new THREE.Group();
     var bodyPivot = new THREE.Group();
     bodyPivot.name = 'bodyPivot';
     unitRoot.add(bodyPivot);
     var uScale = VOX_SCALE * 0.88;
+    var isPlayerMech = kind === 'mech_a' || kind === 'mech_b' || kind === 'mech_c';
+    var teamPalette = isPlayerMech ? resolveUnitTeamPalette(unitOrTeam) : null;
+    var voxOpts = teamPalette ? { teamPalette: teamPalette } : undefined;
     if (!data) {
       var fallback = new THREE.Mesh(SHARED_BOX, new THREE.MeshLambertMaterial({ color: 0x94a3b8 }));
       fallback.scale.setScalar(0.55);
@@ -739,33 +857,35 @@
       var bodyVox = [];
       var fistVox = [];
       asList(data.voxels).forEach(function (v) {
-        if (v[0] <= 2 && v[2] >= 6 && v[1] >= 4 && v[1] <= 6) fistVox.push(v);
+        if (v[0] <= 2 && v[2] >= 5 && v[1] >= 4 && v[1] <= 6) fistVox.push(v);
         else bodyVox.push(v);
       });
-      bodyPivot.add(buildInstancedFromList(bodyVox, data.size, uScale, true));
-      var fistGroup = buildInstancedFromList(fistVox, data.size, uScale, true);
+      bodyPivot.add(buildInstancedFromList(bodyVox, data.size, uScale, true, voxOpts));
+      var fistGroup = buildInstancedFromList(fistVox, data.size, uScale, true, voxOpts);
       fistGroup.name = 'fist';
       bodyPivot.add(fistGroup);
     } else if (kind === 'mech_b') {
       var hullVox = [];
       var barrelVox = [];
       asList(data.voxels).forEach(function (v) {
-        if (v[1] >= 7 && v[2] >= 6 && (v[3] === '#4d5461' || v[3] === '#383e48' || v[3] === '#3f4652' || v[3] === '#272c35')) barrelVox.push(v);
+        var isBarrelSteel = !v[5] && (v[3] === '#434a54' || v[3] === '#2b3038' || v[3] === '#5d6673' || v[3] === '#7c8694' || v[3] === '#4d5461' || v[3] === '#383e48' || v[3] === '#3f4652' || v[3] === '#272c35');
+        if (v[1] >= 7 && v[2] >= 6 && isBarrelSteel) barrelVox.push(v);
         else hullVox.push(v);
       });
-      bodyPivot.add(buildInstancedFromList(hullVox, data.size, uScale, true));
-      var barrelGroup = buildInstancedFromList(barrelVox, data.size, uScale, true);
+      bodyPivot.add(buildInstancedFromList(hullVox, data.size, uScale, true, voxOpts));
+      var barrelGroup = buildInstancedFromList(barrelVox, data.size, uScale, true, voxOpts);
       barrelGroup.name = 'barrel';
       bodyPivot.add(barrelGroup);
     } else if (kind === 'mech_c') {
       var tankHullVox = [];
       var tankBarrelVox = [];
       asList(data.voxels).forEach(function (v) {
-        if (v[1] >= 5 && v[2] >= 7 && (v[3] === '#4d5461' || v[3] === '#383e48' || v[3] === '#626c7a')) tankBarrelVox.push(v);
+        var isCannonSteel = !v[5] && (v[3] === '#434a54' || v[3] === '#2b3038' || v[3] === '#5d6673' || v[3] === '#7c8694' || v[3] === '#4d5461' || v[3] === '#383e48' || v[3] === '#626c7a');
+        if (v[1] >= 5 && v[2] >= 7 && isCannonSteel) tankBarrelVox.push(v);
         else tankHullVox.push(v);
       });
-      bodyPivot.add(buildInstancedFromList(tankHullVox, data.size, uScale, true));
-      var tankBarrelGroup = buildInstancedFromList(tankBarrelVox, data.size, uScale, true);
+      bodyPivot.add(buildInstancedFromList(tankHullVox, data.size, uScale, true, voxOpts));
+      var tankBarrelGroup = buildInstancedFromList(tankBarrelVox, data.size, uScale, true, voxOpts);
       tankBarrelGroup.name = 'barrel';
       bodyPivot.add(tankBarrelGroup);
     } else if (kind === 'enemy_projectile') {
@@ -780,7 +900,7 @@
       sacGroup.name = 'sac';
       bodyPivot.add(sacGroup);
     } else {
-      bodyPivot.add(buildInstancedFromList(data.voxels, data.size, uScale, true));
+      bodyPivot.add(buildInstancedFromList(data.voxels, data.size, uScale, true, voxOpts));
     }
     var flashMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.0 });
     var flashBox = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.72, 0.68), flashMat);
@@ -1027,8 +1147,8 @@
     if (this.ghostMeshes.has(id)) return;
     var snapshot = isObj(placement.unit) ? placement.unit : { id: id, side: 'mech', kind: 'mech_a', pos: pos };
     var kind = unitAssetKind(snapshot);
-    var mesh = createArticulatedUnit(kind);
-    mesh.userData = { id: id, kind: kind, ghost: true, gx: pos.x, gy: pos.y, snapshotKind: kind };
+    var mesh = createArticulatedUnit(kind, snapshot);
+    mesh.userData = { id: id, kind: kind, ghost: true, gx: pos.x, gy: pos.y, snapshotKind: kind, explicitTeam: extractExplicitTeamSpec(snapshot) !== null, teamPaletteKey: resolveUnitTeamPalette(snapshot).key };
     var p = gridToWorld(pos.x, pos.y);
     mesh.position.set(p.x, 0, p.z);
     mesh.rotation.y = 0;
@@ -1274,12 +1394,15 @@
         mesh = null;
       }
       if (!mesh) {
-        mesh = createArticulatedUnit(kind);
-        mesh.userData = { id: id, kind: kind, gx: pos.x, gy: pos.y, idlePhase: Math.random() * 6.28, lastYaw: 0, hp: snapshot.hp, maxHp: snapshot.max_hp };
+        mesh = createArticulatedUnit(kind, snapshot);
+        mesh.userData = { id: id, kind: kind, gx: pos.x, gy: pos.y, idlePhase: Math.random() * 6.28, lastYaw: 0, hp: snapshot.hp, maxHp: snapshot.max_hp, explicitTeam: extractExplicitTeamSpec(snapshot) !== null, teamPaletteKey: resolveUnitTeamPalette(snapshot).key };
         self.unitsGroup.add(mesh);
         self.unitMeshes.set(id, mesh);
       } else {
         self.resetMeshPose(mesh);
+        var dropPal = resolveUnitTeamPalette(snapshot);
+        mesh.userData.explicitTeam = extractExplicitTeamSpec(snapshot) !== null;
+        if (mesh.userData.teamPaletteKey !== dropPal.key) applyTeamPaletteToObject(mesh, dropPal);
       }
       var p = gridToWorld(pos.x, pos.y);
       mesh.position.set(p.x, OPENING_DROP_HEIGHT, p.z);
@@ -1420,10 +1543,14 @@
         mesh = null;
       }
       if (!mesh) {
-        mesh = createArticulatedUnit(kind);
-        mesh.userData = { id: id, kind: kind, gx: 0, gy: 0, idlePhase: Math.random() * 6.28, lastYaw: 0, hp: unit.hp };
+        mesh = createArticulatedUnit(kind, unit);
+        mesh.userData = { id: id, kind: kind, gx: 0, gy: 0, idlePhase: Math.random() * 6.28, lastYaw: 0, hp: unit.hp, explicitTeam: extractExplicitTeamSpec(unit) !== null, teamPaletteKey: resolveUnitTeamPalette(unit).key };
         self.unitsGroup.add(mesh);
         self.unitMeshes.set(id, mesh);
+      } else {
+        var unitPal = resolveUnitTeamPalette(unit);
+        mesh.userData.explicitTeam = extractExplicitTeamSpec(unit) !== null;
+        if (mesh.userData.teamPaletteKey !== unitPal.key) applyTeamPaletteToObject(mesh, unitPal);
       }
       var pos = coord(unit.pos);
       if (pos) {
@@ -2851,9 +2978,9 @@
     if (!id || !pos) { if (onDone) onDone(); return; }
     if (this.unitMeshes.has(id)) { if (onDone) onDone(); return; }
     var kind = unitAssetKind(unit);
-    var mesh = createArticulatedUnit(kind);
+    var mesh = createArticulatedUnit(kind, unit);
     var yaw = isObj(unit.intent) && lookup(DIR_INFO, txt(unit.intent.dir)) ? DIR_INFO[txt(unit.intent.dir)].yaw : 0;
-    mesh.userData = { id: id, kind: kind, gx: pos.x, gy: pos.y, idlePhase: Math.random() * 6.28, lastYaw: yaw, hp: unit.hp, maxHp: unit.max_hp };
+    mesh.userData = { id: id, kind: kind, gx: pos.x, gy: pos.y, idlePhase: Math.random() * 6.28, lastYaw: yaw, hp: unit.hp, maxHp: unit.max_hp, explicitTeam: extractExplicitTeamSpec(unit) !== null, teamPaletteKey: resolveUnitTeamPalette(unit).key };
     var p = gridToWorld(pos.x, pos.y);
     var baseY = unit.submerged ? -0.22 : 0;
     var baseScale = unit.disabled ? 0.76 : 1;
@@ -2906,9 +3033,9 @@
         var mesh = self.unitMeshes.get(id);
         if (!mesh) {
           var kind = unitAssetKind(unit);
-          mesh = createArticulatedUnit(kind);
+          mesh = createArticulatedUnit(kind, unit);
           var yaw = restoreYaws && restoreYaws[id] !== undefined ? restoreYaws[id] : (isObj(unit.intent) && lookup(DIR_INFO, txt(unit.intent.dir)) ? DIR_INFO[txt(unit.intent.dir)].yaw : 0);
-          mesh.userData = { id: id, kind: kind, gx: pos.x, gy: pos.y, idlePhase: Math.random() * 6.28, lastYaw: yaw, hp: unit.hp, maxHp: unit.max_hp };
+          mesh.userData = { id: id, kind: kind, gx: pos.x, gy: pos.y, idlePhase: Math.random() * 6.28, lastYaw: yaw, hp: unit.hp, maxHp: unit.max_hp, explicitTeam: extractExplicitTeamSpec(unit) !== null, teamPaletteKey: resolveUnitTeamPalette(unit).key };
           var p = gridToWorld(pos.x, pos.y);
           mesh.position.set(p.x, unit.submerged ? -0.22 : 0, p.z);
           mesh.rotation.y = yaw;
@@ -6069,7 +6196,51 @@
     reader.onerror = function () { showNotify('读取文件失败', true); };
     reader.readAsText(file);
   }
+  function setTeamColor(spec, forceAll) {
+    var palette = resolveTeamPalette(spec, 'steel_blue');
+    activeTeamColorKey = palette.key;
+    if (elTeamColorSelect && lookup(TEAM_COLOR_PALETTES, palette.key)) {
+      elTeamColorSelect.value = palette.key;
+    }
+    sceneBoards.forEach(function (board) {
+      if (!board) return;
+      board.unitMeshes.forEach(function (mesh) {
+        if (!mesh || (!forceAll && mesh.userData && mesh.userData.explicitTeam)) return;
+        applyTeamPaletteToObject(mesh, palette);
+      });
+      board.ghostMeshes.forEach(function (entry) {
+        if (!entry || !entry.mesh || (!forceAll && entry.mesh.userData && entry.mesh.userData.explicitTeam)) return;
+        applyTeamPaletteToObject(entry.mesh, palette);
+      });
+    });
+    return palette;
+  }
+  function setUnitTeamColor(unitId, spec) {
+    var id = txt(unitId);
+    if (!id) return null;
+    var palette = resolveTeamPalette(spec, activeTeamColorKey);
+    sceneBoards.forEach(function (board) {
+      if (!board) return;
+      var mesh = board.unitMeshes.get(id);
+      if (mesh) {
+        if (mesh.userData) mesh.userData.explicitTeam = true;
+        applyTeamPaletteToObject(mesh, palette);
+      }
+      var ghost = board.ghostMeshes.get(id);
+      if (ghost && ghost.mesh) {
+        if (ghost.mesh.userData) ghost.mesh.userData.explicitTeam = true;
+        applyTeamPaletteToObject(ghost.mesh, palette);
+      }
+    });
+    return palette;
+  }
   function bindEvents() {
+    if (elTeamColorSelect) {
+      elTeamColorSelect.value = activeTeamColorKey;
+      elTeamColorSelect.addEventListener('change', function () {
+        setTeamColor(elTeamColorSelect.value, false);
+      });
+    }
     elScenarioSelect.addEventListener('change', function () {
       if (isRecording) { elScenarioSelect.value = currentScenarioKey; return; }
       setPlaying(false);
@@ -6314,6 +6485,11 @@
       opening: openingStateSnapshot()
     };
   };
+  api.setTeamColor = setTeamColor;
+  api.setUnitTeamColor = setUnitTeamColor;
+  api.getTeamColor = function () { return activeTeamColorKey; };
+  api.teamPalettes = TEAM_COLOR_PALETTES;
+  window.ITB_SET_TEAM_COLOR = setTeamColor;
   window.__ITB_REPLAY__ = api;
   window.__ITB_READY__ = true;
   init();
