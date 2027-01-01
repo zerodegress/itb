@@ -23,9 +23,11 @@
 2. **坐标与地形布局**：棋盘固定为 `BOARD_SIZE = 6`（`0..6`）。`GameState.terrain` 按 `terrain[x][y]` 索引，关卡 JSON 的 `terrain` 按行 `y` 存储 6 个 6 字符字符串（`.`/`B`/`W`/`M`）。修改坐标逻辑时不得混淆行列方向。
 3. **单位与动作契约**：
    - `mech_a`：HP=3，Move=3，Punch（十字相邻 1 格，2 伤并沿攻击方向推 1 格）。
-   - `mech_b`：HP=2，Move=2，Artillery（直线距离 2..=4 格，中心 1 伤并将四邻单位向外推 1 格）。
+   - `mech_b`：HP=2，Move=3，Artillery（直线距离 2..=4 格，中心 1 伤并将四邻单位向外推 1 格）。
+   - 三台机甲（`mech_a`/`mech_b`/`mech_c`）默认移动力均为 3 格；关卡 JSON 显式 `move_range` 仍可覆盖默认值。
    - 移动可穿过友军、不可穿过敌军，落点必须是未被占据的 `Plain`。
    - 撞击水格即死（敌军触发 `WATER_KILL`）；撞击山脉/建筑/单位产生 1 点碰撞伤害（建筑同时扣 1 点 `grid_hp`）。
+   - 单位特性：`Flying` 移动无视地形与单位阻挡，且不受水/深坑即死与火焰地形影响；`Leap` 移动同样无视地形与单位阻挡，但落点校验与地形伤害按地面规则（常规地面规则下不能落在 `Water`/`Chasm`/`Building`/`Mountain`，启用 `submerged_mechs` 时遵循地面沉水规则；被推入 `Water`/`Chasm` 仍按地面规则结算，且不免疫火焰地形）；`Armor` 令武器伤害 -1（目标带 `Acid` 时伤害翻倍并无视 `Armor`）。
 4. **状态与标签枚举契约**：
    - `GameStatus` 序列化名固定为 `SCREAMING_SNAKE_CASE`：`PLAYING`、`WIN`、`LOSE`、`CIRCUIT_BROKEN`。
    - `Tag` 序列化名固定为 `SCREAMING_SNAKE_CASE`：`WATER_KILL`、`FRIENDLY_FIRE`、`MULTI_SAVE`、`BODY_BLOCK`、`CHAIN_COMBO`、`CLEAN_HANDS`。
@@ -49,6 +51,8 @@
 7. **评分公式稳定性**：
    - `total_score = max(0, win_bonus + grid_hp*10 + mechs_alive*5 + tags.len()*15 - sim_calls*2 - illegal_calls*5)`，其中 `win_bonus` 仅在 `WIN` 时为 `100`。
    - 除非明确要求调整评测规则，禁止改动评分权重及 `score_breakdown` 字段结构。
+8. **对外状态脱敏**：所有 HTTP 响应的 `state`、`deploy` 的 `opening` 快照（`state_before_opening`、`state_after_opening`、`steps[*].state_after`）以及 `engine_events.jsonl` 的 `board_snapshot` 必须经过公共视图：移除 `spawn_schedule`、`hazards`、`intent_schedule`，并将 `active_spawns` 裁剪为仅含 `turn` 与 `pos`；文本 `ACTIVE BURROWS` 仅输出坐标（如 `ACTIVE BURROWS: (0,0), (5,0)`）。
+9. **预告边界**：`DEPLOYING`（第 0 回合）的 `active_spawns` 与 `pending_hazards` 均为空；部署开局后进入第 1 回合 `COMBAT` 时，`active_spawns` 仅预告第 2 回合增援，`pending_hazards` 仅预告第 1、2 回合灾害；`COMBAT` 第 T 回合仅预告第 T+1 回合增援与第 T/T+1 回合灾害，不得预告第 T+2 及更晚回合。
 
 ## 4. CLI 行为与安全规则（`itb-cli`）
 
