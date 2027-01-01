@@ -291,6 +291,7 @@ fn create_session(base_url: &str, level_id: &str, model_name: &str, seed: i64) -
     let (status, body) = http_post(&agent, &url, &[], &payload);
     assert_eq!(status, 200, "create session failed: HTTP {status}: {body}");
     let value = parse_json(&body);
+    assert_sanitized_value(&value, "POST /api/v1/sessions");
     assert_eq!(
         value["ok"],
         json!(true),
@@ -383,6 +384,8 @@ fn status_json(daemon: &Daemon, creds: &SessionCreds) -> Value {
         output.describe()
     );
     let value = parse_json(&output.stdout);
+    assert_sanitized_value(&value, "GET /api/v1/status");
+    assert_state_sanitized(&value["state"], "GET /api/v1/status state");
     assert_eq!(
         value["ok"],
         json!(true),
@@ -456,6 +459,7 @@ fn event_lines(daemon: &Daemon, session_id: &str) -> Vec<Value> {
             index + 1
         );
         let value = parse_json(line);
+        assert_sanitized_value(&value, "engine_events.jsonl");
         assert!(
             value.is_object(),
             "event log {} line {} is not a JSON object: {line}",
@@ -491,6 +495,60 @@ fn assert_event_has_required_fields(event: &Value) {
     for tag in tags {
         assert!(tag.is_string(), "tags must contain only strings: {event}");
     }
+}
+
+fn assert_sanitized_value(value: &Value, context: &str) {
+    match value {
+        Value::Object(object) => {
+            for forbidden in ["spawn_schedule", "hazards", "intent_schedule"] {
+                assert!(
+                    !object.contains_key(forbidden),
+                    "{context}: leaked state key {forbidden}: {value}"
+                );
+            }
+            if let Some(spawns) = object.get("active_spawns") {
+                let spawns = spawns.as_array().unwrap_or_else(|| {
+                    panic!("{context}: active_spawns must be an array: {value}")
+                });
+                for spawn in spawns {
+                    let entry = spawn.as_object().unwrap_or_else(|| {
+                        panic!("{context}: active_spawns item must be an object: {value}")
+                    });
+                    let mut keys: Vec<&str> = entry.keys().map(String::as_str).collect();
+                    keys.sort_unstable();
+                    assert_eq!(
+                        keys,
+                        vec!["pos", "turn"],
+                        "{context}: active_spawns items must contain only turn and pos: {value}"
+                    );
+                }
+            }
+            for nested in object.values() {
+                assert_sanitized_value(nested, context);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                assert_sanitized_value(item, context);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn assert_state_sanitized(state: &Value, context: &str) {
+    assert!(state.is_object(), "{context}: state must be an object: {state}");
+    for forbidden in ["spawn_schedule", "hazards", "intent_schedule"] {
+        assert!(
+            state.get(forbidden).is_none(),
+            "{context}: state leaked {forbidden}: {state}"
+        );
+    }
+    assert!(
+        state.get("active_spawns").map(Value::is_array).unwrap_or(false),
+        "{context}: active_spawns must be an array: {state}"
+    );
+    assert_sanitized_value(state, context);
 }
 
 fn assert_no_ansi(output: &CliOutput, context: &str) {
@@ -1263,6 +1321,7 @@ fn log_integrity_anchors_and_score() {
                 index + 1
             )
         });
+        assert_sanitized_value(&value, "event log line");
         events.push(value);
     }
     for (index, event) in events.iter().enumerate() {
@@ -1520,6 +1579,8 @@ fn undo_after_move_only_restores_origin_and_allows_win() {
     let act = itb(&daemon, &creds, &["act", "mech_a", "--move", "2,1", "--json"]);
     assert_cli_ok(&act, "move-only act");
     let acted = parse_json(&act.stdout);
+    assert_sanitized_value(&acted, "act --json response");
+    assert_state_sanitized(&acted["state"], "act response state");
     assert_eq!(acted["ok"], json!(true));
     assert_eq!(acted["event_seq"], json!(1));
     assert_eq!(acted["text"].as_str().map(|text| text.contains("ACT:")), Some(true));
@@ -1804,6 +1865,8 @@ fn deploy_places_mechs_and_local_placement_errors_never_reach_daemon() {
         deploy.describe()
     );
     let deployed = parse_json(&deploy.stdout);
+    assert_sanitized_value(&deployed, "deploy --json response");
+    assert_state_sanitized(&deployed["state"], "deploy response state");
     assert_eq!(deployed["ok"], json!(true));
     assert_eq!(deployed["event_seq"], json!(1));
     assert_eq!(deployed["state"]["phase"], json!("COMBAT"));
@@ -1834,10 +1897,12 @@ fn deploy_places_mechs_and_local_placement_errors_never_reach_daemon() {
     assert_eq!(opening_placements[1]["unit_id"], json!("mech_b"));
     assert_eq!(opening_placements[1]["pos"], json!({"x": 1, "y": 0}));
     let before_opening = &opening["state_before_opening"];
+    assert_state_sanitized(before_opening, "opening state_before_opening");
     assert_eq!(before_opening["phase"], json!("COMBAT"));
     assert_eq!(before_opening["turn"], json!(1));
     assert_eq!(before_opening["status"], json!("PLAYING"));
     let after_opening = &opening["state_after_opening"];
+    assert_state_sanitized(after_opening, "opening state_after_opening");
     assert_eq!(after_opening["phase"], json!("COMBAT"));
     assert_eq!(after_opening["turn"], json!(1));
     assert_eq!(after_opening["status"], json!("PLAYING"));
@@ -1850,6 +1915,7 @@ fn deploy_places_mechs_and_local_placement_errors_never_reach_daemon() {
     assert!(steps[0].get("skip_reason").is_none());
     assert!(steps[0]["intent"].is_object(), "resolved step intent: {deployed}");
     assert!(steps[0]["diff"].is_object(), "resolved step diff: {deployed}");
+    assert_state_sanitized(&steps[0]["state_after"], "opening step state_after");
     assert_eq!(steps[0]["state_after"]["turn"], json!(1));
     let deploy_text = deployed["text"]
         .as_str()
@@ -1879,6 +1945,7 @@ fn deploy_places_mechs_and_local_placement_errors_never_reach_daemon() {
     assert_eq!(events[0]["payload"]["thought"], json!("form up"));
     assert_eq!(events[0]["payload"]["new_tags"], json!([]));
     assert_eq!(events[0]["payload"]["opening"], deployed["opening"]);
+    assert_state_sanitized(&events[0]["board_snapshot"], "deploy event board_snapshot");
     assert_eq!(events[0]["board_snapshot"], deployed["state"]);
     let log_text = read_log_text(&daemon, &creds.session_id);
     let placements_start = log_text
@@ -2191,14 +2258,25 @@ fn level_06_spawn_block_full_cli_win() {
         &[
             "[TURN 0/3 | GRID_HP: 5/5 | STATUS: PLAYING | PHASE: DEPLOYING]",
             "DEPLOY ZONE: (0,4), (1,4), (2,4), (3,4)",
-            "ACTIVE BURROWS: (2,3):MeleeBug",
             "mech_a (Punch, HP=3, Move=3) at (0,4) [DEPLOYING]",
-            "mech_b (Cannon, HP=2, Move=2) at (1,4) [DEPLOYING]",
+            "mech_b (Cannon, HP=2, Move=3) at (1,4) [DEPLOYING]",
             "mech_c (Artillery, HP=3, Move=3) at (2,4) [DEPLOYING]",
         ],
         "initial level 06 status",
     );
+    assert!(
+        !initial_text.stdout.contains("ACTIVE BURROWS"),
+        "deploying status must not preview future burrows: {}",
+        initial_text.stdout
+    );
+    assert!(
+        !initial_text.stdout.contains("HAZARD PREVIEW"),
+        "deploying status must not preview hazards: {}",
+        initial_text.stdout
+    );
     let initial = status_json(&daemon, &creds);
+    assert_state_sanitized(&initial["state"], "level 06 initial state");
+    assert_eq!(initial["state"]["active_spawns"], json!([]));
     assert_eq!(initial["event_seq"], json!(0));
     assert_eq!(initial["state"]["phase"], json!("DEPLOYING"));
     assert_eq!(initial["state"]["turn"], json!(0));
@@ -2234,12 +2312,18 @@ fn level_06_spawn_block_full_cli_win() {
             "OPENING_STEP: bug_open resolved; DAMAGE: mech_c (mech) HP 3->1 (-2)",
             "TAGS: none",
             "[TURN 1/3 | GRID_HP: 5/5 | STATUS: PLAYING]",
+            "ACTIVE BURROWS: (2,3)",
             "mech_c (Artillery, HP=1/3, Move=3) at (1,4) [READY]",
             "[event_seq=1]",
         ],
         "level 06 deploy",
     );
     let deployed = status_json(&daemon, &creds);
+    assert_state_sanitized(&deployed["state"], "level 06 deployed state");
+    assert_eq!(
+        deployed["state"]["active_spawns"],
+        json!([{"turn": 2, "pos": {"x": 2, "y": 3}}])
+    );
     assert_eq!(deployed["event_seq"], json!(1));
     assert_eq!(deployed["state"]["phase"], json!("COMBAT"));
     assert_eq!(deployed["state"]["turn"], json!(1));
@@ -2330,12 +2414,13 @@ fn level_06_spawn_block_full_cli_win() {
             "TAGS: SPAWN_BLOCK",
             "DAMAGE: mech_b (mech) HP 2->1 (-1)",
             "[TURN 2/3 | GRID_HP: 5/5 | STATUS: PLAYING]",
-            "ACTIVE BURROWS: (3,4):MeleeBug",
-            "mech_b (Cannon, HP=1/2, Move=2) at (2,3) [READY]",
+            "ACTIVE BURROWS: (3,4)",
+            "mech_b (Cannon, HP=1/2, Move=3) at (2,3) [READY]",
         ],
         "level 06 end turn 1",
     );
     let turn_2 = status_json(&daemon, &creds);
+    assert_state_sanitized(&turn_2["state"], "level 06 turn 2 state");
     assert_eq!(turn_2["event_seq"], json!(5));
     assert_eq!(turn_2["state"]["status"], json!("PLAYING"));
     assert_eq!(turn_2["state"]["turn"], json!(2));
@@ -2346,6 +2431,14 @@ fn level_06_spawn_block_full_cli_win() {
         .as_array()
         .unwrap_or_else(|| panic!("active_spawns missing: {turn_2}"));
     assert_eq!(burrows.len(), 1, "one preview burrow on turn 2: {turn_2}");
+    let mut burrow_keys: Vec<&str> = burrows[0]
+        .as_object()
+        .expect("burrow object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    burrow_keys.sort_unstable();
+    assert_eq!(burrow_keys, vec!["pos", "turn"]);
     assert_eq!(burrows[0]["turn"], json!(3));
     assert_eq!(burrows[0]["pos"], json!({"x": 3, "y": 4}));
     assert!(turn_2["state"]["units"]
@@ -2364,7 +2457,7 @@ fn level_06_spawn_block_full_cli_win() {
         &repair_b.stdout,
         &[
             "ACT: mech_b move to (1,2), repair",
-            "mech_b (Cannon, HP=2, Move=2) at (1,2) [ACTED]",
+            "mech_b (Cannon, HP=2, Move=3) at (1,2) [ACTED]",
         ],
         "level 06 turn 2 mech_b",
     );
@@ -2402,6 +2495,7 @@ fn level_06_spawn_block_full_cli_win() {
         "level 06 end turn 2",
     );
     let turn_3 = status_json(&daemon, &creds);
+    assert_state_sanitized(&turn_3["state"], "level 06 turn 3 state");
     assert_eq!(turn_3["event_seq"], json!(8));
     assert_eq!(turn_3["state"]["status"], json!("PLAYING"));
     assert_eq!(turn_3["state"]["turn"], json!(3));
@@ -2424,6 +2518,7 @@ fn level_06_spawn_block_full_cli_win() {
         "level 06 end turn 3",
     );
     let finished = status_json(&daemon, &creds);
+    assert_state_sanitized(&finished["state"], "level 06 finished state");
     assert_eq!(finished["event_seq"], json!(9));
     assert_eq!(finished["state"]["status"], json!("WIN"));
     assert_eq!(finished["state"]["phase"], json!("COMBAT"));
@@ -2475,6 +2570,11 @@ fn level_06_spawn_block_full_cli_win() {
     assert_eq!(opening["steps"][0]["diff"]["damage"][0]["hp_before"], json!(3));
     assert_eq!(opening["steps"][0]["diff"]["damage"][0]["hp_after"], json!(1));
     assert!(opening["state_after_opening"].is_object());
+    assert_state_sanitized(&opening["state_before_opening"], "level 06 opening before");
+    assert_state_sanitized(&opening["state_after_opening"], "level 06 opening after");
+    assert_state_sanitized(&opening["steps"][0]["state_after"], "level 06 opening step");
+    assert_state_sanitized(&events[0]["board_snapshot"], "level 06 deploy snapshot");
+    assert_eq!(events[0]["board_snapshot"], deployed["state"]);
     assert_eq!(events[4]["tags"], json!(["SPAWN_BLOCK"]));
     assert_eq!(events[8]["tags"], json!(["CLEAN_HANDS"]));
     assert_eq!(events[8]["board_snapshot"], finished["state"]);
@@ -2584,6 +2684,107 @@ fn assert_contains_all(text: &str, needles: &[&str], context: &str) {
 }
 
 #[test]
+fn public_state_view_hides_future_scripts_over_http_and_events() {
+    let daemon = Daemon::start();
+    let creds = create_session(daemon.base_url(), LEVEL_09_ID, MODEL_NAME, 43);
+
+    let initial = status_json(&daemon, &creds);
+    assert_state_sanitized(&initial["state"], "deploying status");
+    assert_eq!(initial["state"]["turn"], json!(0));
+    assert_eq!(initial["state"]["phase"], json!("DEPLOYING"));
+    assert_eq!(initial["state"]["active_spawns"], json!([]));
+    assert_eq!(initial["state"]["pending_hazards"], json!([]));
+
+    let deploy = itb(
+        &daemon,
+        &creds,
+        &[
+            "deploy",
+            "--pos",
+            "mech_a=2,1",
+            "--pos",
+            "mech_b=0,5",
+            "--pos",
+            "mech_c=3,5",
+            "--json",
+        ],
+    );
+    assert_cli_ok(&deploy, "level 09 deploy json");
+    let deployed = parse_json(&deploy.stdout);
+    assert_sanitized_value(&deployed, "deploy response");
+    assert_state_sanitized(&deployed["state"], "deploy state");
+    assert_eq!(
+        deployed["state"]["active_spawns"],
+        json!([
+            {"turn": 2, "pos": {"x": 1, "y": 2}},
+            {"turn": 2, "pos": {"x": 4, "y": 2}}
+        ])
+    );
+    assert_eq!(
+        deployed["state"]["pending_hazards"],
+        json!([{"kind": "tidal_wave", "turn": 2, "axis": "row", "index": 2}])
+    );
+    let opening = &deployed["opening"];
+    assert_state_sanitized(&opening["state_before_opening"], "opening before");
+    assert_state_sanitized(&opening["state_after_opening"], "opening after");
+    for step in opening["steps"].as_array().expect("opening steps") {
+        if step["result"] == json!("resolved") {
+            assert_state_sanitized(&step["state_after"], "opening step state_after");
+        }
+    }
+
+    let events = event_lines(&daemon, &creds.session_id);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["event_type"], json!("deploy"));
+    assert_eq!(events[0]["payload"]["opening"], deployed["opening"]);
+    assert_eq!(events[0]["board_snapshot"], deployed["state"]);
+    assert_state_sanitized(&events[0]["board_snapshot"], "deploy board_snapshot");
+
+    let mut circuit_response = None;
+    for attempt in 1..=5u64 {
+        let invalid = itb(
+            &daemon,
+            &creds,
+            &["act", "mech_a", "--move", "2,5", "--json"],
+        );
+        assert_cli_failed(&invalid, "invalid act json");
+        let error = parse_json(&invalid.stderr);
+        assert_sanitized_value(&error, "error response");
+        assert_state_sanitized(&error["state"], "error state");
+        if attempt < 5 {
+            assert_eq!(error["event_seq"], json!(1 + attempt));
+            assert!(error.get("circuit_broken").is_none());
+        } else {
+            assert_eq!(error["event_seq"], json!(7));
+            assert_eq!(error["circuit_broken"], json!(true));
+            assert_eq!(error["status"], json!("CIRCUIT_BROKEN"));
+            circuit_response = Some(error);
+        }
+    }
+    let circuit = circuit_response.expect("fifth error response");
+    assert_eq!(
+        circuit["state"]["active_spawns"],
+        json!([
+            {"turn": 2, "pos": {"x": 1, "y": 2}},
+            {"turn": 2, "pos": {"x": 4, "y": 2}}
+        ])
+    );
+    assert_eq!(
+        circuit["state"]["pending_hazards"],
+        json!([{"kind": "tidal_wave", "turn": 2, "axis": "row", "index": 2}])
+    );
+    let final_status = status_json(&daemon, &creds);
+    assert_state_sanitized(&final_status["state"], "final status");
+    assert_eq!(final_status["state"]["status"], json!("CIRCUIT_BROKEN"));
+    assert_eq!(final_status["event_seq"], json!(7));
+    assert_eq!(circuit["state"], final_status["state"]);
+    let events = event_lines(&daemon, &creds.session_id);
+    assert_eq!(events.len(), 7);
+    assert_eq!(events[6]["event_type"], json!("circuit_break"));
+    assert_eq!(events[6]["board_snapshot"], final_status["state"]);
+    assert_state_sanitized(&events[6]["board_snapshot"], "breaker board_snapshot");
+}
+#[test]
 fn level_09_three_mech_defense_full_cli_win() {
     let daemon = Daemon::start();
     let creds = create_session(daemon.base_url(), LEVEL_09_ID, MODEL_NAME, 41);
@@ -2597,17 +2798,28 @@ fn level_09_three_mech_defense_full_cli_win() {
             "[TURN 0/4 | GRID_HP: 6/6 | STATUS: PLAYING | PHASE: DEPLOYING]",
             "TERRAIN: Water=(4,3) | Building=(4,1)",
             "DEPLOY ZONE: (2,1), (4,5), (0,5), (3,5)",
-            "ACTIVE BURROWS: (1,2):MeleeBug, (4,2):MeleeBug",
-            "HAZARD PREVIEW: turn 2 TidalWave[Row 2]",
             "mech_a (Punch, HP=3, Move=3) at (2,1) [DEPLOYING]",
-            "mech_b (Cannon, HP=2, Move=2) at (4,5) [DEPLOYING]",
+            "mech_b (Cannon, HP=2, Move=3) at (4,5) [DEPLOYING]",
             "mech_c (Artillery, HP=3, Move=3) at (0,5) [DEPLOYING]",
             "bug_shooter",
             "bug_water",
         ],
         "initial level 09 status",
     );
+    assert!(
+        !initial_text.stdout.contains("ACTIVE BURROWS"),
+        "deploying status must not preview future burrows: {}",
+        initial_text.stdout
+    );
+    assert!(
+        !initial_text.stdout.contains("HAZARD PREVIEW"),
+        "deploying status must not preview hazards: {}",
+        initial_text.stdout
+    );
     let initial = status_json(&daemon, &creds);
+    assert_state_sanitized(&initial["state"], "level 09 initial state");
+    assert_eq!(initial["state"]["active_spawns"], json!([]));
+    assert_eq!(initial["state"]["pending_hazards"], json!([]));
     assert_eq!(initial["event_seq"], json!(0));
     assert_eq!(initial["state"]["phase"], json!("DEPLOYING"));
     assert_eq!(initial["state"]["turn"], json!(0));
@@ -2648,12 +2860,26 @@ fn level_09_three_mech_defense_full_cli_win() {
             "TAGS: BODY_BLOCK",
             "DAMAGE: mech_a (mech) HP 3->1 (-2)",
             "[TURN 1/4 | GRID_HP: 6/6 | STATUS: PLAYING]",
+            "ACTIVE BURROWS: (1,2), (4,2)",
+            "HAZARD PREVIEW: turn 2 TidalWave[Row 2]",
             "mech_a (Punch, HP=1/3, Move=3) at (2,1) [READY]",
             "[event_seq=1]",
         ],
         "level 09 deploy",
     );
     let deployed = status_json(&daemon, &creds);
+    assert_state_sanitized(&deployed["state"], "level 09 deployed state");
+    assert_eq!(
+        deployed["state"]["active_spawns"],
+        json!([
+            {"turn": 2, "pos": {"x": 1, "y": 2}},
+            {"turn": 2, "pos": {"x": 4, "y": 2}}
+        ])
+    );
+    assert_eq!(
+        deployed["state"]["pending_hazards"],
+        json!([{"kind": "tidal_wave", "turn": 2, "axis": "row", "index": 2}])
+    );
     assert_eq!(deployed["event_seq"], json!(1));
     assert_eq!(deployed["state"]["phase"], json!("COMBAT"));
     assert_eq!(deployed["state"]["turn"], json!(1));
@@ -2763,11 +2989,20 @@ fn level_09_three_mech_defense_full_cli_win() {
             "DAMAGE: mech_a (mech) HP 2->1 (-1)",
             "SPAWNED: spawn_t2_1_2(enemy) at (1,2)",
             "[TURN 2/4 | GRID_HP: 6/6 | STATUS: PLAYING]",
-            "ACTIVE BURROWS: (2,3):MeleeBug, (5,4):MeleeBug",
+            "ACTIVE BURROWS: (2,3), (5,4)",
+            "HAZARD PREVIEW: turn 2 TidalWave[Row 2]",
         ],
         "level 09 end turn 1",
     );
     let turn_2 = status_json(&daemon, &creds);
+    assert_state_sanitized(&turn_2["state"], "level 09 turn 2 state");
+    assert_eq!(
+        turn_2["state"]["active_spawns"],
+        json!([
+            {"turn": 3, "pos": {"x": 2, "y": 3}},
+            {"turn": 3, "pos": {"x": 5, "y": 4}}
+        ])
+    );
     assert_eq!(turn_2["event_seq"], json!(5));
     assert_eq!(turn_2["state"]["status"], json!("PLAYING"));
     assert_eq!(turn_2["state"]["turn"], json!(2));
@@ -2853,11 +3088,12 @@ fn level_09_three_mech_defense_full_cli_win() {
             "TERRAIN_CHANGES: (0,2):plain->water; (1,2):plain->water; (2,2):plain->water; (3,2):plain->water; (4,2):plain->water; (5,2):plain->water",
             "SPAWNED: spawn_t3_2_3(enemy) at (2,3); spawn_t3_5_4(enemy) at (5,4)",
             "[TURN 3/4 | GRID_HP: 6/6 | STATUS: PLAYING]",
-            "ACTIVE BURROWS: (0,4):MeleeBug",
+            "ACTIVE BURROWS: (0,4)",
         ],
         "level 09 end turn 2",
     );
     let turn_3 = status_json(&daemon, &creds);
+    assert_state_sanitized(&turn_3["state"], "level 09 turn 3 state");
     assert_eq!(turn_3["event_seq"], json!(9));
     assert_eq!(turn_3["state"]["status"], json!("PLAYING"));
     assert_eq!(turn_3["state"]["turn"], json!(3));
@@ -2964,6 +3200,7 @@ fn level_09_three_mech_defense_full_cli_win() {
         "level 09 end turn 3",
     );
     let turn_4 = status_json(&daemon, &creds);
+    assert_state_sanitized(&turn_4["state"], "level 09 turn 4 state");
     assert_eq!(turn_4["event_seq"], json!(13));
     assert_eq!(turn_4["state"]["status"], json!("PLAYING"));
     assert_eq!(turn_4["state"]["turn"], json!(4));
@@ -2991,6 +3228,7 @@ fn level_09_three_mech_defense_full_cli_win() {
         "level 09 end turn 4",
     );
     let finished = status_json(&daemon, &creds);
+    assert_state_sanitized(&finished["state"], "level 09 finished state");
     assert_eq!(finished["event_seq"], json!(14));
     assert_eq!(finished["state"]["status"], json!("WIN"));
     assert_eq!(finished["state"]["phase"], json!("COMBAT"));
@@ -3056,6 +3294,12 @@ fn level_09_three_mech_defense_full_cli_win() {
     assert_eq!(opening["steps"][1]["actor_id"], json!("bug_water"));
     assert_eq!(opening["steps"][1]["result"], json!("resolved"));
     assert!(opening["state_after_opening"].is_object());
+    assert_state_sanitized(&opening["state_before_opening"], "level 09 opening before");
+    assert_state_sanitized(&opening["state_after_opening"], "level 09 opening after");
+    assert_state_sanitized(&opening["steps"][0]["state_after"], "level 09 opening step 0");
+    assert_state_sanitized(&opening["steps"][1]["state_after"], "level 09 opening step 1");
+    assert_eq!(events[0]["board_snapshot"], deployed["state"]);
+    assert_state_sanitized(&events[0]["board_snapshot"], "level 09 deploy snapshot");
     assert_eq!(events[0]["tags"], json!(["BODY_BLOCK"]));
     assert_eq!(events[2]["tags"], json!(["WATER_KILL"]));
     assert_eq!(events[4]["tags"], json!(["SPAWN_BLOCK"]));

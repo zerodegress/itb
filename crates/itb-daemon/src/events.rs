@@ -1,4 +1,3 @@
-use itb_core::GameState;
 use serde::Serialize;
 use serde_json::Value;
 use std::fs::OpenOptions;
@@ -14,7 +13,7 @@ pub struct EventRecord {
     pub payload: Value,
     pub tags: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub board_snapshot: Option<GameState>,
+    pub board_snapshot: Option<Value>,
 }
 
 pub fn now_ms() -> u64 {
@@ -29,7 +28,7 @@ pub fn build_event(
     event_type: &'static str,
     payload: Value,
     tags: Vec<String>,
-    board_snapshot: Option<GameState>,
+    board_snapshot: Option<Value>,
 ) -> EventRecord {
     EventRecord {
         event_seq,

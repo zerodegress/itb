@@ -263,6 +263,28 @@ fn json_response(status: StatusCode, value: Value) -> Response {
     }
 }
 
+pub fn public_state_json(state: &GameState) -> Value {
+    let mut value = serde_json::to_value(state).expect("game state serializes");
+    if let Some(object) = value.as_object_mut() {
+        object.remove("spawn_schedule");
+        object.remove("hazards");
+        object.remove("intent_schedule");
+        if let Some(spawns) = object.get_mut("active_spawns").and_then(Value::as_array_mut) {
+            let sanitized: Vec<Value> = spawns
+                .iter()
+                .map(|spawn| {
+                    json!({
+                        "turn": spawn.get("turn").cloned().unwrap_or(Value::Null),
+                        "pos": spawn.get("pos").cloned().unwrap_or(Value::Null),
+                    })
+                })
+                .collect();
+            *spawns = sanitized;
+        }
+    }
+    value
+}
+
 fn bad_request(message: &str, event_seq: u64) -> Response {
     json_response(
         StatusCode::BAD_REQUEST,
@@ -450,7 +472,7 @@ fn handle_create_session(state: &AppState, body: &[u8]) -> Response {
         "model_name": &session.model_name,
         "seed": session.seed,
         "event_seq": 0,
-        "state": &session.state,
+        "state": public_state_json(&session.state),
         "text": text,
     });
     {
@@ -486,7 +508,7 @@ fn handle_status(state: &AppState, headers: &HeaderMap) -> Response {
         json!({
             "ok": true,
             "event_seq": event_seq,
-            "state": &session.state,
+            "state": public_state_json(&session.state),
             "text": text,
         }),
     )
@@ -592,7 +614,7 @@ fn max_turns_circuit_break(session: &mut Session) -> Response {
             "max_turns": max_turns,
         }),
         Vec::new(),
-        Some(final_state.clone()),
+        Some(public_state_json(&final_state)),
     );
     if let Err(error) = append_events(&session.log_path, &[event]) {
         return internal_error(
@@ -610,7 +632,7 @@ fn max_turns_circuit_break(session: &mut Session) -> Response {
             "error": format!("{message} [event_seq={event_seq}]"),
             "status": GameStatus::CircuitBroken.as_str(),
             "circuit_broken": true,
-            "state": &session.state,
+            "state": public_state_json(&session.state),
         }),
     )
 }
@@ -651,7 +673,7 @@ fn sim_limit_circuit_break(session: &mut Session, body: &[u8]) -> Response {
             "illegal_calls": illegal_calls,
         }),
         Vec::new(),
-        Some(final_state.clone()),
+        Some(public_state_json(&final_state)),
     );
     if let Err(error) = append_events(&session.log_path, &[error_event, break_event]) {
         return internal_error(
@@ -671,7 +693,7 @@ fn sim_limit_circuit_break(session: &mut Session, body: &[u8]) -> Response {
             "error": format!("{message}; session is now CIRCUIT_BROKEN [event_seq={final_seq}]"),
             "status": GameStatus::CircuitBroken.as_str(),
             "circuit_broken": true,
-            "state": &session.state,
+            "state": public_state_json(&session.state),
         }),
     )
 }
@@ -715,7 +737,7 @@ fn invalid_action(
                 "illegal_calls": illegal_calls,
             }),
             Vec::new(),
-            Some(next_state.clone()),
+            Some(public_state_json(&next_state)),
         );
         if let Err(error) = append_events(&session.log_path, &[error_event, break_event]) {
             return internal_error(
@@ -736,7 +758,7 @@ fn invalid_action(
                 "error": format!("{message}; session is now {} [event_seq={final_seq}]", status.as_str()),
                 "status": status.as_str(),
                 "circuit_broken": true,
-                "state": &session.state,
+                "state": public_state_json(&session.state),
             }),
         );
     }
@@ -758,7 +780,7 @@ fn invalid_action(
             "event_seq": next_seq,
             "error": format!("{message} [event_seq={next_seq}]"),
             "status": status.as_str(),
-            "state": &session.state,
+            "state": public_state_json(&session.state),
         }),
     )
 }
@@ -829,7 +851,7 @@ fn handle_sim(session: &mut Session, body: &[u8]) -> Response {
         json!({
             "ok": true,
             "event_seq": event_seq,
-            "state": &outcome.state,
+            "state": public_state_json(&outcome.state),
             "diff": &diff,
             "tags": [],
             "text": text,
@@ -888,7 +910,7 @@ fn handle_act(session: &mut Session, body: &[u8]) -> Response {
             "diff": &diff,
         }),
         tags.clone(),
-        Some(outcome.state.clone()),
+        Some(public_state_json(&outcome.state)),
     );
     if let Err(error) = append_events(&session.log_path, &[event]) {
         return internal_error(
@@ -906,7 +928,7 @@ fn handle_act(session: &mut Session, body: &[u8]) -> Response {
         json!({
             "ok": true,
             "event_seq": event_seq,
-            "state": &session.state,
+            "state": public_state_json(&session.state),
             "new_tags": &tags,
             "tags": &tags,
             "diff": &diff,
@@ -953,7 +975,7 @@ fn handle_end(session: &mut Session, body: &[u8]) -> Response {
             "outcome": outcome_status.as_str(),
         }),
         tags.clone(),
-        Some(outcome.state.clone()),
+        Some(public_state_json(&outcome.state)),
     );
     if let Err(error) = append_events(&session.log_path, &[event]) {
         return internal_error(
@@ -973,7 +995,7 @@ fn handle_end(session: &mut Session, body: &[u8]) -> Response {
         json!({
             "ok": true,
             "event_seq": event_seq,
-            "state": &session.state,
+            "state": public_state_json(&session.state),
             "new_tags": &tags,
             "tags": &tags,
             "diff": &diff,
@@ -1017,7 +1039,7 @@ fn handle_undo(session: &mut Session, body: &[u8]) -> Response {
             "diff": &diff,
         }),
         tags.clone(),
-        Some(outcome.state.clone()),
+        Some(public_state_json(&outcome.state)),
     );
     if let Err(error) = append_events(&session.log_path, &[event]) {
         return internal_error(
@@ -1034,7 +1056,7 @@ fn handle_undo(session: &mut Session, body: &[u8]) -> Response {
         json!({
             "ok": true,
             "event_seq": event_seq,
-            "state": &session.state,
+            "state": public_state_json(&session.state),
             "new_tags": &tags,
             "tags": &tags,
             "diff": &diff,
@@ -1061,7 +1083,7 @@ fn build_opening_payload(report: &OpeningReport) -> (Value, Vec<Option<diff::Dif
                     "intent": &step.intent,
                     "result": "resolved",
                     "diff": &diff,
-                    "state_after": state_after,
+                    "state_after": public_state_json(state_after),
                 }));
                 step_diffs.push(Some(diff));
                 effective = state_after;
@@ -1081,8 +1103,8 @@ fn build_opening_payload(report: &OpeningReport) -> (Value, Vec<Option<diff::Dif
         "version": report.version,
         "initial_enemies": &report.initial_enemies,
         "placements": &report.placements,
-        "state_before_opening": &report.state_before_opening,
-        "state_after_opening": &report.state_after_opening,
+        "state_before_opening": public_state_json(&report.state_before_opening),
+        "state_after_opening": public_state_json(&report.state_after_opening),
         "steps": steps,
         "final_status": report.final_status,
     });
@@ -1134,7 +1156,7 @@ fn handle_deploy(session: &mut Session, body: &[u8]) -> Response {
             "opening": &opening,
         }),
         tags.clone(),
-        Some(outcome.state.clone()),
+        Some(public_state_json(&outcome.state)),
     );
     if let Err(error) = append_events(&session.log_path, &[event]) {
         return internal_error(
@@ -1159,7 +1181,7 @@ fn handle_deploy(session: &mut Session, body: &[u8]) -> Response {
         json!({
             "ok": true,
             "event_seq": event_seq,
-            "state": &session.state,
+            "state": public_state_json(&session.state),
             "new_tags": &tags,
             "tags": &tags,
             "diff": &diff,

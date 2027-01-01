@@ -24,6 +24,7 @@ async fn send(
     headers: &[(&str, &str)],
     body: &str,
 ) -> (StatusCode, Value) {
+    let context = format!("{method} {uri}");
     let mut builder = Request::builder().method(method).uri(uri);
     for (name, value) in headers {
         builder = builder.header(*name, *value);
@@ -37,6 +38,7 @@ async fn send(
         .await
         .expect("body reads");
     let value = serde_json::from_slice(&bytes).expect("json body");
+    assert_sanitized(&value, &context);
     (status, value)
 }
 
@@ -71,8 +73,77 @@ fn read_events(directory: &tempfile::TempDir, session_id: &str) -> Vec<Value> {
     let content = std::fs::read_to_string(path).expect("event log");
     content
         .lines()
-        .map(|line| serde_json::from_str(line).expect("event line"))
+        .map(|line| {
+            let event: Value = serde_json::from_str(line).expect("event line");
+            assert_sanitized(&event, "engine_events.jsonl");
+            event
+        })
         .collect()
+}
+
+fn assert_sanitized(value: &Value, context: &str) {
+    match value {
+        Value::Object(object) => {
+            for forbidden in ["spawn_schedule", "hazards", "intent_schedule"] {
+                assert!(
+                    !object.contains_key(forbidden),
+                    "{context}: leaked state key {forbidden}: {value}"
+                );
+            }
+            if let Some(spawns) = object.get("active_spawns") {
+                let spawns = spawns
+                    .as_array()
+                    .unwrap_or_else(|| panic!("{context}: active_spawns must be an array: {value}"));
+                for spawn in spawns {
+                    let entry = spawn.as_object().unwrap_or_else(|| {
+                        panic!("{context}: active_spawns item must be an object: {value}")
+                    });
+                    let mut keys: Vec<&str> = entry.keys().map(String::as_str).collect();
+                    keys.sort_unstable();
+                    assert_eq!(
+                        keys,
+                        vec!["pos", "turn"],
+                        "{context}: active_spawns items must contain only turn and pos: {value}"
+                    );
+                }
+            }
+            for nested in object.values() {
+                assert_sanitized(nested, context);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                assert_sanitized(item, context);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn assert_state_sanitized(state: &Value, context: &str) {
+    assert!(state.is_object(), "{context}: state must be an object: {state}");
+    for forbidden in ["spawn_schedule", "hazards", "intent_schedule"] {
+        assert!(
+            state.get(forbidden).is_none(),
+            "{context}: state leaked {forbidden}: {state}"
+        );
+    }
+    let spawns = state["active_spawns"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{context}: active_spawns must be an array: {state}"));
+    for spawn in spawns {
+        let entry = spawn
+            .as_object()
+            .unwrap_or_else(|| panic!("{context}: active_spawns item must be an object: {state}"));
+        let mut keys: Vec<&str> = entry.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            vec!["pos", "turn"],
+            "{context}: active_spawns items must contain only turn and pos: {state}"
+        );
+    }
+    assert_sanitized(state, context);
 }
 
 fn make_session(directory: &tempfile::TempDir, max_turns: u32) -> Session {
@@ -839,6 +910,8 @@ async fn max_turns_guard_breaks_circuit_without_error_event() {
         .await
         .expect("body");
     let value: Value = serde_json::from_slice(&body).expect("json");
+    assert_sanitized(&value, "max turns circuit break");
+    assert_state_sanitized(&value["state"], "max turns circuit break state");
     assert_eq!(value["event_seq"], json!(1));
     assert_eq!(value["circuit_broken"], json!(true));
     assert_eq!(value["status"], json!("CIRCUIT_BROKEN"));
@@ -1561,6 +1634,13 @@ async fn deploy_opening_payload_matches_event_and_per_step_diffs() {
     assert_eq!(state_unit(before_opening, "mech_b")["hp"], json!(2));
     let steps = opening["steps"].as_array().expect("steps");
     assert_eq!(steps.len(), 4);
+    assert_state_sanitized(&opening["state_before_opening"], "opening before");
+    assert_state_sanitized(&opening["state_after_opening"], "opening after");
+    for step in steps {
+        if step.get("state_after").is_some() {
+            assert_state_sanitized(&step["state_after"], "opening step state_after");
+        }
+    }
 
     let killer = &steps[0];
     assert_eq!(killer["actor_id"], json!("bug_killer"));
@@ -1701,6 +1781,7 @@ async fn deploy_opening_payload_matches_event_and_per_step_diffs() {
         deploy_event["payload"]["placements"],
         json!({"mech_a": {"x": 1, "y": 1}, "mech_b": {"x": 2, "y": 1}})
     );
+    assert_state_sanitized(&deploy_event["board_snapshot"], "deploy event board_snapshot");
     assert_eq!(deploy_event["board_snapshot"], value["state"]);
 
     let (status, repeat) = send(&router, Method::POST, "/api/v1/deploy", &headers, &body).await;
@@ -1852,6 +1933,7 @@ async fn deploy_opening_is_atomic_on_log_failure_and_retry() {
         .await
         .expect("body reads");
     let value: Value = serde_json::from_slice(&body_bytes).expect("json body");
+    assert_sanitized(&value, "deploy opening log failure");
     assert_eq!(value["ok"], json!(false));
     assert_eq!(value["event_seq"], json!(4));
     let error = value["error"].as_str().expect("error");
@@ -1877,6 +1959,10 @@ async fn deploy_opening_is_atomic_on_log_failure_and_retry() {
         .await
         .expect("body reads");
     let value: Value = serde_json::from_slice(&body_bytes).expect("json body");
+    assert_sanitized(&value, "deploy opening retry");
+    assert_state_sanitized(&value["state"], "deploy opening retry state");
+    assert_state_sanitized(&value["opening"]["state_before_opening"], "deploy opening retry before");
+    assert_state_sanitized(&value["opening"]["state_after_opening"], "deploy opening retry after");
     assert_eq!(value["ok"], json!(true));
     assert_eq!(value["event_seq"], json!(5));
     assert_eq!(value["state"]["status"], json!("PLAYING"));
@@ -1910,6 +1996,8 @@ async fn deploy_opening_is_atomic_on_log_failure_and_retry() {
         .await
         .expect("body reads");
     let value: Value = serde_json::from_slice(&body_bytes).expect("json body");
+    assert_sanitized(&value, "deploy opening retry error");
+    assert_state_sanitized(&value["state"], "deploy opening retry error state");
     assert_eq!(value["event_seq"], json!(6));
     assert_eq!(value["state"]["status"], json!("PLAYING"));
     assert_eq!(value["state"]["tags"], json!(["FRIENDLY_FIRE"]));
@@ -2003,6 +2091,213 @@ async fn deploy_opening_keeps_state_after_opening_distinct_from_refreshed_final_
     assert_eq!(events[0]["event_type"], json!("deploy"));
     assert_eq!(events[0]["payload"]["opening"], value["opening"]);
     assert_eq!(events[0]["board_snapshot"], value["state"]);
+}
+
+const SANITIZE_LEVEL: &str = r#"{
+  "id": "test_sanitize",
+  "name": "Sanitize Test",
+  "max_turns": 2,
+  "grid_hp": 3,
+  "terrain": ["......", "......", "......", "......", "......", "......"],
+  "mech_a": {"x": 0, "y": 0},
+  "mech_b": {"x": 1, "y": 0},
+  "enemies": [
+    {
+      "id": "bug_1",
+      "hp": 2,
+      "pos": {"x": 4, "y": 4},
+      "intents": [
+        {"order": 1, "kind": "melee", "damage": 1, "dir": "west"},
+        {"order": 1, "kind": "melee", "damage": 1, "dir": "west"}
+      ]
+    }
+  ],
+  "spawn_schedule": [
+    {
+      "turn": 2,
+      "pos": {"x": 2, "y": 2},
+      "hp": 3,
+      "move_range": 4,
+      "enemy_kind": "webber",
+      "base_damage": 2,
+      "traits": ["Leap"]
+    }
+  ],
+  "hazards": [{"kind": "tidal_wave", "turn": 1, "axis": "row", "index": 1}]
+}"#;
+
+#[test]
+fn public_state_json_strips_future_scripts_and_trims_spawns() {
+    let level = itb_core::parse_level(SANITIZE_LEVEL).expect("sanitize level parses");
+    let full = new_game(&level).expect("state builds");
+    assert!(!full.spawn_schedule.is_empty());
+    assert!(!full.hazards.is_empty());
+    assert!(!full.intent_schedule.is_empty());
+    assert_eq!(full.active_spawns.len(), 1);
+    assert_eq!(full.active_spawns[0].id, "spawn_t2_2_2");
+    assert_eq!(full.active_spawns[0].hp, 3);
+    assert_eq!(full.active_spawns[0].move_range, 4);
+    assert_eq!(full.active_spawns[0].base_damage, 2);
+    assert_eq!(full.active_spawns[0].enemy_kind, itb_core::EnemyKind::Webber);
+    assert!(full.active_spawns[0]
+        .traits
+        .contains(&itb_core::UnitTrait::Leap));
+    let pending_hazards = serde_json::to_value(&full.pending_hazards).expect("hazards serialize");
+    assert_eq!(
+        pending_hazards,
+        json!([{"kind": "tidal_wave", "turn": 1, "axis": "row", "index": 1}])
+    );
+
+    let public = public_state_json(&full);
+    assert_state_sanitized(&public, "public_state_json");
+    assert_eq!(public["turn"], json!(1));
+    assert_eq!(public["phase"], json!("COMBAT"));
+    assert_eq!(public["level_id"], json!("test_sanitize"));
+    assert_eq!(
+        public["terrain"],
+        serde_json::to_value(&full.terrain).expect("terrain")
+    );
+    assert_eq!(
+        public["units"],
+        serde_json::to_value(&full.units).expect("units")
+    );
+    assert_eq!(public["pending_hazards"], pending_hazards);
+    assert_eq!(
+        public["active_spawns"],
+        json!([{"turn": 2, "pos": {"x": 2, "y": 2}}])
+    );
+    let serialized_full = serde_json::to_value(&full).expect("full state serializes");
+    assert!(serialized_full.get("spawn_schedule").is_some());
+    assert!(serialized_full.get("hazards").is_some());
+    assert!(serialized_full.get("intent_schedule").is_some());
+    assert_eq!(
+        serialized_full["active_spawns"][0]["id"],
+        json!("spawn_t2_2_2")
+    );
+}
+
+#[tokio::test]
+async fn public_state_sanitization_holds_for_http_responses_and_events() {
+    let (state, directory) = test_state();
+    let router = build_router(state);
+    let (session_id, token) = create_session(&router, "09_three_mech_defense").await;
+    let headers = auth(&session_id, &token);
+
+    let (status, value) = send(&router, Method::GET, "/api/v1/status", &headers, "").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_state_sanitized(&value["state"], "deploying status");
+    assert_eq!(value["state"]["active_spawns"], json!([]));
+    assert_eq!(value["state"]["pending_hazards"], json!([]));
+    assert_eq!(value["state"]["turn"], json!(0));
+
+    let deploy_body = json!({
+        "placements": {
+            "mech_a": {"x": 2, "y": 1},
+            "mech_b": {"x": 0, "y": 5},
+            "mech_c": {"x": 3, "y": 5}
+        }
+    })
+    .to_string();
+    let (status, value) = send(&router, Method::POST, "/api/v1/deploy", &headers, &deploy_body).await;
+    assert_eq!(status, StatusCode::OK);
+    let deploy_opening = value["opening"].clone();
+    let deploy_state = value["state"].clone();
+    assert_state_sanitized(&deploy_state, "deploy state");
+    assert_eq!(
+        deploy_state["active_spawns"],
+        json!([
+            {"turn": 2, "pos": {"x": 1, "y": 2}},
+            {"turn": 2, "pos": {"x": 4, "y": 2}}
+        ])
+    );
+    assert_eq!(
+        deploy_state["pending_hazards"],
+        json!([{"kind": "tidal_wave", "turn": 2, "axis": "row", "index": 2}])
+    );
+    for key in ["state_before_opening", "state_after_opening"] {
+        let opening_state = &deploy_opening[key];
+        assert_state_sanitized(opening_state, key);
+        assert_eq!(opening_state["active_spawns"], json!([]), "{key}");
+        assert_eq!(opening_state["pending_hazards"], json!([]), "{key}");
+    }
+    let opening_steps = deploy_opening["steps"].as_array().expect("opening steps");
+    assert!(!opening_steps.is_empty());
+    for step in opening_steps {
+        if step["result"] == json!("resolved") {
+            let step_state = &step["state_after"];
+            assert_state_sanitized(step_state, "opening step state_after");
+            assert_eq!(step_state["active_spawns"], json!([]));
+            assert_eq!(step_state["pending_hazards"], json!([]));
+        }
+    }
+
+    let sim_body = json!({"unit_id": "mech_a", "move": {"x": 2, "y": 0}}).to_string();
+    let (status, value) = send(&router, Method::POST, "/api/v1/sim", &headers, &sim_body).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_state_sanitized(&value["state"], "sim state");
+    assert_eq!(
+        value["state"]["active_spawns"].as_array().map(Vec::len),
+        Some(2)
+    );
+
+    let act_body = json!({"unit_id": "mech_a", "move": {"x": 2, "y": 0}}).to_string();
+    let (status, value) = send(&router, Method::POST, "/api/v1/act", &headers, &act_body).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_state_sanitized(&value["state"], "act state");
+
+    let undo_body = json!({"unit_id": "mech_a"}).to_string();
+    let (status, value) = send(&router, Method::POST, "/api/v1/undo", &headers, &undo_body).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_state_sanitized(&value["state"], "undo state");
+
+    let (status, value) = send(&router, Method::POST, "/api/v1/end", &headers, "").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_state_sanitized(&value["state"], "end state");
+    assert_eq!(value["state"]["turn"], json!(2));
+    assert_eq!(
+        value["state"]["active_spawns"],
+        json!([
+            {"turn": 3, "pos": {"x": 2, "y": 3}},
+            {"turn": 3, "pos": {"x": 5, "y": 4}}
+        ])
+    );
+
+    let bad_body = json!({"unit_id": "mech_a", "move": {"x": 2, "y": 5}}).to_string();
+    for attempt in 1..=5u64 {
+        let (status, value) = send(&router, Method::POST, "/api/v1/act", &headers, &bad_body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_state_sanitized(&value["state"], "error state");
+        if attempt < 5 {
+            assert_eq!(value["event_seq"], json!(5 + attempt));
+        } else {
+            assert_eq!(value["event_seq"], json!(11));
+            assert_eq!(value["circuit_broken"], json!(true));
+            assert_eq!(value["status"], json!("CIRCUIT_BROKEN"));
+            assert_eq!(
+                value["state"]["active_spawns"],
+                json!([
+                    {"turn": 3, "pos": {"x": 2, "y": 3}},
+                    {"turn": 3, "pos": {"x": 5, "y": 4}}
+                ])
+            );
+            assert_eq!(
+                value["state"]["pending_hazards"],
+                json!([{"kind": "tidal_wave", "turn": 2, "axis": "row", "index": 2}])
+            );
+        }
+    }
+
+    let events = read_events(&directory, &session_id);
+    assert_eq!(events.len(), 11);
+    assert_eq!(events[0]["event_type"], json!("deploy"));
+    assert_eq!(events[0]["payload"]["opening"], deploy_opening);
+    assert_eq!(events[0]["board_snapshot"], deploy_state);
+    assert_state_sanitized(&events[0]["board_snapshot"], "deploy event board_snapshot");
+    assert_eq!(events[10]["event_type"], json!("circuit_break"));
+    assert_state_sanitized(&events[10]["board_snapshot"], "breaker board_snapshot");
+    let (_, final_status) = send(&router, Method::GET, "/api/v1/status", &headers, "").await;
+    assert_state_sanitized(&final_status["state"], "final status");
+    assert_eq!(events[10]["board_snapshot"], final_status["state"]);
 }
 
 #[tokio::test]
@@ -2398,6 +2693,7 @@ async fn undo_and_deploy_persist_before_memory_on_log_failure() {
         .await
         .expect("body reads");
     let value: Value = serde_json::from_slice(&body).expect("json body");
+    assert_sanitized(&value, "undo log failure");
     assert_eq!(value["ok"], json!(false));
     assert_eq!(value["event_seq"], json!(4));
     let error = value["error"].as_str().expect("error");
@@ -2441,6 +2737,7 @@ async fn undo_and_deploy_persist_before_memory_on_log_failure() {
         .await
         .expect("body reads");
     let value: Value = serde_json::from_slice(&body).expect("json body");
+    assert_sanitized(&value, "deploy log failure");
     assert_eq!(value["ok"], json!(false));
     assert_eq!(value["event_seq"], json!(2));
     let error = value["error"].as_str().expect("error");
