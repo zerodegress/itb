@@ -598,7 +598,7 @@ mod tests {
     }
 
     #[test]
-    fn deploy_text_summarizes_opening_damage_and_skipped_steps() {
+    fn deploy_text_summarizes_opening_and_skipped_steps() {
         let level = parse_level(OPENING_TEXT_LEVEL).expect("opening level parses");
         let before = new_game(&level).expect("state builds");
         let mut placements = BTreeMap::new();
@@ -617,11 +617,9 @@ mod tests {
             4,
         );
         assert!(text.contains("OPENING: bugs acted (1 resolved, 1 skipped); outcome PLAYING"));
-        assert!(text.contains(
-            "OPENING_STEP: bug_biter resolved; DAMAGE: mech_a (mech) HP 3->2 (-1)"
-        ));
+        assert!(text.contains("OPENING_STEP: bug_biter resolved; no damage"));
         assert!(text.contains("OPENING_STEP: bug_frozen skipped (frozen)"));
-        assert!(text.contains("DAMAGE: mech_a (mech) HP 3->2 (-1)"));
+        assert!(!text.contains("DAMAGE:"));
         assert!(text.ends_with("[event_seq=4]"));
         assert!(!text.ends_with('\n'));
     }

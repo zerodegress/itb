@@ -1223,6 +1223,22 @@ fn build_end_resolution_payload(before: &GameState, report: &EndResolution) -> V
                 }));
                 effective = state_after;
             }
+            EndStep::Start {
+                actor_id,
+                intent,
+                state_after,
+            } => {
+                let diff = step_diff(effective, state_after);
+                steps.push(json!({
+                    "kind": "start",
+                    "actor_id": actor_id,
+                    "intent": intent,
+                    "result": "resolved",
+                    "diff": &diff,
+                    "state_after": public_state_json(state_after),
+                }));
+                effective = state_after;
+            }
         }
     }
     json!({

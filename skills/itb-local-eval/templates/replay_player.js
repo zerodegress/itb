@@ -2265,7 +2265,7 @@
   }
   function validateOpening(opening, finalState) {
     if (!isObj(opening)) return { ok: false, reason: 'opening missing' };
-    if (!isInt(opening.version) || opening.version !== 1) return { ok: false, reason: 'unsupported opening version' };
+    if (!isInt(opening.version) || (opening.version !== 1 && opening.version !== 2)) return { ok: false, reason: 'unsupported opening version' };
     if (!looksLikeBoardState(opening.state_before_opening)) return { ok: false, reason: 'state_before_opening invalid' };
     if (!looksLikeBoardState(opening.state_after_opening)) return { ok: false, reason: 'state_after_opening invalid' };
     if (!looksLikeBoardState(finalState)) return { ok: false, reason: 'final snapshot missing' };
@@ -3339,6 +3339,43 @@
             self.syncState(step.afterState);
             self.schedule(0.1, nextResolutionStep);
           });
+          return;
+        }
+        if (step.kind === 'start') {
+          var startMesh = self.unitMeshes.get(step.actorId);
+          if (!startMesh) {
+            self.syncState(step.afterState);
+            self.schedule(0.08, nextResolutionStep);
+            return;
+          }
+          var applyStartWeb = function (done) {
+            var targets = asList(step.webTargets);
+            targets.forEach(function (targetId) {
+              var targetMesh = self.unitMeshes.get(targetId);
+              if (!targetMesh) return;
+              var targetPos = targetMesh.position;
+              self.spawnParticles(targetPos.x, 0.35, targetPos.z, 0xe2e8f0, 14, 1.8, 2.4, 0.04, 0.09);
+              self.flashUnit(targetMesh);
+            });
+            if (targets.length) self.schedule(0.14, done);
+            else done();
+          };
+          if (step.move && step.landing) {
+            self.debugAction = resDebug(step, 'start');
+            self.animateEnemyMove(startMesh, step.landing.x, step.landing.y, playAudio, function () {
+              self.debugAction = resDebug(step, 'start-web');
+              applyStartWeb(function () {
+                self.syncState(step.afterState);
+                self.schedule(0.1, nextResolutionStep);
+              });
+            });
+          } else {
+            self.debugAction = resDebug(step, 'start-web');
+            applyStartWeb(function () {
+              self.syncState(step.afterState);
+              self.schedule(0.1, nextResolutionStep);
+            });
+          }
           return;
         }
         if (step.kind === 'spawn') {
@@ -4537,7 +4574,7 @@
   }
   function validateEndResolution(resolution, finalState) {
     if (!isObj(resolution)) return { ok: false, reason: 'resolution missing' };
-    if (!isInt(resolution.version) || resolution.version !== 1) return { ok: false, reason: 'unsupported resolution version' };
+    if (!isInt(resolution.version) || (resolution.version !== 1 && resolution.version !== 2)) return { ok: false, reason: 'unsupported resolution version' };
     if (!Array.isArray(resolution.steps) || !looksLikeBoardState(resolution.state_before_resolution) || !looksLikeBoardState(finalState)) {
       return { ok: false, reason: 'resolution state or steps invalid' };
     }
@@ -4562,6 +4599,10 @@
           if (!looksLikeBoardState(step.state_after) || !isObj(step.diff)) return { ok: false, reason: 'resolution spawn state invalid' };
         } else if (result !== 'skipped') {
           return { ok: false, reason: 'resolution spawn result invalid' };
+        }
+      } else if (kind === 'start') {
+        if (!txt(step.actor_id) || result !== 'resolved' || !looksLikeBoardState(step.state_after) || !isObj(step.diff)) {
+          return { ok: false, reason: 'resolution start step invalid' };
         }
       } else {
         return { ok: false, reason: 'resolution step kind invalid' };
@@ -4599,6 +4640,31 @@
         var afterBurn = raw.state_after;
         outSteps.push({ kind: 'burn', beforeState: effective, afterState: afterBurn, diff: diff, victims: victimsFromResolutionDiff(effective, afterBurn, diff, '') });
         effective = afterBurn;
+        continue;
+      }
+      if (kind === 'start' && result === 'resolved') {
+        var startId = txt(raw.actor_id);
+        var afterStart = raw.state_after;
+        var startBefore = unitById(effective, startId);
+        var startAfter = unitById(afterStart, startId);
+        var startFrom = startBefore ? coord(startBefore.pos) : null;
+        var startLanding = startAfter ? coord(startAfter.pos) : startFrom;
+        var startMove = startFrom && startLanding && !coordEq(startFrom, startLanding) ? { from: startFrom, to: startLanding } : null;
+        var webTargets = [];
+        unitsFromState(afterStart).forEach(function (unit) {
+          if (!isObj(unit) || unit.side !== 'mech') return;
+          var statuses = normalizeStatusList(unit.statuses);
+          if (statuses.indexOf('WEBBED') < 0) return;
+          var beforeUnit = unitById(effective, txt(unit.id));
+          var beforeStatuses = beforeUnit ? normalizeStatusList(beforeUnit.statuses) : [];
+          if (beforeStatuses.indexOf('WEBBED') < 0) webTargets.push(txt(unit.id));
+        });
+        outSteps.push({
+          kind: 'start', actorId: startId, intent: isObj(raw.intent) ? raw.intent : {},
+          beforeState: effective, afterState: afterStart, diff: diff,
+          start: startFrom, landing: startLanding, move: startMove, webTargets: webTargets
+        });
+        effective = afterStart;
         continue;
       }
       if (kind === 'spawn') {

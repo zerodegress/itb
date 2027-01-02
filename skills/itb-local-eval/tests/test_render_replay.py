@@ -2291,9 +2291,10 @@ ENEMIES (resolve in order):
             "  { kind: 'burn', result: 'resolved', state_after: finalState, diff: diff() }",
             "] };",
             "const plan = testApi.buildEndResolutionPlan(before, finalState, { resolution: resolution });",
-            "const invalidVersion = testApi.validateEndResolution(Object.assign({}, resolution, { version: 2 }), finalState);",
+            "const invalidVersion = testApi.validateEndResolution(Object.assign({}, resolution, { version: 3 }), finalState);",
+            "const validVersion2 = testApi.validateEndResolution(Object.assign({}, resolution, { version: 2 }), finalState);",
             "const invalidSteps = testApi.validateEndResolution(Object.assign({}, resolution, { steps: null }), finalState);",
-            "const badEnd = testApi.buildEndResolutionPlan(before, finalState, { resolution: Object.assign({}, resolution, { version: 2 }) });",
+            "const badEnd = testApi.buildEndResolutionPlan(before, finalState, { resolution: Object.assign({}, resolution, { version: 3 }) });",
             "const unreachable = makeUnit('bug_spit', 'enemy', 'spitter', 2, 2, 0, { kind: 'projectile', dir: 'south', move_to: coord(5, 0), attack: true }, 2);",
             "const unreachableState = makeState([unreachable]);",
             "const reachable = clone(unreachable);",
@@ -2304,7 +2305,7 @@ ENEMIES (resolve in order):
             "const blockedState = makeState([blocked, blockedMech]);",
             "const output = {",
             "  plan: { ok: plan.ok, steps: plan.steps.map(function (s) { return { kind: s.kind, action: s.action || null, skipped: !!s.skipped, actorId: s.actorId || s.spawnId || null, hasAttack: !!s.hasAttack, attackKind: s.attackKind || null, target: s.target || null, landing: s.landing || null, move: s.move || null, victims: (s.victims || []).map(function (v) { return { id: v.unitId, outcome: v.outcome || null }; }), occupantId: s.occupantId || null, unitIntent: s.unit && s.unit.intent ? s.unit.intent.dir : null, unitPos: s.unit ? s.unit.pos : null }; }) },",
-            "  invalidVersion: invalidVersion.ok, invalidSteps: invalidSteps.ok, badEnd: badEnd.ok,",
+            "  invalidVersion: invalidVersion.ok, validVersion2: validVersion2.ok, invalidSteps: invalidSteps.ok, badEnd: badEnd.ok,",
             "  intent: { unreachable: testApi.intentOrigin(unreachableState, unreachable), unreachableTarget: testApi.computeIntent(unreachableState, unreachable).target, reachable: testApi.intentOrigin(unreachableState, reachable), blocked: testApi.intentOrigin(blockedState, blocked) }",
             "};",
             "process.stdout.write(JSON.stringify(output));",
@@ -2330,12 +2331,57 @@ ENEMIES (resolve in order):
         self.assertEqual(steps[4]["unitIntent"], "east")
         self.assertEqual(steps[4]["unitPos"], {"x": 0, "y": 5})
         self.assertFalse(result["invalidVersion"])
+        self.assertTrue(result["validVersion2"])
         self.assertFalse(result["invalidSteps"])
         self.assertFalse(result["badEnd"])
         self.assertEqual(result["intent"]["unreachable"], {"x": 2, "y": 0})
         self.assertEqual(result["intent"]["unreachableTarget"], {"x": 2, "y": 5})
         self.assertEqual(result["intent"]["reachable"], {"x": 3, "y": 0})
         self.assertEqual(result["intent"]["blocked"], {"x": 2, "y": 0})
+
+    def test_player_resolution_plan_plays_version_two_start_move_and_web(self):
+        script = [
+            "function clone(value) { return JSON.parse(JSON.stringify(value)); }",
+            "function coord(x, y) { return { x: x, y: y }; }",
+            "function makeUnit(id, side, kind, hp, x, y, intent, moveRange, statuses) {",
+            "  return { id: id, side: side, kind: kind, hp: hp, max_hp: hp, pos: coord(x, y), intent: intent || null, statuses: statuses || [], traits: [], move_range: moveRange === undefined ? 3 : moveRange };",
+            "}",
+            "function makeState(units) {",
+            "  return { turn: 2, max_turns: 3, grid_hp: 5, grid_hp_max: 5, status: 'PLAYING', terrain: Array.from({ length: 6 }, function () { return Array(6).fill('plain'); }), units: units, building_hp: [], tile_statuses: [], active_spawns: [], pending_hazards: [], tags: [] };",
+            "}",
+            "function diff(parts) {",
+            "  const base = { grid_hp_before: 5, grid_hp_after: 5, damage: [], displacements: [], deaths: [], threat_building_before: 0, threat_building_after: 0, threat_ids_before: [], threat_ids_after: [], tags: [], terrain_changes: [], unit_status_changes: [], tile_status_changes: [], spawned_units: [] };",
+            "  return Object.assign(base, parts || {});",
+            "}",
+            "const mechA = makeUnit('mech_a', 'mech', 'mech_a', 3, 3, 3, null, 3, []);",
+            "const bugWeb = makeUnit('bug_web', 'enemy', 'webber', 2, 4, 2, { order: 1, kind: 'melee', damage: 1, dir: 'south', move_to: coord(3, 2), attack: true }, 3, []);",
+            "const before = makeState([mechA, bugWeb]);",
+            "const afterBug = clone(bugWeb); afterBug.pos = coord(3, 2); afterBug.intent = { order: 1, kind: 'melee', damage: 1, dir: 'south', attack: true };",
+            "const afterMech = clone(mechA); afterMech.statuses = ['WEBBED'];",
+            "const after = makeState([afterMech, afterBug]);",
+            "const resolution = { version: 2, state_before_resolution: before, steps: [",
+            "  { kind: 'start', actor_id: 'bug_web', intent: afterBug.intent, result: 'resolved', state_after: after, diff: diff({",
+            "    displacements: [{ unit_id: 'bug_web', from: coord(4, 2), to: coord(3, 2) }],",
+            "    unit_status_changes: [{ unit_id: 'mech_a', status: 'WEBBED', change: 'added' }]",
+            "  }) }",
+            "] };",
+            "const validation = testApi.validateEndResolution(resolution, after);",
+            "const plan = testApi.buildEndResolutionPlan(before, after, { resolution: resolution });",
+            "const step = plan.steps && plan.steps[0];",
+            "process.stdout.write(JSON.stringify({ validation: validation.ok, ok: plan.ok, kind: step && step.kind, actorId: step && step.actorId, move: step && step.move, start: step && step.start, landing: step && step.landing, webTargets: step && step.webTargets }));",
+        ]
+        result = self.run_player_js("\n".join(script))
+        self.assertTrue(result["validation"])
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["kind"], "start")
+        self.assertEqual(result["actorId"], "bug_web")
+        self.assertEqual(
+            result["move"],
+            {"from": {"x": 4, "y": 2}, "to": {"x": 3, "y": 2}},
+        )
+        self.assertEqual(result["start"], {"x": 4, "y": 2})
+        self.assertEqual(result["landing"], {"x": 3, "y": 2})
+        self.assertEqual(result["webTargets"], ["mech_a"])
 
     def test_player_sequences_enemy_actions_and_opening_moves(self):
         for needle in (
